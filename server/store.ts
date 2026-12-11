@@ -177,19 +177,22 @@ Contact your workspace administrator using the support details above for account
 2. API Connections & Ping Diagnostics
 Open the Connections tab to verify or ping-test your Blogger, WordPress, Instagram, Facebook, X, LinkedIn, Bluesky, Threads, Mastodon, and Telegram tokens at any time.`,
     privacyPolicyLabel: 'Privacy Policy',
-    privacyPolicyContent: `PostPulse respects your privacy and handles account information, API tokens, and generated editorial drafts solely to operate your publishing workspace.
+    privacyPolicyContent: `PostPulse respects your privacy and handles account information, Google OAuth data, API tokens, and generated editorial drafts solely to operate your publishing workspace.
 
 1. Information We Collect
-We store your account email, display name, encrypted social/blog publishing credentials, generated content drafts, automation rules, and activity logs in Cloudflare D1.
+We store your account email, display name, encrypted social and blog publishing credentials, generated content drafts, automation rules, and activity logs in Cloudflare D1.
 
-2. Credential Protection
-External platform tokens and passwords are encrypted at rest before storage and are never exposed in plain text after submission.
+2. Google User Data & Blogger API Access
+When you connect Google Blogger via Google OAuth 2.0, PostPulse requests access to your Google account email address (userinfo.email) to identify your connected account and Google Blogger permissions (https://www.googleapis.com/auth/blogger) solely to list your authorized blogs and publish or manage articles you explicitly create or schedule.
 
-3. Data Usage & Sharing
-Your content drafts and connected platform credentials are used exclusively to execute your manual or scheduled publishing workflows. We do not sell user data to third parties.
+3. How Google User Data Is Used & Limited Use Compliance
+Your Google user data, Blogger blog metadata, content drafts, and connected platform credentials are used exclusively to display your authorized blogs, execute your manual or scheduled publishing workflows, and share published article URLs to your connected channels. We do not sell, rent, or transfer Google user data to third parties (except as strictly necessary to communicate with official Google APIs on your behalf), and we never use Google user data for advertising, profiling, or training AI/ML models. PostPulse's use and transfer of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.
 
-4. Account & Data Control
-You may edit, pause, or delete connected accounts, posts, and automation schedules from your workspace at any time, or contact your workspace administrator for account updates.`,
+4. Credential Protection & Storage
+External platform tokens, passwords, and Google OAuth access/refresh tokens are encrypted at rest using AES-256-GCM before storage and are never exposed in plain text after submission.
+
+5. Account Control, Retention & Revocation
+You may edit, pause, or delete connected accounts, posts, and automation schedules from your workspace Connections tab at any time (which removes stored credentials from our database). You may also revoke PostPulse's Google OAuth access anytime from your Google Account Permissions page (https://myaccount.google.com/permissions) or contact your workspace administrator for account deletion.`,
     termsLabel: 'Terms & Conditions',
     termsContent: `By accessing or using PostPulse, you agree to comply with these Terms & Conditions and all applicable publishing platform policies.
 
@@ -304,6 +307,18 @@ function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined):
   }
   if (typeof loadedSiteConfig.supportContent !== 'string' || !loadedSiteConfig.supportContent.trim()) {
     loadedSiteConfig.supportContent = defaults.supportContent;
+  }
+
+  if (
+    typeof loadedSiteConfig.privacyPolicyContent !== 'string' ||
+    !loadedSiteConfig.privacyPolicyContent.trim()
+  ) {
+    loadedSiteConfig.privacyPolicyContent = defaults.privacyPolicyContent;
+  } else if (
+    loadedSiteConfig.privacyPolicyContent.startsWith('PostPulse respects your privacy') &&
+    !/Google API Services User Data Policy/i.test(loadedSiteConfig.privacyPolicyContent)
+  ) {
+    loadedSiteConfig.privacyPolicyContent = defaults.privacyPolicyContent;
   }
 
   return loadedSiteConfig;

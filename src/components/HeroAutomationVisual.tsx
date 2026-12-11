@@ -144,16 +144,16 @@ export function HeroAutomationVisual() {
             <rect x="58" y="185" width="52" height="8" rx="4" fill="#38BDF8" fillOpacity="0.35" />
           </motion.g>
 
-          {/* Right Holographic Multi-Channel Dispatch Panel */}
+          {/* Right Holographic Multi-Channel Dispatch Panel (All 10 Channels) */}
           <motion.g
             animate={prefersReducedMotion ? undefined : { y: [0, 7, 0] }}
             transition={{ repeat: Infinity, duration: 5.6, ease: 'easeInOut' }}
           >
             <rect
-              x="458"
-              y="88"
-              width="140"
-              height="128"
+              x="434"
+              y="72"
+              width="180"
+              height="168"
               rx="14"
               fill="url(#holoGlassGrad)"
               stroke="#60A5FA"
@@ -161,58 +161,69 @@ export function HeroAutomationVisual() {
               strokeWidth="1.2"
             />
             <text
-              x="474"
-              y="112"
+              x="448"
+              y="93"
               fill="#BAE6FD"
-              fontSize="10"
+              fontSize="9.5"
               fontWeight="600"
               fontFamily="ui-monospace, monospace"
             >
-              LIVE DISPATCH
+              LIVE DISPATCH · 10
             </text>
             {[
-              { y: 126, label: 'Blogger', color: '#F59E0B', delay: 0 },
-              { y: 148, label: 'Instagram', color: '#EC4899', delay: 0.4 },
-              { y: 170, label: 'Facebook', color: '#3B82F6', delay: 0.8 },
-              { y: 192, label: 'X / Threads', color: '#2DD4BF', delay: 1.2 },
-            ].map((row) => (
-              <g key={row.label}>
-                <rect
-                  x="472"
-                  y={row.y - 6}
-                  width="112"
-                  height="16"
-                  rx="6"
-                  fill="#0F172A"
-                  fillOpacity="0.55"
-                  stroke="#38BDF8"
-                  strokeOpacity="0.2"
-                />
-                <motion.circle
-                  cx="483"
-                  cy={row.y + 2}
-                  r="3.2"
-                  fill={row.color}
-                  animate={prefersReducedMotion ? undefined : { opacity: [0.45, 1, 0.45] }}
-                  transition={{ repeat: Infinity, duration: 2, delay: row.delay }}
-                />
-                <text
-                  x="493"
-                  y={row.y + 5.5}
-                  fill="#E2E8F0"
-                  fontSize="9.5"
-                  fontFamily="ui-sans-serif, system-ui, sans-serif"
-                >
-                  {row.label}
-                </text>
-              </g>
-            ))}
+              { col: 0, row: 0, label: 'Blogger', color: '#F59E0B', delay: 0 },
+              { col: 1, row: 0, label: 'WordPress', color: '#38BDF8', delay: 0.2 },
+              { col: 0, row: 1, label: 'Instagram', color: '#EC4899', delay: 0.4 },
+              { col: 1, row: 1, label: 'Facebook', color: '#3B82F6', delay: 0.6 },
+              { col: 0, row: 2, label: 'X', color: '#E2E8F0', delay: 0.8 },
+              { col: 1, row: 2, label: 'LinkedIn', color: '#0EA5E9', delay: 1.0 },
+              { col: 0, row: 3, label: 'Bluesky', color: '#60A5FA', delay: 1.2 },
+              { col: 1, row: 3, label: 'Threads', color: '#A78BFA', delay: 1.4 },
+              { col: 0, row: 4, label: 'Mastodon', color: '#818CF8', delay: 1.6 },
+              { col: 1, row: 4, label: 'Telegram', color: '#2DD4BF', delay: 1.8 },
+            ].map((item) => {
+              const x = 445 + item.col * 82;
+              const y = 104 + item.row * 25;
+              return (
+                <g key={item.label}>
+                  <rect
+                    x={x}
+                    y={y}
+                    width="76"
+                    height="20"
+                    rx="6"
+                    fill="#0F172A"
+                    fillOpacity="0.6"
+                    stroke="#38BDF8"
+                    strokeOpacity="0.22"
+                  />
+                  <motion.circle
+                    cx={x + 10}
+                    cy={y + 10}
+                    r="2.7"
+                    fill={item.color}
+                    animate={prefersReducedMotion ? undefined : { opacity: [0.4, 1, 0.4] }}
+                    transition={{ repeat: Infinity, duration: 2, delay: item.delay }}
+                  />
+                  <text
+                    x={x + 18}
+                    y={y + 13}
+                    fill="#E2E8F0"
+                    fontSize="8.5"
+                    fontWeight="500"
+                    fontFamily="ui-sans-serif, system-ui, sans-serif"
+                  >
+                    {item.label}
+                  </text>
+                </g>
+              );
+            })}
           </motion.g>
 
           {/* Animated Signal Arcs Between Panels & Bot */}
           <g fill="none" strokeWidth="1.6">
             <path d="M 182 150 C 225 148, 232 178, 268 188" stroke="#38BDF8" strokeOpacity="0.22" />
-            <path d="M 372 188 C 412 178, 420 148, 458 148" stroke="#2DD4BF" strokeOpacity="0.22" />
+            <path d="M 372 188 C 402 180, 412 154, 434 154" stroke="#2DD4BF" strokeOpacity="0.22" />
             {!prefersReducedMotion && (
               <>
                 <motion.path
@@ -223,7 +234,7 @@ export function HeroAutomationVisual() {
                   transition={{ repeat: Infinity, duration: 2.2, ease: 'linear' }}
                 />
                 <motion.path
-                  d="M 372 188 C 412 178, 420 148, 458 148"
+                  d="M 372 188 C 402 180, 412 154, 434 154"
                   stroke="#2DD4BF"
                   strokeDasharray="8 16"
                   animate={{ strokeDashoffset: [0, -48] }}

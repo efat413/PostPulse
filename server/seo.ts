@@ -319,8 +319,253 @@ export function buildSitemapXml(
       <image:title>${escapeXml(title)}</image:title>
     </image:image>
   </url>
+  <url>
+    <loc>${escapeXml(`${origin}/privacy`)}</loc>
+    <lastmod>${escapeXml(lastmod)}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>${escapeXml(`${origin}/terms`)}</loc>
+    <lastmod>${escapeXml(lastmod)}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>${escapeXml(`${origin}/support`)}</loc>
+    <lastmod>${escapeXml(lastmod)}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
 </urlset>
 `;
+}
+
+export function renderPublicLegalHtmlPage(params: {
+  page: 'privacy' | 'terms' | 'support';
+  siteConfig: SiteConfig;
+  origin: string;
+}): string {
+  const { page, siteConfig, origin } = params;
+  const brandName = (siteConfig.appName || 'PostPulse').trim();
+  const pageTitle =
+    page === 'privacy'
+      ? siteConfig.privacyPolicyLabel || 'Privacy Policy'
+      : page === 'terms'
+        ? siteConfig.termsLabel || 'Terms & Conditions'
+        : siteConfig.supportLabel || 'Support';
+  const rawBody =
+    page === 'privacy'
+      ? siteConfig.privacyPolicyContent
+      : page === 'terms'
+        ? siteConfig.termsContent
+        : siteConfig.supportContent;
+
+  const pagePath = page === 'privacy' ? '/privacy' : page === 'terms' ? '/terms' : '/support';
+  const canonical = `${origin}${pagePath}`;
+  const fullTitle = `${pageTitle} — ${brandName}`;
+  const description = (
+    siteConfig.seoDescription ||
+    `${pageTitle} for ${brandName}, including Google OAuth and Blogger API data handling practices.`
+  ).trim();
+
+  const paragraphs = (rawBody || '')
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .map((block) => {
+      const lines = block.split('\n');
+      if (lines.length > 1 && /^\d+\.\s/.test(lines[0])) {
+        const heading = escapeHtml(lines[0]);
+        const rest = escapeHtml(lines.slice(1).join('\n')).replace(/\n/g, '<br />');
+        return `<section class="section"><h2>${heading}</h2><p>${rest}</p></section>`;
+      }
+      return `<p>${escapeHtml(block).replace(/\n/g, '<br />')}</p>`;
+    })
+    .join('\n      ');
+
+  const safeSupportEmail = (siteConfig.supportEmail || '').trim();
+  const safeSupportUrl = normalizeHttpUrl(siteConfig.supportUrl);
+  const supportBlock =
+    page === 'support' || page === 'privacy'
+      ? `<div class="meta-box">
+          ${safeSupportEmail ? `<div><strong>Contact Email:</strong> <a href="mailto:${escapeHtml(safeSupportEmail)}">${escapeHtml(safeSupportEmail)}</a></div>` : ''}
+          ${safeSupportUrl ? `<div><strong>Support Channel:</strong> <a href="${escapeHtml(safeSupportUrl)}" rel="noopener noreferrer" target="_blank">${escapeHtml(safeSupportUrl)}</a></div>` : ''}
+          ${siteConfig.supportHours ? `<div><strong>Availability:</strong> ${escapeHtml(siteConfig.supportHours)}</div>` : ''}
+        </div>`
+      : '';
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtml(fullTitle)}</title>
+    <meta name="description" content="${escapeHtml(description)}" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="${escapeHtml(canonical)}" />
+    ${siteConfig.googleSiteVerification?.trim() ? `<meta name="google-site-verification" content="${escapeHtml(siteConfig.googleSiteVerification.trim())}" />` : ''}
+    <link rel="icon" href="/api/site-icon" />
+    <style>
+      :root { color-scheme: light; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "DM Sans", sans-serif;
+        background: #f6f8fb;
+        color: #0f172a;
+        line-height: 1.65;
+      }
+      header {
+        background: #ffffff;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .wrap {
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+      .nav {
+        height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        color: #0f172a;
+        font-weight: 700;
+        font-size: 20px;
+        line-height: 1;
+      }
+      .brand img {
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        object-fit: contain;
+        display: block;
+      }
+      .back {
+        font-size: 13px;
+        font-weight: 600;
+        color: #2563eb;
+        text-decoration: none;
+      }
+      .back:hover { text-decoration: underline; }
+      main {
+        padding: 36px 0 56px;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 28px 32px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 28px;
+        line-height: 1.25;
+      }
+      .subtitle {
+        margin: 0 0 24px;
+        font-size: 13px;
+        color: #64748b;
+      }
+      .section {
+        margin-top: 22px;
+      }
+      h2 {
+        margin: 0 0 8px;
+        font-size: 16px;
+        color: #0f172a;
+      }
+      p {
+        margin: 0 0 14px;
+        font-size: 14px;
+        color: #334155;
+      }
+      .meta-box {
+        margin-top: 24px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        font-size: 13px;
+        color: #334155;
+        display: grid;
+        gap: 6px;
+      }
+      .meta-box a { color: #2563eb; }
+      footer {
+        border-top: 1px solid #e2e8f0;
+        background: #ffffff;
+        padding: 20px 0;
+        font-size: 12px;
+        color: #64748b;
+      }
+      .footer-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+      .footer-links a {
+        color: #475569;
+        text-decoration: none;
+      }
+      .footer-links a:hover {
+        color: #0f172a;
+        text-decoration: underline;
+      }
+      @media (max-width: 600px) {
+        .card { padding: 20px; }
+        h1 { font-size: 22px; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <a href="/" class="brand">
+          <img src="/api/site-icon" alt="${escapeHtml(brandName)} logo" />
+          <span>${escapeHtml(brandName)}</span>
+        </a>
+        <a href="/" class="back">&larr; Back to Home</a>
+      </div>
+    </header>
+    <main>
+      <div class="wrap">
+        <article class="card">
+          <h1>${escapeHtml(pageTitle)}</h1>
+          <p class="subtitle">${escapeHtml(brandName)} · Public Policy &amp; Transparency Notice</p>
+          ${paragraphs}
+          ${supportBlock}
+        </article>
+      </div>
+    </main>
+    <footer>
+      <div class="wrap footer-row">
+        <span>${escapeHtml(siteConfig.copyrightText || `© 2026 ${brandName}. All rights reserved.`)}</span>
+        <nav class="footer-links" aria-label="Legal and support links">
+          <a href="/">Home</a>
+          <a href="/privacy">${escapeHtml(siteConfig.privacyPolicyLabel || 'Privacy Policy')}</a>
+          <a href="/terms">${escapeHtml(siteConfig.termsLabel || 'Terms & Conditions')}</a>
+          <a href="/support">${escapeHtml(siteConfig.supportLabel || 'Support')}</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>`;
 }
 
 export function buildWebManifest(siteConfig: SiteConfig): Record<string, unknown> {

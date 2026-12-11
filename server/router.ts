@@ -70,6 +70,7 @@ import {
   buildRobotsTxt,
   buildSitemapXml,
   buildWebManifest,
+  renderPublicLegalHtmlPage,
   resolveSiteOriginFromRequest,
 } from './seo.ts';
 import {
@@ -326,6 +327,34 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         status: 200,
         headers: {
           'Content-Type': 'application/manifest+json; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+
+    if (
+      method === 'GET' &&
+      (pathname === '/privacy' ||
+        pathname === '/privacy/' ||
+        pathname === '/privacy-policy' ||
+        pathname === '/privacy-policy/' ||
+        pathname === '/terms' ||
+        pathname === '/terms/' ||
+        pathname === '/support' ||
+        pathname === '/support/')
+    ) {
+      const siteConfig = await loadSiteConfigLive().catch(() => createDefaultSiteConfig());
+      const { origin } = resolveSiteOriginFromRequest(request, siteConfig);
+      const page: 'privacy' | 'terms' | 'support' = pathname.startsWith('/terms')
+        ? 'terms'
+        : pathname.startsWith('/support')
+          ? 'support'
+          : 'privacy';
+      const html = renderPublicLegalHtmlPage({ page, siteConfig, origin });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-cache',
         },
       });
