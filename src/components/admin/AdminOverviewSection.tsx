@@ -1,0 +1,354 @@
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  KeyRound,
+  LayoutDashboard,
+  Link2,
+  Server,
+  SlidersHorizontal,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import { formatShortTime } from '../../lib/api';
+import type { AdminBackendOverview, UserApprovalStatus } from '../../types';
+
+export type AdminSectionTab = 'overview' | 'members' | 'cms' | 'system' | 'deploy';
+
+interface AdminOverviewSectionProps {
+  overview: AdminBackendOverview;
+  approvalBusyId: string | null;
+  launchingWorkspace: boolean;
+  hasWorkspaceLauncher: boolean;
+  onApprovalChange: (userId: string, nextStatus: UserApprovalStatus) => void;
+  onNavigateTab: (tab: AdminSectionTab) => void;
+  onOpenWorkspace: () => void;
+}
+
+export function AdminOverviewSection({
+  overview,
+  approvalBusyId,
+  launchingWorkspace,
+  hasWorkspaceLauncher,
+  onApprovalChange,
+  onNavigateTab,
+  onOpenWorkspace,
+}: AdminOverviewSectionProps) {
+  const pendingUsersList = overview.tables.users.filter(
+    (u) => u.role !== 'admin' && u.approvalStatus === 'pending'
+  );
+  const approvedMembersCount = overview.tables.users.filter(
+    (u) => u.role !== 'admin' && u.approvalStatus === 'approved'
+  ).length;
+  const activeSchedulesCount = overview.tables.schedules.filter((s) => s.active).length;
+
+  return (
+    <div className="space-y-6">
+      {/* 4-Column Hairline KPI Summary Strip */}
+      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+        <button
+          type="button"
+          onClick={() => onNavigateTab('members')}
+          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+        >
+          <div className="text-xs font-medium text-slate-500">Pending Approvals</div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span
+              className={`text-2xl font-semibold font-mono tabular-nums ${
+                overview.counts.pendingUsers > 0 ? 'text-amber-700' : 'text-slate-900'
+              }`}
+            >
+              {overview.counts.pendingUsers}
+            </span>
+            <span className="text-xs text-slate-500 whitespace-nowrap">
+              {overview.counts.users} total accounts
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('members')}
+          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+        >
+          <div className="text-xs font-medium text-slate-500">Approved Members</div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+              {approvedMembersCount}
+            </span>
+            <span className="text-xs text-slate-500 whitespace-nowrap">Active access</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('system')}
+          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+        >
+          <div className="text-xs font-medium text-slate-500">Posts &amp; Rules</div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+              {overview.counts.posts}
+            </span>
+            <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+              {activeSchedulesCount} active rules
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('system')}
+          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+        >
+          <div className="text-xs font-medium text-slate-500">AI Failover Keys</div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span
+              className={`text-2xl font-semibold font-mono tabular-nums ${
+                overview.runtime.geminiKeySlotsConfigured > 0
+                  ? 'text-emerald-700'
+                  : 'text-red-700'
+              }`}
+            >
+              {overview.runtime.geminiKeySlotsConfigured}
+            </span>
+            <span className="text-xs text-slate-500 whitespace-nowrap">
+              {overview.siteConfig.niches.length} niches live
+            </span>
+          </div>
+        </button>
+      </div>
+
+      {/* Priority Member Approval Queue */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Pending Registration Queue
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Approve or decline new member accounts directly from here without switching tabs.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('members')}
+            className="text-xs font-medium text-blue-600 hover:text-blue-700 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <span>Manage All Members</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {pendingUsersList.length === 0 ? (
+          <div className="px-6 py-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>All registered accounts have been reviewed. No pending approvals right now.</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('members')}
+              className="px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg transition-colors whitespace-nowrap"
+            >
+              View Directory &amp; Reset Passwords
+            </button>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200">
+            {pendingUsersList.slice(0, 6).map((u) => {
+              const isRowBusy = approvalBusyId === u.id;
+              return (
+                <div
+                  key={u.id}
+                  className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/70"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-slate-900 truncate">
+                      {u.displayName}
+                    </div>
+                    <div className="text-xs text-slate-500 font-mono truncate">
+                      {u.email} · Requested {formatShortTime(u.createdAt)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isRowBusy}
+                      onClick={() => onApprovalChange(u.id, 'approved')}
+                      className="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Approve</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRowBusy}
+                      onClick={() => onApprovalChange(u.id, 'rejected')}
+                      className="px-3 py-1.5 text-xs font-medium bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 text-red-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Reject</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Quick Maintenance Shortcuts + System Status */}
+      <div className="grid lg:grid-cols-2 gap-6">
+        <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-5">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">Quick Maintenance Actions</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Jump directly to common daily admin and publishing controls.
+            </p>
+
+            <div className="mt-4 divide-y divide-slate-200 border-t border-b border-slate-200">
+              {hasWorkspaceLauncher && (
+                <button
+                  type="button"
+                  disabled={launchingWorkspace}
+                  onClick={onOpenWorkspace}
+                  className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="flex items-center gap-3">
+                    <LayoutDashboard className="w-4 h-4 text-blue-600 shrink-0" />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">
+                        {launchingWorkspace ? 'Opening Publishing Studio...' : 'Open Publishing Studio'}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Connect your own social accounts, generate posts, and schedule cron rules
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('cms')}
+                className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  <SlidersHorizontal className="w-4 h-4 text-slate-700 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">
+                      Edit Website Copy &amp; Topic Niches
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {overview.siteConfig.niches.length} active niches · Brand, Hero, Features &amp; Navigation
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('members')}
+                className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  <Users className="w-4 h-4 text-slate-700 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">
+                      Member Access &amp; Password Resets
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Approve, suspend, or set new temporary passwords for members
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">Runtime &amp; Platform Summary</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Live operational health across environment keys and connected accounts.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('system')}
+              className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+            >
+              Inspect All
+            </button>
+          </div>
+
+          <dl className="divide-y divide-slate-200 text-xs border-t border-slate-200">
+            <div className="py-2.5 flex items-center justify-between gap-4">
+              <dt className="text-slate-600 flex items-center gap-2">
+                <KeyRound className="w-3.5 h-3.5 text-slate-400" />
+                <span>Gemini Failover Key Pool</span>
+              </dt>
+              <dd
+                className={`font-medium font-mono tabular-nums ${
+                  overview.runtime.envStatus.geminiApiKey ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                {overview.runtime.geminiKeySlotsConfigured > 0
+                  ? `${overview.runtime.geminiKeySlotsConfigured} key slot(s) active`
+                  : 'Missing API Key'}
+              </dd>
+            </div>
+
+            <div className="py-2.5 flex items-center justify-between gap-4">
+              <dt className="text-slate-600 flex items-center gap-2">
+                <Link2 className="w-3.5 h-3.5 text-slate-400" />
+                <span>Connected Social Accounts</span>
+              </dt>
+              <dd className="font-mono tabular-nums text-slate-900">
+                {overview.counts.connections} across workspace
+              </dd>
+            </div>
+
+            <div className="py-2.5 flex items-center justify-between gap-4">
+              <dt className="text-slate-600 flex items-center gap-2">
+                <Server className="w-3.5 h-3.5 text-slate-400" />
+                <span>Persistent Credential Key</span>
+              </dt>
+              <dd className="font-mono text-slate-900 flex items-center gap-1.5">
+                {overview.runtime.envStatus.encryptionKeyMode === 'env' ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Configured (Env)</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Ephemeral Memory</span>
+                  </>
+                )}
+              </dd>
+            </div>
+
+            <div className="py-2.5 flex items-center justify-between gap-4">
+              <dt className="text-slate-600 flex items-center gap-2">
+                <Server className="w-3.5 h-3.5 text-slate-400" />
+                <span>Admin Secret Source</span>
+              </dt>
+              <dd className="font-mono text-slate-900">
+                {overview.runtime.envStatus.adminPasscodeMode === 'env'
+                  ? 'Environment Secret'
+                  : 'Claimed Admin Hash'}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </div>
+  );
+}

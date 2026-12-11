@@ -1,0 +1,293 @@
+import type {
+  ActivityLog,
+  AdminBackendOverview,
+  AdminStatus,
+  AutomationSchedule,
+  ConnectionSummary,
+  GeneratedContentBundle,
+  PlatformId,
+  PlatformPublishResult,
+  PostRecord,
+  SiteConfig,
+  UserApprovalStatus,
+  UserProfile,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function requestJson<T>(
+  url: string,
+  options: RequestInit & { token?: string | null } = {}
+): Promise<T> {
+  const { token, headers, ...rest } = options;
+  const reqHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    reqHeaders.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(url, { ...rest, headers: reqHeaders });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const message = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
+    throw new ApiError(message, res.status);
+  }
+  return data as T;
+}
+
+export const api = {
+  getSiteConfig() {
+    return requestJson<{ siteConfig: SiteConfig }>('/api/site-config');
+  },
+  register(payload: { email: string; password: string; displayName: string }) {
+    return requestJson<{
+      pendingApproval?: boolean;
+      message?: string;
+      token?: string;
+      user: UserProfile;
+    }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  login(payload: { email: string; password: string }) {
+    return requestJson<{ token: string; user: UserProfile; adminToken?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getConnections(token: string) {
+    return requestJson<{ connections: ConnectionSummary[] }>('/api/connections', { token });
+  },
+  createConnection(
+    token: string,
+    payload: {
+      platform: PlatformId;
+      accountLabel: string;
+      priority: number;
+      credentials: Record<string, string>;
+    }
+  ) {
+    return requestJson<{ connection: ConnectionSummary }>('/api/connections', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateConnection(
+    token: string,
+    id: string,
+    payload: {
+      accountLabel: string;
+      priority: number;
+      credentials: Record<string, string>;
+    }
+  ) {
+    return requestJson<{ connection: ConnectionSummary }>(`/api/connections/${id}`, {
+      method: 'PUT',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  toggleConnection(token: string, id: string, enabled: boolean) {
+    return requestJson<{ ok: boolean; enabled: boolean }>(`/api/connections/${id}/toggle`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify({ enabled }),
+    });
+  },
+  deleteConnection(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/connections/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  generateContent(
+    token: string,
+    payload: { niche: string; topic?: string; customInstruction?: string; imageUrl?: string }
+  ) {
+    return requestJson<{ post: PostRecord }>('/api/generate', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  getPosts(token: string) {
+    return requestJson<{ posts: PostRecord[] }>('/api/posts', { token });
+  },
+  updatePost(token: string, postId: string, content: Partial<GeneratedContentBundle>) {
+    return requestJson<{ post: PostRecord }>(`/api/posts/${postId}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify({ content }),
+    });
+  },
+  publishPost(
+    token: string,
+    postId: string,
+    payload: { platforms: PlatformId[]; useXThread?: boolean }
+  ) {
+    return requestJson<{ post: PostRecord; results: PlatformPublishResult[] }>(
+      `/api/posts/${postId}/publish`,
+      {
+        method: 'POST',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  deletePost(token: string, postId: string) {
+    return requestJson<{ ok: boolean }>(`/api/posts/${postId}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  getSchedules(token: string) {
+    return requestJson<{ schedules: AutomationSchedule[] }>('/api/schedules', { token });
+  },
+  createSchedule(
+    token: string,
+    payload: {
+      name: string;
+      niche: string;
+      customKeywords: string;
+      customInstruction?: string;
+      postsPerDay: number;
+      targetPlatforms: PlatformId[];
+    }
+  ) {
+    return requestJson<{ schedule: AutomationSchedule }>('/api/schedules', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  toggleSchedule(token: string, id: string, active: boolean) {
+    return requestJson<{ schedule: AutomationSchedule }>(`/api/schedules/${id}/toggle`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify({ active }),
+    });
+  },
+  runScheduleNow(token: string, id: string) {
+    return requestJson<{ post: PostRecord }>(`/api/schedules/${id}/run`, {
+      method: 'POST',
+      token,
+    });
+  },
+  deleteSchedule(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/schedules/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  runDueCron(token: string) {
+    return requestJson<{ ok: boolean; processed: number; succeeded: number; failed: number }>(
+      '/api/cron/run',
+      {
+        method: 'POST',
+        token,
+      }
+    );
+  },
+  getLogs(token: string) {
+    return requestJson<{ logs: ActivityLog[] }>('/api/logs', { token });
+  },
+  getAdminStatus() {
+    return requestJson<AdminStatus>('/api/admin/status');
+  },
+  claimAdmin(payload: { email: string; password: string }) {
+    return requestJson<{
+      adminToken: string;
+      email: string;
+      token?: string;
+      user?: UserProfile;
+    }>('/api/admin/claim', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  loginAdmin(payload: { email: string; password: string }) {
+    return requestJson<{
+      adminToken: string;
+      email: string;
+      token?: string;
+      user?: UserProfile;
+    }>('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getAdminOverview(adminToken: string) {
+    return requestJson<AdminBackendOverview>('/api/admin/overview', { token: adminToken });
+  },
+  updateSiteConfig(
+    adminToken: string,
+    payload: { siteConfig?: Partial<SiteConfig>; reset?: boolean }
+  ) {
+    return requestJson<{ siteConfig: SiteConfig }>('/api/admin/site-config', {
+      method: 'PUT',
+      token: adminToken,
+      body: JSON.stringify(payload),
+    });
+  },
+  openAdminWorkspace(adminToken: string) {
+    return requestJson<{ token: string; user: UserProfile }>('/api/admin/workspace-session', {
+      method: 'POST',
+      token: adminToken,
+    });
+  },
+  updateUserApproval(
+    adminToken: string,
+    userId: string,
+    approvalStatus: UserApprovalStatus
+  ) {
+    return requestJson<{ user: UserProfile }>(`/api/admin/users/${userId}/approval`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: JSON.stringify({ approvalStatus }),
+    });
+  },
+  resetUserPassword(adminToken: string, userId: string, newPassword: string) {
+    return requestJson<{ ok: boolean; message: string }>(
+      `/api/admin/users/${userId}/reset-password`,
+      {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ newPassword }),
+      }
+    );
+  },
+};
+
+export function safeExternalHref(rawUri: string): string | null {
+  try {
+    const parsed = new URL(rawUri);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatShortTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}

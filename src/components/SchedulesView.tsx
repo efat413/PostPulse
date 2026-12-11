@@ -1,0 +1,384 @@
+import React, { useEffect, useState } from 'react';
+import { CalendarClock, Loader2, Pause, Play, Plus, Trash2 } from 'lucide-react';
+import { api, ApiError, formatShortTime } from '../lib/api';
+import {
+  ALL_PLATFORMS,
+  PLATFORM_META,
+  PREDEFINED_NICHES,
+  type AutomationSchedule,
+  type PlatformId,
+} from '../types';
+import { PlatformIcon } from './PlatformIcon';
+
+interface SchedulesViewProps {
+  token: string;
+  niches: string[];
+  schedules: AutomationSchedule[];
+  onRefresh: () => Promise<void>;
+}
+
+export function SchedulesView({ token, niches, schedules, onRefresh }: SchedulesViewProps) {
+  const availableNiches = niches.length > 0 ? niches : [...PREDEFINED_NICHES];
+  const [name, setName] = useState('');
+  const [niche, setNiche] = useState<string>(availableNiches[0]);
+  const [customKeywords, setCustomKeywords] = useState('');
+  const [customInstruction, setCustomInstruction] = useState('');
+  const [postsPerDay, setPostsPerDay] = useState(3);
+  const [targetPlatforms, setTargetPlatforms] = useState<PlatformId[]>([
+    'blogger',
+    'instagram',
+    'bluesky',
+    'x',
+  ]);
+  const [creating, setCreating] = useState(false);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!availableNiches.includes(niche)) {
+      setNiche(availableNiches[0]);
+    }
+  }, [availableNiches, niche]);
+
+  function togglePlatform(p: PlatformId) {
+    setTargetPlatforms((prev) =>
+      prev.includes(p) ? prev.filter((item) => item !== p) : [...prev, p]
+    );
+  }
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setCreating(true);
+    try {
+      await api.createSchedule(token, {
+        name: name.trim() || `${niche} Daily Dispatch`,
+        niche,
+        customKeywords,
+        customInstruction: customInstruction.trim() || undefined,
+        postsPerDay,
+        targetPlatforms,
+      });
+      setName('');
+      setCustomKeywords('');
+      setCustomInstruction('');
+      await onRefresh();
+      setNotice('24-hour automated schedule created.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to create schedule.');
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function handleToggle(sched: AutomationSchedule) {
+    setError(null);
+    try {
+      await api.toggleSchedule(token, sched.id, !sched.active);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to toggle schedule.');
+    }
+  }
+
+  async function handleRunNow(sched: AutomationSchedule) {
+    setError(null);
+    setNotice(null);
+    setRunningId(sched.id);
+    try {
+      const res = await api.runScheduleNow(token, sched.id);
+      await onRefresh();
+      setNotice(`Schedule "${sched.name}" ran and generated "${res.post.topic}".`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Schedule run failed.');
+    } finally {
+      setRunningId(null);
+    }
+  }
+
+  async function handleDelete(id: string) {
+    setError(null);
+    try {
+      await api.deleteSchedule(token, id);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to delete schedule.');
+    }
+  }
+
+  const intervalHours = (24 / Math.max(1, postsPerDay)).toFixed(1).replace(/\.0$/, '');
+
+  return (
+    <div className="space-y-6">
+      {/* Create Schedule Rule */}
+      <form
+        onSubmit={handleCreate}
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+      >
+        <div className="border-b border-slate-200 pb-4">
+          <h2 className="text-base font-semibold text-slate-900">
+            New 24-Hour Automated Daily Rule
+          </h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Automatically discovers fresh non-duplicate trending sub-topics via Google Search Grounding and dispatches with account failover on an even 24-hour cadence.
+          </p>
+        </div>
+
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Rule Name</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Morning Tech Wire"
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Niche</label>
+            <select
+              value={niche}
+              onChange={(e) => setNiche(e.target.value)}
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {availableNiches.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Focus Keywords (Optional)
+            </label>
+            <input
+              type="text"
+              value={customKeywords}
+              onChange={(e) => setCustomKeywords(e.target.value)}
+              placeholder="e.g. AI chips, robotics"
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Cadence ({postsPerDay}/day · every {intervalHours}h)
+            </label>
+            <input
+              type="range"
+              min={1}
+              max={12}
+              value={postsPerDay}
+              onChange={(e) => setPostsPerDay(Number(e.target.value))}
+              className="w-full mt-2 accent-blue-600"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-700 mb-1.5">
+            Custom AI Instructions for This Automation Rule (Optional)
+          </label>
+          <input
+            type="text"
+            maxLength={1000}
+            value={customInstruction}
+            onChange={(e) => setCustomInstruction(e.target.value)}
+            placeholder="e.g. Write in Bengali or English, highlight practical business impact, keep CTA concise..."
+            className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-600 mr-1">Target Channels:</span>
+            {ALL_PLATFORMS.map((p) => {
+              const active = targetPlatforms.includes(p);
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => togglePlatform(p)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <PlatformIcon platform={p} className="w-3.5 h-3.5" />
+                  <span>{PLATFORM_META[p].shortName}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="submit"
+            disabled={creating || targetPlatforms.length === 0}
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{creating ? 'Creating...' : 'Create Automation Rule'}</span>
+          </button>
+        </div>
+
+        {error && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-800">
+            {notice}
+          </div>
+        )}
+      </form>
+
+      {/* Active Rules Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Configured Daily Rules ({schedules.length})
+          </h3>
+          <span className="text-xs text-slate-500">
+            Background cron evaluates due rules every 60 seconds
+          </span>
+        </div>
+
+        {schedules.length === 0 ? (
+          <div className="p-10 text-center">
+            <CalendarClock className="w-7 h-7 text-slate-400 mx-auto" />
+            <p className="mt-2.5 text-sm font-medium text-slate-900">No automation rules yet</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Add a 24-hour rule above to continuously research and publish fresh stories.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200">
+            {schedules.map((sched) => {
+              const isRunning = runningId === sched.id;
+              const spacingHrs = (24 / Math.max(1, sched.postsPerDay))
+                .toFixed(1)
+                .replace(/\.0$/, '');
+
+              return (
+                <div
+                  key={sched.id}
+                  className="p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h4 className="text-sm font-semibold text-slate-900">{sched.name}</h4>
+                      <span
+                        className={`text-xs font-medium ${
+                          sched.active ? 'text-emerald-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {sched.active ? 'Active' : 'Paused'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                      <span>{sched.niche}</span>
+                      {sched.customKeywords && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Keywords: {sched.customKeywords}</span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {sched.postsPerDay} posts / 24h (every {spacingHrs}h)
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{sched.totalRuns} total runs</span>
+                    </div>
+                    {sched.customInstruction && (
+                      <div className="text-xs text-slate-600">
+                        AI Instruction: {sched.customInstruction}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 tabular-nums">
+                      <span>
+                        Channels:{' '}
+                        {sched.targetPlatforms
+                          .map((p) => PLATFORM_META[p]?.shortName ?? p)
+                          .join(', ')}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>Next run: {formatShortTime(sched.nextRunAt)}</span>
+                      {sched.lastRunAt && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Last run: {formatShortTime(sched.lastRunAt)}</span>
+                        </>
+                      )}
+                    </div>
+                    {sched.recentTopics.length > 0 && (
+                      <div className="text-xs text-slate-500">
+                        Recent topics avoided for uniqueness: {sched.recentTopics.slice(0, 3).join(' · ')}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => handleRunNow(sched)}
+                      className="px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {isRunning ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Running...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5" />
+                          <span>Trigger Now</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggle(sched)}
+                      className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {sched.active ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5" />
+                          <span>Pause</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5" />
+                          <span>Resume</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(sched.id)}
+                      aria-label={`Delete ${sched.name}`}
+                      className="p-2 text-slate-400 hover:text-red-600 rounded-lg border border-transparent hover:border-red-200 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

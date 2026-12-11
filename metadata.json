@@ -1,0 +1,6 @@
+{
+  "name": "DispatchPulse",
+  "description": "Multi-user AI content research, Google Search grounding, and automated multi-platform publishing workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
