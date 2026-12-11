@@ -18,7 +18,7 @@ interface GeminiSchedulerState {
   lastCallPerKeyAt: Map<string, number>;
   keyCooldownUntil: Map<string, number>;
   modelCooldownUntil: Map<string, number>;
-  searchGroundingCooldownUntil: number;
+  searchGroundingCooldownByKey: Map<string, number>;
   nextSlotCursor: number;
 }
 
@@ -33,7 +33,7 @@ const geminiState: GeminiSchedulerState = (globalGeminiCache.__postpulseGeminiSc
   lastCallPerKeyAt: new Map(),
   keyCooldownUntil: new Map(),
   modelCooldownUntil: new Map(),
-  searchGroundingCooldownUntil: 0,
+  searchGroundingCooldownByKey: new Map(),
   nextSlotCursor: 0,
 });
 
@@ -123,13 +123,110 @@ export function getConfiguredGeminiKeys(): string[] {
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 
-function formatFriendlyGeminiError(err: unknown, slot: number): string {
+function formatFriendlyGeminiError(err: unknown, slot: number, isUserKey = false): string {
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();
+  const keyLabel = isUserKey ? 'Personal Gemini API key' : `Gemini API key slot #${slot}`;
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
-    return `Gemini API key slot #${slot} quota exhausted (HTTP 429 RESOURCE_EXHAUSTED). If you created a new key in the same Google Cloud project, all keys in that project share the same quota—create the key in a separate project or enable billing.`;
+    return `${keyLabel} quota exhausted (HTTP 429 RESOURCE_EXHAUSTED). If you created a new key in the same Google Cloud project, all keys in that project share the same quota—create the key in a separate project or enable billing.`;
+  }
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('permission_denied')
+  ) {
+    return `${keyLabel} was rejected by Google (${raw}). Please check your key in Google AI Studio.`;
   }
   return raw;
+}
+
+export function clearGeminiKeyCooldown(apiKey: string): void {
+  const trimmed = apiKey.trim();
+  if (!trimmed) return;
+  geminiState.keyCooldownUntil.delete(trimmed);
+  geminiState.searchGroundingCooldownByKey?.delete(trimmed);
+  for (const modelName of FALLBACK_GEMINI_MODELS) {
+    geminiState.modelCooldownUntil?.delete(`${trimmed}:${modelName}`);
+  }
+}
+
+export async function pingSingleGeminiKey(
+  apiKey: string,
+  options?: { slot?: number; isUserKey?: boolean }
+): Promise<{
+  slot: number;
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  checkedAt: string;
+}> {
+  const slot = options?.slot ?? 1;
+  const isUserKey = Boolean(options?.isUserKey);
+  const label = isUserKey ? 'Personal Gemini API key' : `Gemini API key slot #${slot}`;
+  const checkedAt = new Date().toISOString();
+  const trimmedKey = apiKey.trim();
+  const startedAt = Date.now();
+
+  if (!trimmedKey) {
+    return {
+      slot,
+      ok: false,
+      latencyMs: 0,
+      message: `${label} is empty.`,
+      checkedAt,
+    };
+  }
+
+  try {
+    const ai = createGeminiClient(trimmedKey);
+    let activeModel = PRIMARY_GEMINI_MODEL;
+    let lastModelErr: unknown = null;
+
+    for (const candidateModel of FALLBACK_GEMINI_MODELS) {
+      try {
+        await Promise.race([
+          ai.models.generateContent({
+            model: candidateModel,
+            contents: 'Reply with OK.',
+            config: { maxOutputTokens: 4 },
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Gemini API ping timed out after 12s.')), 12000)
+          ),
+        ]);
+        activeModel = candidateModel;
+        lastModelErr = null;
+        break;
+      } catch (err) {
+        lastModelErr = err;
+        const { failover } = classifyKeyError(err);
+        if (!failover) throw err;
+      }
+    }
+
+    if (lastModelErr) {
+      throw lastModelErr;
+    }
+
+    clearGeminiKeyCooldown(trimmedKey);
+    return {
+      slot,
+      ok: true,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      message: `Ping OK — ${label} verified (${activeModel}).`,
+      checkedAt,
+    };
+  } catch (err) {
+    return {
+      slot,
+      ok: false,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      message: formatFriendlyGeminiError(err, slot, isUserKey),
+      checkedAt,
+    };
+  }
 }
 
 export async function pingConfiguredGeminiKeys(): Promise<
@@ -142,8 +239,6 @@ export async function pingConfiguredGeminiKeys(): Promise<
   }>
 > {
   const keys = getConfiguredGeminiKeys();
-  const checkedAt = new Date().toISOString();
-
   const results: Array<{
     slot: number;
     ok: boolean;
@@ -153,58 +248,8 @@ export async function pingConfiguredGeminiKeys(): Promise<
   }> = [];
 
   for (let idx = 0; idx < keys.length; idx += 1) {
-    const key = keys[idx];
-    const slot = idx + 1;
-    const startedAt = Date.now();
-    try {
-      const ai = createGeminiClient(key);
-      let activeModel = PRIMARY_GEMINI_MODEL;
-      let lastModelErr: unknown = null;
-
-      for (const candidateModel of FALLBACK_GEMINI_MODELS) {
-        try {
-          await Promise.race([
-            ai.models.generateContent({
-              model: candidateModel,
-              contents: 'Reply with OK.',
-              config: { maxOutputTokens: 4 },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('Gemini API ping timed out after 12s.')), 12000)
-            ),
-          ]);
-          activeModel = candidateModel;
-          lastModelErr = null;
-          break;
-        } catch (err) {
-          lastModelErr = err;
-          const { failover } = classifyKeyError(err);
-          if (!failover) throw err;
-        }
-      }
-
-      if (lastModelErr) {
-        throw lastModelErr;
-      }
-
-      geminiState.keyCooldownUntil.delete(key);
-      geminiState.modelCooldownUntil.delete(`${key}:${activeModel}`);
-      results.push({
-        slot,
-        ok: true,
-        latencyMs: Math.max(1, Date.now() - startedAt),
-        message: `Ping OK — Gemini API key slot #${slot} generation verified (${activeModel}).`,
-        checkedAt,
-      });
-    } catch (err) {
-      results.push({
-        slot,
-        ok: false,
-        latencyMs: Math.max(1, Date.now() - startedAt),
-        message: formatFriendlyGeminiError(err, slot),
-        checkedAt,
-      });
-    }
+    const result = await pingSingleGeminiKey(keys[idx], { slot: idx + 1, isUserKey: false });
+    results.push(result);
     if (idx < keys.length - 1) {
       await sleep(300);
     }
@@ -252,18 +297,49 @@ function classifyKeyError(err: unknown): {
   return { failover: false, cooldownMs: 0 };
 }
 
-function buildOrderedSlotQueue(keys: string[]): Array<{ slot: number; key: string }> {
-  const now = Date.now();
-  const count = keys.length;
-  const start = geminiState.nextSlotCursor % count;
-  const rotated = Array.from({ length: count }, (_, offset) => {
-    const idx = (start + offset) % count;
-    return { slot: idx + 1, key: keys[idx] };
-  });
+interface GeminiKeyCandidate {
+  slot: number;
+  isUserKey: boolean;
+  label: string;
+  key: string;
+}
 
-  // Put healthy (non-cooled-down) keys first, keeping round-robin order among them
-  const ready = rotated.filter((item) => (geminiState.keyCooldownUntil.get(item.key) ?? 0) <= now);
-  const cooling = rotated
+function buildOrderedCandidateQueue(
+  serverKeys: string[],
+  userGeminiKey?: string | null
+): GeminiKeyCandidate[] {
+  const now = Date.now();
+  const candidates: GeminiKeyCandidate[] = [];
+  const trimmedUserKey = userGeminiKey?.trim() || '';
+
+  if (trimmedUserKey) {
+    candidates.push({
+      slot: 0,
+      isUserKey: true,
+      label: 'Personal Gemini API key',
+      key: trimmedUserKey,
+    });
+  }
+
+  if (serverKeys.length > 0) {
+    const count = serverKeys.length;
+    const start = geminiState.nextSlotCursor % count;
+    for (let offset = 0; offset < count; offset += 1) {
+      const idx = (start + offset) % count;
+      const key = serverKeys[idx];
+      if (trimmedUserKey && key === trimmedUserKey) continue;
+      candidates.push({
+        slot: idx + 1,
+        isUserKey: false,
+        label: `Server Gemini API key slot #${idx + 1}`,
+        key,
+      });
+    }
+  }
+
+  // Keep healthy (non-cooled-down) keys first, preserving Personal Key -> Server Keys priority
+  const ready = candidates.filter((item) => (geminiState.keyCooldownUntil.get(item.key) ?? 0) <= now);
+  const cooling = candidates
     .filter((item) => (geminiState.keyCooldownUntil.get(item.key) ?? 0) > now)
     .sort(
       (a, b) =>
@@ -281,12 +357,22 @@ async function runPacedGeminiStep<T>(
     models?: readonly string[];
     preferredModel?: string;
     skipCooldownOnFail?: boolean;
+    userGeminiKey?: string | null;
   }
-): Promise<{ result: T; activeSlot: number; modelUsed: string; failoverNotes: string[] }> {
-  const keys = getConfiguredGeminiKeys();
-  if (keys.length === 0) {
+): Promise<{
+  result: T;
+  activeSlot: number;
+  usedUserKey: boolean;
+  keySourceLabel: string;
+  activeKey: string;
+  modelUsed: string;
+  failoverNotes: string[];
+}> {
+  const serverKeys = getConfiguredGeminiKeys();
+  const ordered = buildOrderedCandidateQueue(serverKeys, options?.userGeminiKey);
+  if (ordered.length === 0) {
     throw new Error(
-      'GEMINI_API_KEY is not configured. Please add your key in Settings > Secrets.'
+      'No Gemini API key is configured. Add your personal Gemini API key in your workspace or ask an administrator to configure server secrets.'
     );
   }
 
@@ -303,7 +389,6 @@ async function runPacedGeminiStep<T>(
     await sleep(GEMINI_INTER_STEP_GAP_MS - sinceGlobalLast);
   }
 
-  const ordered = buildOrderedSlotQueue(keys);
   const now = Date.now();
   const earliestCooldown = geminiState.keyCooldownUntil.get(ordered[0].key) ?? 0;
   if (earliestCooldown > now) {
@@ -313,13 +398,28 @@ async function runPacedGeminiStep<T>(
     }
   }
 
-  // Filter out (key, model) pairs currently in model-level cooldown unless none remain healthy
-  const pairs: Array<{ slot: number; key: string; modelName: string }> = [];
-  for (const modelName of candidateModels) {
+  // Try Personal Key across candidate models first before falling over to Server Keys
+  const pairs: Array<{
+    slot: number;
+    isUserKey: boolean;
+    label: string;
+    key: string;
+    modelName: string;
+  }> = [];
+  if (options?.userGeminiKey?.trim()) {
     for (const entry of ordered) {
-      pairs.push({ slot: entry.slot, key: entry.key, modelName });
+      for (const modelName of candidateModels) {
+        pairs.push({ ...entry, modelName });
+      }
+    }
+  } else {
+    for (const modelName of candidateModels) {
+      for (const entry of ordered) {
+        pairs.push({ ...entry, modelName });
+      }
     }
   }
+
   const nowCheck = Date.now();
   const healthyPairs = pairs.filter(
     (p) => (geminiState.modelCooldownUntil?.get(`${p.key}:${p.modelName}`) ?? 0) <= nowCheck
@@ -328,11 +428,13 @@ async function runPacedGeminiStep<T>(
 
   const failoverNotes: string[] = [];
   let lastError: unknown = null;
-  let lastSlotUsed = attemptPairs[0].slot;
+  let lastCandidate = attemptPairs[0];
 
   for (let idx = 0; idx < attemptPairs.length; idx += 1) {
-    const { slot, key, modelName } = attemptPairs[idx];
-    lastSlotUsed = slot;
+    const candidate = attemptPairs[idx];
+    const { slot, isUserKey, label, key, modelName } = candidate;
+    lastCandidate = candidate;
+
     const lastKeyCall = geminiState.lastCallPerKeyAt.get(key) ?? 0;
     const sinceKeyLast = Date.now() - lastKeyCall;
     if (lastKeyCall > 0 && sinceKeyLast < GEMINI_INTER_STEP_GAP_MS) {
@@ -347,10 +449,18 @@ async function runPacedGeminiStep<T>(
       geminiState.lastCallPerKeyAt.set(key, finishedAt);
       geminiState.keyCooldownUntil.delete(key);
       geminiState.modelCooldownUntil?.delete(`${key}:${modelName}`);
-      if (keys.length > 1) {
-        geminiState.nextSlotCursor = slot % keys.length;
+      if (!isUserKey && serverKeys.length > 1) {
+        geminiState.nextSlotCursor = slot % serverKeys.length;
       }
-      return { result, activeSlot: slot, modelUsed: modelName, failoverNotes };
+      return {
+        result,
+        activeSlot: slot,
+        usedUserKey: isUserKey,
+        keySourceLabel: label,
+        activeKey: key,
+        modelUsed: modelName,
+        failoverNotes,
+      };
     } catch (err) {
       lastError = err;
       const finishedAt = Date.now();
@@ -365,7 +475,6 @@ async function runPacedGeminiStep<T>(
           `${key}:${modelName}`,
           finishedAt + MODEL_RATE_LIMIT_COOLDOWN_MS
         );
-        // Only mark entire key cooled down if fallback models are exhausted for this key
         if (idx === attemptPairs.length - 1 || attemptPairs[idx + 1]?.key !== key) {
           geminiState.keyCooldownUntil.set(key, finishedAt + cooldownMs);
         }
@@ -373,24 +482,26 @@ async function runPacedGeminiStep<T>(
 
       if (failover && idx < attemptPairs.length - 1) {
         const nextPair = attemptPairs[idx + 1];
-        if (nextPair.slot !== slot) {
+        if (nextPair.key !== key) {
           failoverNotes.push(
-            `${stepLabel}: Gemini API slot #${slot} (${modelName}) hit quota/error (${errMsg.slice(0, 100)}); switching to slot #${nextPair.slot}.`
+            `${stepLabel}: ${label} (${modelName}) hit quota/error (${errMsg.slice(0, 100)}); switching to ${nextPair.label}.`
           );
         } else {
           failoverNotes.push(
-            `${stepLabel}: ${modelName} hit quota limit; falling back to ${nextPair.modelName}.`
+            `${stepLabel}: ${modelName} on ${label} hit quota limit; falling back to ${nextPair.modelName}.`
           );
         }
         await sleep(600);
         continue;
       }
 
-      throw new Error(formatFriendlyGeminiError(err, slot));
+      throw new Error(formatFriendlyGeminiError(err, slot, isUserKey));
     }
   }
 
-  throw new Error(formatFriendlyGeminiError(lastError, lastSlotUsed));
+  throw new Error(
+    formatFriendlyGeminiError(lastError, lastCandidate.slot, lastCandidate.isUserKey)
+  );
 }
 
 function extractGroundingSources(response: unknown): GroundingSource[] {
@@ -438,6 +549,8 @@ export interface ResearchAndGenerateResult {
   sources: GroundingSource[];
   content: GeneratedContentBundle;
   keySlotUsed: number;
+  usedUserKey: boolean;
+  keySourceLabel: string;
   failoverNotes: string[];
 }
 
@@ -479,6 +592,7 @@ export async function researchAndGenerateBundle(params: {
   imageUrl?: string;
   autoAttachFreeImage?: boolean;
   avoidTopics?: string[];
+  userGeminiKey?: string | null;
   onProgress?: (event: GeminiWorkflowProgressEvent) => void;
 }): Promise<ResearchAndGenerateResult> {
   if ((geminiState.pendingWorkflowCount ?? 0) > 0) {
@@ -497,6 +611,7 @@ export async function researchAndGenerateBundle(params: {
     const customTopic = params.topic?.trim() || '';
     const customInstruction = params.customInstruction?.trim() || '';
     const avoidList = (params.avoidTopics ?? []).slice(0, 20);
+    const userGeminiKey = params.userGeminiKey?.trim() || null;
 
     const avoidPrompt =
       avoidList.length > 0
@@ -520,15 +635,23 @@ export async function researchAndGenerateBundle(params: {
       label: 'Step 1/5 · Researching topic & live news...',
     });
 
-    // Workflow Step 1: Real-Time Google Search Grounding (skips directly to standard briefing if Search Grounding recently hit Free-Tier limits)
+    // Workflow Step 1: Real-Time Google Search Grounding (skips directly to standard briefing if Search Grounding recently hit Free-Tier limits for the primary key)
     let step1: {
       result: { text: string; sources: GroundingSource[] };
       activeSlot: number;
+      usedUserKey: boolean;
+      keySourceLabel: string;
+      activeKey: string;
       modelUsed: string;
       failoverNotes: string[];
     };
 
-    const searchOnCooldown = Date.now() < (geminiState.searchGroundingCooldownUntil ?? 0);
+    const serverKeys = getConfiguredGeminiKeys();
+    const initialQueue = buildOrderedCandidateQueue(serverKeys, userGeminiKey);
+    const primaryCandidateKey = initialQueue[0]?.key;
+    const searchOnCooldown =
+      Boolean(primaryCandidateKey) &&
+      Date.now() < (geminiState.searchGroundingCooldownByKey?.get(primaryCandidateKey!) ?? 0);
 
     if (searchOnCooldown) {
       allFailoverNotes.push(
@@ -557,7 +680,8 @@ export async function researchAndGenerateBundle(params: {
             throw new Error('Gemini returned an empty research briefing.');
           }
           return { text, sources: [] };
-        }
+        },
+        { userGeminiKey }
       );
     } else {
       try {
@@ -579,13 +703,18 @@ export async function researchAndGenerateBundle(params: {
             }
             return { text, sources: extractGroundingSources(res) };
           },
-          { models: [PRIMARY_GEMINI_MODEL], skipCooldownOnFail: true }
+          { models: [PRIMARY_GEMINI_MODEL], skipCooldownOnFail: true, userGeminiKey }
         );
       } catch (groundingErr) {
         const { failover } = classifyKeyError(groundingErr);
         if (!failover) throw groundingErr;
 
-        geminiState.searchGroundingCooldownUntil = Date.now() + SEARCH_GROUNDING_COOLDOWN_MS;
+        if (primaryCandidateKey) {
+          geminiState.searchGroundingCooldownByKey?.set(
+            primaryCandidateKey,
+            Date.now() + SEARCH_GROUNDING_COOLDOWN_MS
+          );
+        }
         allFailoverNotes.push(
           'Step 1/2: Google Search Grounding is restricted or out of free-tier quota on this API key; continuing with standard AI briefing without live web search.'
         );
@@ -614,7 +743,8 @@ export async function researchAndGenerateBundle(params: {
               throw new Error('Gemini returned an empty research briefing.');
             }
             return { text, sources: [] };
-          }
+          },
+          { userGeminiKey }
         );
       }
     }
@@ -717,7 +847,7 @@ Output requirements:
           },
         });
       },
-      { preferredModel: step1.modelUsed }
+      { preferredModel: step1.modelUsed, userGeminiKey }
     );
 
     allFailoverNotes.push(...step2.failoverNotes);
@@ -781,6 +911,8 @@ Output requirements:
       chosenTopic,
       sources,
       keySlotUsed: step2.activeSlot,
+      usedUserKey: step2.usedUserKey,
+      keySourceLabel: step2.keySourceLabel,
       failoverNotes: allFailoverNotes,
       content: {
         seoTitle: (draft.seoTitle || chosenTopic).slice(0, 140),

@@ -13,6 +13,8 @@ import type {
   SiteConfig,
   SystemKeyPingItem,
   UserApprovalStatus,
+  UserGeminiKeyPingResult,
+  UserGeminiKeyStatus,
   UserProfile,
 } from '../types';
 
@@ -66,6 +68,32 @@ export const api = {
     return requestJson<{ token: string; user: UserProfile; adminToken?: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+  getUserGeminiKey(token: string) {
+    return requestJson<UserGeminiKeyStatus>('/api/user/gemini-key', { token });
+  },
+  saveUserGeminiKey(token: string, apiKey: string) {
+    return requestJson<UserGeminiKeyStatus>('/api/user/gemini-key', {
+      method: 'PUT',
+      token,
+      body: JSON.stringify({ apiKey }),
+    });
+  },
+  deleteUserGeminiKey(token: string) {
+    return requestJson<UserGeminiKeyStatus & { ok: boolean; removed: boolean }>(
+      '/api/user/gemini-key',
+      {
+        method: 'DELETE',
+        token,
+      }
+    );
+  },
+  pingUserGeminiKey(token: string, apiKey?: string) {
+    return requestJson<{ result: UserGeminiKeyPingResult }>('/api/user/gemini-key/ping', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(apiKey ? { apiKey } : {}),
     });
   },
   getConnections(token: string) {
@@ -167,7 +195,12 @@ export const api = {
       autoAttachFreeImage?: boolean;
     }
   ) {
-    return requestJson<{ post: PostRecord }>('/api/generate', {
+    return requestJson<{
+      post: PostRecord;
+      usedUserKey?: boolean;
+      keySourceLabel?: string;
+      failoverNotes?: string[];
+    }>('/api/generate', {
       method: 'POST',
       token,
       body: JSON.stringify(payload),

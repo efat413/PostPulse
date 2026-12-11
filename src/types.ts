@@ -245,6 +245,23 @@ export interface SystemKeyPingItem {
   checkedAt: string;
 }
 
+export interface UserGeminiKeyStatus {
+  hasKey: boolean;
+  apiKey: string | null;
+  maskedHint: string | null;
+  decryptionAvailable: boolean;
+  updatedAt: string | null;
+  serverKeysConfigured: number;
+}
+
+export interface UserGeminiKeyPingResult {
+  slot: number;
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  checkedAt: string;
+}
+
 export interface AdminBackendOverview {
   adminEmail: string;
   runtime: {

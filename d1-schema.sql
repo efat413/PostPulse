@@ -98,3 +98,11 @@ CREATE TABLE IF NOT EXISTS site_config (
   config_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_gemini_keys (
+  user_id TEXT PRIMARY KEY,
+  encrypted_key_json TEXT NOT NULL,
+  masked_hint TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+

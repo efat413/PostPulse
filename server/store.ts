@@ -51,9 +51,17 @@ export interface AdminCredential {
   claimedAt: string;
 }
 
+export interface StoredUserGeminiKey {
+  userId: string;
+  encryptedKey: EncryptedPayload;
+  maskedHint: string;
+  updatedAt: string;
+}
+
 export interface DatabaseSchema {
   users: StoredUser[];
   connections: StoredConnection[];
+  userGeminiKeys: StoredUserGeminiKey[];
   posts: PostRecord[];
   schedules: AutomationSchedule[];
   logs: ActivityLog[];
@@ -233,6 +241,7 @@ function getMemoryDb(): DatabaseSchema {
     memoryDb = {
       users: [],
       connections: [],
+      userGeminiKeys: [],
       posts: [],
       schedules: [],
       logs: [],
@@ -337,7 +346,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
   requireD1ConfiguredOrThrow();
   await ensureD1Schema();
 
-  const [usersRes, adminRes, connRes, postsRes, schedRes, logsRes, cfgRes] = await Promise.all([
+  const [usersRes, adminRes, connRes, userKeysRes, postsRes, schedRes, logsRes, cfgRes] = await Promise.all([
     d1Query<{
       id: string;
       email: string;
@@ -371,6 +380,14 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       updated_at: string;
     }>(
       'SELECT id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at FROM connections ORDER BY platform ASC, priority ASC'
+    ),
+    d1Query<{
+      user_id: string;
+      encrypted_key_json: string;
+      masked_hint: string;
+      updated_at: string;
+    }>(
+      'SELECT user_id, encrypted_key_json, masked_hint, updated_at FROM user_gemini_keys'
     ),
     d1Query<{
       id: string;
@@ -475,6 +492,17 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     updatedAt: r.updated_at,
   }));
 
+  const userGeminiKeys: StoredUserGeminiKey[] = userKeysRes.results.map((r) => ({
+    userId: r.user_id,
+    encryptedKey: safeParseJson<EncryptedPayload>(r.encrypted_key_json, {
+      iv: '',
+      tag: '',
+      ciphertext: '',
+    }),
+    maskedHint: r.masked_hint,
+    updatedAt: r.updated_at,
+  }));
+
   const posts: PostRecord[] = postsRes.results.map((r) => ({
     id: r.id,
     userId: r.user_id,
@@ -558,6 +586,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
   const hydrated: DatabaseSchema = {
     users,
     connections,
+    userGeminiKeys,
     posts,
     schedules,
     logs,
@@ -638,6 +667,7 @@ function buildRowMaps(db: DatabaseSchema) {
   return {
     users: new Map(db.users.map((u) => [u.id, JSON.stringify(u)])),
     connections: new Map(db.connections.map((c) => [c.id, JSON.stringify(c)])),
+    userGeminiKeys: new Map(db.userGeminiKeys.map((k) => [k.userId, JSON.stringify(k)])),
     posts: new Map(db.posts.map((p) => [p.id, JSON.stringify(p)])),
     schedules: new Map(db.schedules.map((s) => [s.id, JSON.stringify(s)])),
     logs: new Map(db.logs.map((l) => [l.id, JSON.stringify(l)])),
@@ -722,6 +752,23 @@ async function persistDiffToD1(
           JSON.stringify(c.metadata ?? {}),
           c.updatedAt,
         ],
+      });
+    }
+  }
+
+  // User Gemini keys diff
+  const afterUserKeys = new Map(db.userGeminiKeys.map((k) => [k.userId, k]));
+  for (const [userId] of before.userGeminiKeys) {
+    if (!afterUserKeys.has(userId)) {
+      statements.push({ sql: 'DELETE FROM user_gemini_keys WHERE user_id = ?', params: [userId] });
+    }
+  }
+  for (const k of db.userGeminiKeys) {
+    if (before.userGeminiKeys.get(k.userId) !== JSON.stringify(k)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO user_gemini_keys (user_id, encrypted_key_json, masked_hint, updated_at)
+         VALUES (?, ?, ?, ?)`,
+        params: [k.userId, JSON.stringify(k.encryptedKey), k.maskedHint, k.updatedAt],
       });
     }
   }

@@ -23,14 +23,18 @@ import {
   type GeneratedContentBundle,
   type PlatformId,
   type PostRecord,
+  type UserGeminiKeyStatus,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
+import { UserGeminiKeyCard } from './UserGeminiKeyCard';
 
 interface ResearchStudioProps {
   token: string;
   niches: string[];
   connections: ConnectionSummary[];
   activePost: PostRecord | null;
+  userGeminiKey: UserGeminiKeyStatus | null;
+  onUserGeminiKeyChange: (next: UserGeminiKeyStatus) => void;
   onPostCreatedOrUpdated: (post: PostRecord) => void;
   onRefreshData: () => Promise<void>;
 }
@@ -53,6 +57,8 @@ export function ResearchStudio({
   niches,
   connections,
   activePost,
+  userGeminiKey,
+  onUserGeminiKeyChange,
   onPostCreatedOrUpdated,
   onRefreshData,
 }: ResearchStudioProps) {
@@ -137,10 +143,16 @@ export function ResearchStudio({
       setImageQuery(res.post.content.imageSearchQuery || res.post.topic || '');
       onPostCreatedOrUpdated(res.post);
       await onRefreshData();
+      const sourceNote = res.keySourceLabel ? ` using ${res.keySourceLabel}` : '';
+      const failoverSuffix =
+        res.failoverNotes && res.failoverNotes.length > 0
+          ? ` (Failover: ${res.failoverNotes[res.failoverNotes.length - 1]})`
+          : '';
       setNotice(
-        res.post.content.imageUrl
-          ? 'Research briefing, multi-platform drafts, and copyright-free photo attached.'
-          : 'Research briefing, multi-platform drafts, and visual prompt generated.'
+        (res.post.content.imageUrl
+          ? `Research briefing, multi-platform drafts, and copyright-free photo attached${sourceNote}.`
+          : `Research briefing, multi-platform drafts, and visual prompt generated${sourceNote}.`) +
+          failoverSuffix
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to generate content.');
@@ -250,6 +262,13 @@ export function ResearchStudio({
 
   return (
     <div className="space-y-6 min-w-0">
+      <UserGeminiKeyCard
+        token={token}
+        status={userGeminiKey}
+        variant="compact"
+        onStatusChange={onUserGeminiKeyChange}
+      />
+
       {/* Research & Topic Prompt Bar */}
       <form
         onSubmit={handleGenerate}

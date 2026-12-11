@@ -30,6 +30,7 @@ import {
   type ConnectionSummary,
   type PostRecord,
   type SiteConfig,
+  type UserGeminiKeyStatus,
   type UserProfile,
 } from './types';
 
@@ -338,6 +339,7 @@ export default function App() {
   const [posts, setPosts] = useState<PostRecord[]>([]);
   const [schedules, setSchedules] = useState<AutomationSchedule[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [userGeminiKey, setUserGeminiKey] = useState<UserGeminiKeyStatus | null>(null);
   const [activePost, setActivePost] = useState<PostRecord | null>(null);
   const [cronBusy, setCronBusy] = useState(false);
   const [cronNotice, setCronNotice] = useState<string | null>(null);
@@ -499,12 +501,13 @@ export default function App() {
   }, [siteConfig.siteIconDataUrl, siteConfig.updatedAt]);
 
   const refreshAll = useCallback(async (activeToken: string) => {
-    const [connRes, postRes, schedRes, logRes, cfgRes] = await Promise.all([
+    const [connRes, postRes, schedRes, logRes, cfgRes, geminiKeyRes] = await Promise.all([
       api.getConnections(activeToken),
       api.getPosts(activeToken),
       api.getSchedules(activeToken),
       api.getLogs(activeToken),
       api.getSiteConfig().catch(() => null),
+      api.getUserGeminiKey(activeToken).catch(() => null),
     ]);
     setConnections(connRes.connections);
     setPosts(postRes.posts);
@@ -512,6 +515,9 @@ export default function App() {
     setLogs(logRes.logs);
     if (cfgRes?.siteConfig) {
       setSiteConfig(cfgRes.siteConfig);
+    }
+    if (geminiKeyRes) {
+      setUserGeminiKey(geminiKeyRes);
     }
     setWorkspaceError(null);
     setActivePost((prev) => {
@@ -530,6 +536,7 @@ export default function App() {
     setPosts([]);
     setSchedules([]);
     setLogs([]);
+    setUserGeminiKey(null);
     setActivePost(null);
     setWorkspaceError(null);
     setCronNotice(null);
@@ -956,6 +963,8 @@ export default function App() {
                 niches={siteConfig.niches}
                 connections={connections}
                 activePost={activePost}
+                userGeminiKey={userGeminiKey}
+                onUserGeminiKeyChange={setUserGeminiKey}
                 onPostCreatedOrUpdated={(post) => setActivePost(post)}
                 onRefreshData={() => refreshAll(token)}
               />
@@ -988,6 +997,8 @@ export default function App() {
             <ConnectionsView
               token={token}
               connections={connections}
+              userGeminiKey={userGeminiKey}
+              onUserGeminiKeyChange={setUserGeminiKey}
               onRefresh={() => refreshAll(token)}
             />
           )}

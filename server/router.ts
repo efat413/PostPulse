@@ -47,8 +47,10 @@ import {
 import { d1Query, isD1Configured } from './d1.ts';
 import { getEnv } from './env.ts';
 import {
+  clearGeminiKeyCooldown,
   getConfiguredGeminiKeys,
   pingConfiguredGeminiKeys,
+  pingSingleGeminiKey,
   researchAndGenerateBundle,
 } from './gemini.ts';
 import { decodeSiteIconForResponse, validateSiteIconDataUrl } from './icon.ts';
@@ -926,6 +928,178 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       );
     }
 
+    // --- Personal User Gemini API Key Routes ---
+    if (method === 'GET' && pathname === '/api/user/gemini-key') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const entry = db.userGeminiKeys.find((k) => k.userId === auth.user.id);
+      const serverKeysConfigured = getConfiguredGeminiKeys().length;
+
+      if (!entry) {
+        return jsonResponse(
+          {
+            hasKey: false,
+            apiKey: null,
+            maskedHint: null,
+            decryptionAvailable: true,
+            updatedAt: null,
+            serverKeysConfigured,
+          },
+          200,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      const decrypted = decryptCredentials(entry.encryptedKey);
+      const apiKey = decrypted?.apiKey?.trim() || null;
+      return jsonResponse(
+        {
+          hasKey: true,
+          apiKey,
+          maskedHint: entry.maskedHint,
+          decryptionAvailable: apiKey !== null,
+          updatedAt: entry.updatedAt,
+          serverKeysConfigured,
+        },
+        200,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (method === 'PUT' && pathname === '/api/user/gemini-key') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const rawKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+
+      if (!rawKey) {
+        return jsonResponse({ error: 'Gemini API key is required.' }, 400);
+      }
+      if (rawKey.length < 10 || rawKey.length > 256 || /\s/.test(rawKey)) {
+        return jsonResponse(
+          { error: 'Please paste a valid Gemini API key without spaces or line breaks.' },
+          400
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const encryptedKey = encryptCredentials({ apiKey: rawKey });
+      const maskedHint = maskSecret(rawKey);
+      const userId = auth.user.id;
+
+      await saveDb((draft) => {
+        const existing = draft.userGeminiKeys.find((k) => k.userId === userId);
+        if (existing) {
+          existing.encryptedKey = encryptedKey;
+          existing.maskedHint = maskedHint;
+          existing.updatedAt = nowIso;
+        } else {
+          draft.userGeminiKeys.push({
+            userId,
+            encryptedKey,
+            maskedHint,
+            updatedAt: nowIso,
+          });
+        }
+
+        appendLog(draft, {
+          userId,
+          type: 'connection',
+          platform: 'gemini',
+          status: 'success',
+          message: `Saved personal Gemini API key (${maskedHint}). Future AI research & automation runs will use this key first.`,
+        });
+      });
+
+      clearGeminiKeyCooldown(rawKey);
+      return jsonResponse(
+        {
+          hasKey: true,
+          apiKey: rawKey,
+          maskedHint,
+          decryptionAvailable: true,
+          updatedAt: nowIso,
+          serverKeysConfigured: getConfiguredGeminiKeys().length,
+        },
+        200,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (method === 'DELETE' && pathname === '/api/user/gemini-key') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const userId = auth.user.id;
+      let removed = false;
+
+      await saveDb((draft) => {
+        const before = draft.userGeminiKeys.length;
+        draft.userGeminiKeys = draft.userGeminiKeys.filter((k) => k.userId !== userId);
+        removed = draft.userGeminiKeys.length < before;
+        if (removed) {
+          appendLog(draft, {
+            userId,
+            type: 'connection',
+            platform: 'gemini',
+            status: 'warning',
+            message:
+              'Removed personal Gemini API key. AI research & automation runs will use backend server keys.',
+          });
+        }
+      });
+
+      return jsonResponse(
+        {
+          ok: true,
+          removed,
+          hasKey: false,
+          apiKey: null,
+          maskedHint: null,
+          decryptionAvailable: true,
+          updatedAt: null,
+          serverKeysConfigured: getConfiguredGeminiKeys().length,
+        },
+        200,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (method === 'POST' && pathname === '/api/user/gemini-key/ping') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request).catch((): Record<string, unknown> => ({}));
+      let keyToTest = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+
+      if (!keyToTest) {
+        const db = await refreshDbFromD1();
+        const entry = db.userGeminiKeys.find((k) => k.userId === auth.user.id);
+        if (!entry) {
+          return jsonResponse({ error: 'No personal Gemini API key is saved yet.' }, 400);
+        }
+        keyToTest = decryptCredentials(entry.encryptedKey)?.apiKey?.trim() || '';
+        if (!keyToTest) {
+          return jsonResponse(
+            {
+              error:
+                'Saved personal Gemini API key could not be decrypted. Please paste and save it again.',
+            },
+            400
+          );
+        }
+      }
+
+      if (keyToTest.length < 10 || keyToTest.length > 256 || /\s/.test(keyToTest)) {
+        return jsonResponse(
+          { error: 'Please paste a valid Gemini API key without spaces or line breaks.' },
+          400
+        );
+      }
+
+      const result = await pingSingleGeminiKey(keyToTest, { slot: 1, isUserKey: true });
+      return jsonResponse({ result }, 200, { 'Cache-Control': 'no-store' });
+    }
+
     // --- Multi-Account Social & Blog Connections Routes ---
     if (method === 'GET' && pathname === '/api/connections') {
       const auth = await requireUserFromRequest(request);
@@ -1346,6 +1520,11 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         .slice(0, 15)
         .map((p) => p.topic);
 
+      const storedUserKey = db.userGeminiKeys.find((k) => k.userId === userId);
+      const decryptedUserKey = storedUserKey
+        ? decryptCredentials(storedUserKey.encryptedKey)?.apiKey?.trim() || null
+        : null;
+
       try {
         const generated = await researchAndGenerateBundle({
           niche,
@@ -1354,6 +1533,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           imageUrl: validImageUrl,
           autoAttachFreeImage,
           avoidTopics: topic ? [] : recentUserTopics,
+          userGeminiKey: decryptedUserKey,
         });
 
         const nowIso = new Date().toISOString();
@@ -1390,11 +1570,19 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             platform: 'gemini',
             postId: post.id,
             status: 'success',
-            message: `Researched "${post.topic}" via Gemini key slot #${generated.keySlotUsed} with ${post.sources.length} Google Search grounding sources.`,
+            message: `Researched "${post.topic}" via ${generated.keySourceLabel} with ${post.sources.length} Google Search grounding sources.`,
           });
         });
 
-        return jsonResponse({ post }, 201);
+        return jsonResponse(
+          {
+            post,
+            usedUserKey: generated.usedUserKey,
+            keySourceLabel: generated.keySourceLabel,
+            failoverNotes: generated.failoverNotes,
+          },
+          201
+        );
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to generate content.';
         await saveDb((draft) => {

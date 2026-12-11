@@ -374,6 +374,12 @@ const SCHEMA_STATEMENTS: string[] = [
     config_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS user_gemini_keys (
+    user_id TEXT PRIMARY KEY,
+    encrypted_key_json TEXT NOT NULL,
+    masked_hint TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
 ];
 
 export async function ensureD1Schema(): Promise<void> {
@@ -386,10 +392,10 @@ export async function ensureD1Schema(): Promise<void> {
     const existingTables = await d1Query<{ name: string }>(
       `SELECT name FROM sqlite_master
        WHERE type = 'table'
-         AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config')`,
+         AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys')`,
       []
     );
-    if (existingTables.results.length >= 7) {
+    if (existingTables.results.length >= 8) {
       schemaInitializedForDbId = databaseId;
       return;
     }

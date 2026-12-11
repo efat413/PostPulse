@@ -9,6 +9,7 @@ import {
   type PostStatus,
   type ScheduleRunProgress,
 } from '../src/types.ts';
+import { decryptCredentials } from './crypto.ts';
 import { isCloudflareWorkerRuntime } from './env.ts';
 import { researchAndGenerateBundle } from './gemini.ts';
 import {
@@ -99,12 +100,18 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
   try {
     const db = await refreshDbFromD1();
     const freshSchedule = db.schedules.find((s) => s.id === schedule.id) ?? schedule;
+    const storedUserKey = db.userGeminiKeys.find((k) => k.userId === freshSchedule.userId);
+    const decryptedUserKey = storedUserKey
+      ? decryptCredentials(storedUserKey.encryptedKey)?.apiKey?.trim() || null
+      : null;
+
     const result = await researchAndGenerateBundle({
       niche: freshSchedule.niche,
       topic: freshSchedule.customKeywords || undefined,
       customInstruction: freshSchedule.customInstruction || undefined,
       autoAttachFreeImage: freshSchedule.autoAttachFreeImage !== false,
       avoidTopics: freshSchedule.recentTopics,
+      userGeminiKey: decryptedUserKey,
       onProgress: (evt) => {
         updateScheduleProgress(freshSchedule, {
           status: evt.stage === 'queued' ? 'queued' : 'running',
@@ -292,7 +299,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
         postId: post.id,
         scheduleId: schedule.id,
         status: failures > 0 && successes === 0 ? 'warning' : 'success',
-        message: `Automated schedule "${schedule.name}" generated "${result.chosenTopic}" via Gemini key slot #${result.keySlotUsed} (${successes} published, ${failures} failed).`,
+        message: `Automated schedule "${schedule.name}" generated "${result.chosenTopic}" via ${result.keySourceLabel} (${successes} published, ${failures} failed).`,
       });
     });
 

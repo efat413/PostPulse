@@ -16,8 +16,10 @@ import {
   type ConnectionPingResult,
   type ConnectionSummary,
   type PlatformId,
+  type UserGeminiKeyStatus,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
+import { UserGeminiKeyCard } from './UserGeminiKeyCard';
 
 function GoogleGIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
@@ -45,6 +47,8 @@ function GoogleGIcon({ className = 'w-4 h-4' }: { className?: string }) {
 interface ConnectionsViewProps {
   token: string;
   connections: ConnectionSummary[];
+  userGeminiKey: UserGeminiKeyStatus | null;
+  onUserGeminiKeyChange: (next: UserGeminiKeyStatus) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -59,7 +63,13 @@ interface EditorState {
   formValues: Record<string, string>;
 }
 
-export function ConnectionsView({ token, connections, onRefresh }: ConnectionsViewProps) {
+export function ConnectionsView({
+  token,
+  connections,
+  userGeminiKey,
+  onUserGeminiKeyChange,
+  onRefresh,
+}: ConnectionsViewProps) {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -420,6 +430,13 @@ export function ConnectionsView({ token, connections, onRefresh }: ConnectionsVi
 
   return (
     <div className="space-y-6 min-w-0">
+      <UserGeminiKeyCard
+        token={token}
+        status={userGeminiKey}
+        variant="full"
+        onStatusChange={onUserGeminiKeyChange}
+      />
+
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-wrap items-center justify-between gap-4">
         <div className="max-w-2xl min-w-0">
           <h2 className="text-base font-semibold text-slate-900">
