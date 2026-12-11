@@ -9,40 +9,64 @@ export function HeroRoamingBot() {
       className="pointer-events-none select-none absolute inset-0 overflow-hidden z-0"
     >
       <motion.div
-        className="absolute w-11 h-11 sm:w-12 sm:h-12 opacity-60"
-        initial={{ left: '78%', top: '8%' }}
+        className="absolute top-0 bottom-0 w-11 sm:w-12"
+        initial={{ left: '78%' }}
         animate={
           prefersReducedMotion
-            ? { left: '78%', top: '8%' }
+            ? { left: '78%' }
             : {
-                left: ['78%', '10%', '6%', '72%', '84%', '28%', '78%'],
-                top: ['8%', '12%', '74%', '78%', '36%', '46%', '8%'],
-                rotate: [0, -8, -4, 8, 5, -6, 0],
+                left: ['78%', '8%', '66%', '14%', '84%', '30%', '78%'],
               }
         }
         transition={
           prefersReducedMotion
             ? undefined
             : {
-                duration: 20,
+                duration: 19,
                 repeat: Infinity,
                 ease: 'easeInOut',
               }
         }
       >
         <motion.div
-          animate={prefersReducedMotion ? undefined : { y: [0, -5, 0, 4, 0] }}
+          className="absolute left-0 w-11 h-11 sm:w-12 sm:h-12 opacity-60"
+          initial={{ top: '8%' }}
+          animate={
+            prefersReducedMotion
+              ? { top: '8%' }
+              : {
+                  top: ['8%', '76%', '18%', '80%', '40%', '12%', '70%', '8%'],
+                }
+          }
           transition={
             prefersReducedMotion
               ? undefined
               : {
-                  duration: 2.8,
+                  duration: 29,
                   repeat: Infinity,
                   ease: 'easeInOut',
                 }
           }
-          className="w-full h-full"
         >
+          <motion.div
+            animate={
+              prefersReducedMotion
+                ? undefined
+                : {
+                    y: [0, -5, 0, 4, 0],
+                    rotate: [-6, 6, -4, 5, -6],
+                  }
+            }
+            transition={
+              prefersReducedMotion
+                ? undefined
+                : {
+                    y: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+                    rotate: { duration: 7.3, repeat: Infinity, ease: 'easeInOut' },
+                  }
+            }
+            className="w-full h-full"
+          >
           <svg viewBox="0 0 64 64" className="w-full h-full drop-shadow-xs">
             <defs>
               <linearGradient id="miniBotShell" x1="0" y1="0" x2="1" y2="1">
@@ -127,7 +151,8 @@ export function HeroRoamingBot() {
             {/* Mini Floating Arms */}
             <rect x="14.5" y="41" width="4.5" height="8" rx="2.25" fill="#CBD5E1" stroke="#94A3B8" strokeWidth="1" />
             <rect x="45" y="41" width="4.5" height="8" rx="2.25" fill="#CBD5E1" stroke="#94A3B8" strokeWidth="1" />
-          </svg>
+            </svg>
+          </motion.div>
         </motion.div>
       </motion.div>
     </div>
