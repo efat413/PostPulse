@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import type { GeneratedContentBundle, GroundingSource } from '../src/types.ts';
+import { findBestFreeImageForTopic } from './images.ts';
 
 export function getConfiguredGeminiKeys(): string[] {
   const candidates: string[] = [];
@@ -145,6 +146,7 @@ export async function researchAndGenerateBundle(params: {
   topic?: string;
   customInstruction?: string;
   imageUrl?: string;
+  autoAttachFreeImage?: boolean;
   avoidTopics?: string[];
 }): Promise<ResearchAndGenerateResult> {
   const niche = params.niche.trim();
@@ -211,8 +213,10 @@ Output requirements:
 11. xThread: Array of 3 connected thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3.
 12. linkedinPost: Thoughtful professional LinkedIn post (120-200 words) highlighting key industry takeaways.
 13. threadsPost: Conversational Meta Threads update strictly <= 460 characters.
-14. researchSummary: 2-3 sentence executive summary of what changed and why it matters.
-15. imagePrompt: Detailed visual description (20-40 words) for an editorial cover image matching this story subject, style, composition, and lighting without overlaid text.`;
+14. socialTeaser: 1-2 engaging sentences (110-180 characters) highlighting the main news hook so readers want to click through to read the full blog article (match the custom instruction language if provided).
+15. researchSummary: 2-3 sentence executive summary of what changed and why it matters.
+16. imagePrompt: Detailed visual description (20-40 words) for an editorial cover image matching this story subject, style, composition, and lighting without overlaid text.
+17. imageSearchQuery: 2-4 concise English photography keywords (no punctuation or quotes, e.g. "solar panel farm sunset" or "electric vehicle charging") for finding a real copyright-free photo matching this topic.`;
 
   const stage2 = await runWithKeyFailover(async (ai) => {
     return ai.models.generateContent({
@@ -238,8 +242,10 @@ Output requirements:
             xThread: { type: Type.ARRAY, items: { type: Type.STRING } },
             linkedinPost: { type: Type.STRING },
             threadsPost: { type: Type.STRING },
+            socialTeaser: { type: Type.STRING },
             researchSummary: { type: Type.STRING },
             imagePrompt: { type: Type.STRING },
+            imageSearchQuery: { type: Type.STRING },
           },
           required: [
             'chosenTopic',
@@ -255,8 +261,10 @@ Output requirements:
             'xThread',
             'linkedinPost',
             'threadsPost',
+            'socialTeaser',
             'researchSummary',
             'imagePrompt',
+            'imageSearchQuery',
           ],
         },
       },
@@ -269,6 +277,26 @@ Output requirements:
   const parsed = JSON.parse(rawJson) as GeneratedContentBundle & { chosenTopic?: string };
 
   const chosenTopic = (customTopic || parsed.chosenTopic || parsed.seoTitle || niche).slice(0, 140);
+  const cleanSearchQuery = (parsed.imageSearchQuery || chosenTopic).trim().slice(0, 100);
+
+  let resolvedImageUrl = params.imageUrl?.trim() || undefined;
+  let imageSource: string | undefined;
+  let imageLicense: string | undefined;
+  let imageAttribution: string | undefined;
+
+  if (!resolvedImageUrl && params.autoAttachFreeImage !== false) {
+    const matchedImage = await findBestFreeImageForTopic({
+      imageSearchQuery: cleanSearchQuery,
+      topic: chosenTopic,
+      niche,
+    });
+    if (matchedImage) {
+      resolvedImageUrl = matchedImage.url;
+      imageSource = matchedImage.source;
+      imageLicense = matchedImage.license;
+      imageAttribution = matchedImage.attribution;
+    }
+  }
 
   return {
     chosenTopic,
@@ -294,9 +322,14 @@ Output requirements:
         : [],
       linkedinPost: (parsed.linkedinPost || parsed.facebookPost || chosenTopic).slice(0, 3000),
       threadsPost: (parsed.threadsPost || parsed.blueskyPost || chosenTopic).slice(0, 500),
+      socialTeaser: (parsed.socialTeaser || parsed.researchSummary || chosenTopic).slice(0, 320),
       researchSummary: parsed.researchSummary || '',
       imagePrompt: (parsed.imagePrompt || `Editorial photograph illustrating ${chosenTopic}`).slice(0, 500),
-      imageUrl: params.imageUrl?.trim() || undefined,
+      imageSearchQuery: cleanSearchQuery,
+      imageUrl: resolvedImageUrl,
+      imageSource,
+      imageLicense,
+      imageAttribution,
     },
   };
 }

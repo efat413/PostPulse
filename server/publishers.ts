@@ -51,17 +51,25 @@ export function articleTextToSafeHtml(
   metaDescription: string,
   sources: { title: string; uri: string }[],
   imageUrl?: string,
-  imageAlt?: string
+  imageAlt?: string,
+  imageAttribution?: string
 ): string {
   const lines = articleText.split(/\r?\n/);
   const htmlBlocks: string[] = [];
 
   const validHeroImage = imageUrl ? validatePublicHttpsUrl(imageUrl) : null;
   if (validHeroImage) {
+    const captionHtml = imageAttribution?.trim()
+      ? `<figcaption style="font-size:12px;color:#64748b;margin-top:6px;">${escapeHtml(
+          imageAttribution.trim()
+        )}</figcaption>`
+      : '';
     htmlBlocks.push(
-      `<figure><img src="${escapeHtml(validHeroImage.toString())}" alt="${escapeHtml(
+      `<figure style="margin:0 0 18px 0;"><img src="${escapeHtml(
+        validHeroImage.toString()
+      )}" alt="${escapeHtml(
         imageAlt || 'Article cover image'
-      )}" style="max-width:100%;height:auto;border-radius:8px;margin-bottom:16px;" /></figure>`
+      )}" style="max-width:100%;height:auto;border-radius:8px;display:block;" />${captionHtml}</figure>`
     );
   }
 
@@ -105,6 +113,127 @@ export function articleTextToSafeHtml(
   }
 
   return htmlBlocks.join('\n');
+}
+
+export function sortPlatformsBlogFirst(platforms: PlatformId[]): PlatformId[] {
+  const blogOrder: PlatformId[] = [];
+  const socialOrder: PlatformId[] = [];
+  for (const p of platforms) {
+    if (p === 'blogger' || p === 'wordpress') {
+      blogOrder.push(p);
+    } else {
+      socialOrder.push(p);
+    }
+  }
+  return [...blogOrder, ...socialOrder];
+}
+
+function fitTextWithTrailingLink(
+  headline: string,
+  teaser: string,
+  ctaPrefix: string,
+  url: string,
+  maxChars: number
+): string {
+  const suffix = `\n\n${ctaPrefix} ${url}`;
+  const available = maxChars - suffix.length;
+  if (available <= 20) {
+    return `${headline.slice(0, Math.max(10, maxChars - url.length - 1))} ${url}`.slice(0, maxChars);
+  }
+
+  const cleanHeadline = headline.trim();
+  const cleanTeaser = teaser.trim();
+  const combined = cleanTeaser && cleanTeaser !== cleanHeadline
+    ? `${cleanHeadline}\n\n${cleanTeaser}`
+    : cleanHeadline;
+
+  if (combined.length <= available) {
+    return `${combined}${suffix}`;
+  }
+
+  if (cleanHeadline.length + 12 <= available && cleanTeaser) {
+    const remainingForTeaser = available - cleanHeadline.length - 3;
+    const clippedTeaser = cleanTeaser.slice(0, Math.max(0, remainingForTeaser - 1)).trim();
+    return `${cleanHeadline}\n\n${clippedTeaser}…${suffix}`;
+  }
+
+  return `${cleanHeadline.slice(0, Math.max(1, available - 1)).trim()}…${suffix}`;
+}
+
+export function buildBlogLinkedSocialContent(
+  content: GeneratedContentBundle,
+  rawBlogUrl: string
+): GeneratedContentBundle {
+  const validBlogUrl = validatePublicHttpsUrl(rawBlogUrl);
+  if (!validBlogUrl) return content;
+
+  const blogUrl = validBlogUrl.toString();
+  const headline = (content.seoTitle || '').trim();
+  const teaser = (content.socialTeaser || content.metaDescription || content.researchSummary || '').trim();
+  const tagsLine =
+    content.bloggerTags.length > 0
+      ? content.bloggerTags
+          .slice(0, 5)
+          .map((t) => `#${t.replace(/[^a-zA-Z0-9\p{L}]/gu, '')}`)
+          .filter((t) => t.length > 1)
+          .join(' ')
+      : '';
+
+  const longFormBase = `${headline}\n\n${teaser}\n\nRead the full article: ${blogUrl}`;
+  const instagramBase = `${headline}\n\n${teaser}\n\nRead full article: ${blogUrl}${
+    tagsLine ? `\n\n${tagsLine}` : ''
+  }`;
+
+  const xThreadBase =
+    content.xThread.length > 0
+      ? content.xThread.map((part, idx, arr) => {
+          if (idx === arr.length - 1) {
+            return fitTextWithTrailingLink(
+              part.replace(/\s*https?:\/\/\S+/g, '').trim(),
+              '',
+              'Full story:',
+              blogUrl,
+              280
+            );
+          }
+          return part.slice(0, 280);
+        })
+      : [];
+
+  return {
+    ...content,
+    blogPostUrl: blogUrl,
+    facebookPost: longFormBase.slice(0, 4800),
+    linkedinPost: `${longFormBase}${tagsLine ? `\n\n${tagsLine}` : ''}`.slice(0, 3000),
+    instagramCaption: instagramBase.slice(0, 2200),
+    blueskyPost: fitTextWithTrailingLink(headline, teaser, 'Read more:', blogUrl, 300),
+    xPost: fitTextWithTrailingLink(headline, teaser, 'Read:', blogUrl, 280),
+    xThread: xThreadBase,
+    threadsPost: fitTextWithTrailingLink(headline, teaser, 'Read full story:', blogUrl, 500),
+  };
+}
+
+function buildBlueskyUrlFacets(text: string): Array<{
+  index: { byteStart: number; byteEnd: number };
+  features: Array<{ $type: string; uri: string }>;
+}> {
+  const facets: Array<{
+    index: { byteStart: number; byteEnd: number };
+    features: Array<{ $type: string; uri: string }>;
+  }> = [];
+  const urlRegex = /https:\/\/[^\s]+/g;
+  let match: RegExpExecArray | null;
+  while ((match = urlRegex.exec(text)) !== null) {
+    const uri = match[0].replace(/[.,!?;:)]+$/, '');
+    const startChar = match.index;
+    const byteStart = Buffer.byteLength(text.slice(0, startChar), 'utf8');
+    const byteEnd = byteStart + Buffer.byteLength(uri, 'utf8');
+    facets.push({
+      index: { byteStart, byteEnd },
+      features: [{ $type: 'app.bsky.richtext.facet#link', uri }],
+    });
+  }
+  return facets;
 }
 
 interface FetchRetryOutcome {
@@ -213,7 +342,8 @@ async function publishSingleAccount(params: {
         content.metaDescription,
         sources,
         content.imageUrl,
-        content.seoTitle
+        content.seoTitle,
+        content.imageAttribution
       );
 
       const { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(
@@ -450,6 +580,17 @@ async function publishSingleAccount(params: {
         };
       }
 
+      const blueskyText = content.blueskyPost.slice(0, 300);
+      const facets = buildBlueskyUrlFacets(blueskyText);
+      const postRecord: Record<string, unknown> = {
+        $type: 'app.bsky.feed.post',
+        text: blueskyText,
+        createdAt: nowIso,
+      };
+      if (facets.length > 0) {
+        postRecord.facets = facets;
+      }
+
       const postRes = await fetchWithRateLimitRetry(
         'https://bsky.social/xrpc/com.atproto.repo.createRecord',
         {
@@ -461,11 +602,7 @@ async function publishSingleAccount(params: {
           body: JSON.stringify({
             repo: sessionData.did,
             collection: 'app.bsky.feed.post',
-            record: {
-              $type: 'app.bsky.feed.post',
-              text: content.blueskyPost.slice(0, 300),
-              createdAt: nowIso,
-            },
+            record: postRecord,
           }),
         }
       );
@@ -976,7 +1113,16 @@ async function publishSingleAccount(params: {
         };
       }
 
-      const telegramText = `${content.seoTitle}\n\n${content.researchSummary}\n\n${content.xPost}`;
+      const telegramParts = [content.seoTitle];
+      const hasSocialTeaserFlow = Boolean(content.blogPostUrl && content.socialTeaser);
+      if (hasSocialTeaserFlow) {
+        telegramParts.push(content.socialTeaser!);
+        telegramParts.push(`Read full article: ${content.blogPostUrl}`);
+      } else {
+        telegramParts.push(content.researchSummary);
+        telegramParts.push(content.xPost);
+      }
+      const telegramText = telegramParts.filter(Boolean).join('\n\n');
       const validPostImage = content.imageUrl ? validatePublicHttpsUrl(content.imageUrl) : null;
       const sendAsPhoto = Boolean(validPostImage && telegramText.length <= 1024);
       const { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(
@@ -1063,7 +1209,8 @@ async function publishSingleAccount(params: {
         content.metaDescription,
         sources,
         content.imageUrl,
-        content.seoTitle
+        content.seoTitle,
+        content.imageAttribution
       );
 
       const { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(

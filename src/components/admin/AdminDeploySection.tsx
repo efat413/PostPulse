@@ -114,6 +114,9 @@ git push -u origin main`}
           <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
             CRON_SECRET (Bearer token for POST /api/cron/run)
           </div>
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg sm:col-span-2">
+            PEXELS_API_KEY / PIXABAY_API_KEY (Optional free stock photos; Wikimedia &amp; Openverse run with zero key)
+          </div>
         </div>
       </div>
 

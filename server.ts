@@ -31,7 +31,13 @@ import {
   verifyPassword,
 } from './server/crypto.ts';
 import { getConfiguredGeminiKeys, researchAndGenerateBundle } from './server/gemini.ts';
-import { publishWithFailover, validatePublicHttpsUrl } from './server/publishers.ts';
+import { searchCopyrightFreeImages } from './server/images.ts';
+import {
+  buildBlogLinkedSocialContent,
+  publishWithFailover,
+  sortPlatformsBlogFirst,
+  validatePublicHttpsUrl,
+} from './server/publishers.ts';
 import {
   runDueSchedules,
   runScheduleNow,
@@ -530,6 +536,24 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // --- Copyright-Free Stock & Editorial Image Search ---
+  app.post('/api/images/search', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 120) : '';
+    if (!query) {
+      res.status(400).json({ error: 'Search keywords are required.' });
+      return;
+    }
+
+    try {
+      const images = await searchCopyrightFreeImages(query, 8);
+      res.json({ images });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to search copyright-free images.',
+      });
+    }
+  });
+
   // --- Gemini Research & Generation Routes ---
   app.post('/api/generate', requireAuth, async (req: AuthenticatedRequest, res) => {
     const niche = typeof req.body?.niche === 'string' ? req.body.niche.trim().slice(0, 80) : '';
@@ -540,6 +564,7 @@ async function startServer() {
         : '';
     const rawImageUrl =
       typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim().slice(0, 2048) : '';
+    const autoAttachFreeImage = req.body?.autoAttachFreeImage !== false;
 
     if (!niche) {
       res.status(400).json({ error: 'Please select a niche or category.' });
@@ -569,6 +594,7 @@ async function startServer() {
         topic: topic || undefined,
         customInstruction: customInstruction || undefined,
         imageUrl: validImageUrl,
+        autoAttachFreeImage,
         avoidTopics: topic ? [] : recentUserTopics,
       });
 
@@ -677,6 +703,9 @@ async function startServer() {
       if (typeof contentUpdate.threadsPost === 'string') {
         post.content.threadsPost = contentUpdate.threadsPost.slice(0, 500);
       }
+      if (typeof contentUpdate.socialTeaser === 'string') {
+        post.content.socialTeaser = contentUpdate.socialTeaser.slice(0, 320);
+      }
       if (Array.isArray(contentUpdate.xThread)) {
         post.content.xThread = contentUpdate.xThread
           .slice(0, 5)
@@ -691,10 +720,34 @@ async function startServer() {
       if (typeof contentUpdate.imagePrompt === 'string') {
         post.content.imagePrompt = contentUpdate.imagePrompt.slice(0, 500);
       }
+      if (typeof contentUpdate.imageSource === 'string') {
+        post.content.imageSource = contentUpdate.imageSource.slice(0, 60);
+      }
+      if (typeof contentUpdate.imageLicense === 'string') {
+        post.content.imageLicense = contentUpdate.imageLicense.slice(0, 80);
+      }
+      if (typeof contentUpdate.imageAttribution === 'string') {
+        post.content.imageAttribution = contentUpdate.imageAttribution.slice(0, 140);
+      }
+      if (contentUpdate.blogPostUrl === null || typeof contentUpdate.blogPostUrl === 'string') {
+        const trimmedBlogUrl =
+          typeof contentUpdate.blogPostUrl === 'string' ? contentUpdate.blogPostUrl.trim() : '';
+        if (!trimmedBlogUrl) {
+          post.content.blogPostUrl = undefined;
+        } else {
+          const validBlog = validatePublicHttpsUrl(trimmedBlogUrl);
+          if (validBlog) {
+            post.content.blogPostUrl = validBlog.toString();
+          }
+        }
+      }
       if (contentUpdate.imageUrl === null || typeof contentUpdate.imageUrl === 'string') {
         const trimmedImg = typeof contentUpdate.imageUrl === 'string' ? contentUpdate.imageUrl.trim() : '';
         if (!trimmedImg) {
           post.content.imageUrl = undefined;
+          post.content.imageSource = undefined;
+          post.content.imageLicense = undefined;
+          post.content.imageAttribution = undefined;
         } else {
           const valid = validatePublicHttpsUrl(trimmedImg);
           if (valid) {
@@ -719,6 +772,7 @@ async function startServer() {
     const postId = req.params.id;
     const platforms = validatePlatformsArray(req.body?.platforms);
     const useXThread = Boolean(req.body?.useXThread);
+    const linkSocialToBlog = req.body?.linkSocialToBlog !== false;
 
     if (platforms.length === 0) {
       res.status(400).json({ error: 'Select at least one target platform.' });
@@ -734,16 +788,35 @@ async function startServer() {
 
     const userConns = db.connections.filter((c) => c.userId === userId);
     const newResults: PlatformPublishResult[] = [];
+    const orderedPlatforms = linkSocialToBlog ? sortPlatformsBlogFirst(platforms) : platforms;
 
-    for (const platform of platforms) {
+    const priorBlogResult = post.publishResults.find(
+      (r) =>
+        (r.platform === 'blogger' || r.platform === 'wordpress') &&
+        r.status === 'success' &&
+        Boolean(r.remoteUrl)
+    );
+    let activeBlogUrl = post.content.blogPostUrl || priorBlogResult?.remoteUrl || '';
+
+    for (const platform of orderedPlatforms) {
+      const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
+      const contentForPlatform =
+        linkSocialToBlog && !isBlogPlatform && activeBlogUrl
+          ? buildBlogLinkedSocialContent(post.content, activeBlogUrl)
+          : post.content;
+
       const outcome = await publishWithFailover({
         platform,
         connections: userConns,
-        content: post.content,
+        content: contentForPlatform,
         sources: post.sources,
         useXThread,
       });
       newResults.push(outcome.result);
+
+      if (isBlogPlatform && outcome.result.status === 'success' && outcome.result.remoteUrl) {
+        activeBlogUrl = outcome.result.remoteUrl;
+      }
 
       await saveDb((draft) => {
         if (outcome.failoverNotes && outcome.failoverNotes.length > 0) {
@@ -789,6 +862,9 @@ async function startServer() {
         else merged.push(r);
       }
       target.publishResults = merged;
+      if (activeBlogUrl) {
+        target.content.blogPostUrl = activeBlogUrl;
+      }
 
       const successes = merged.filter((m) => m.status === 'success').length;
       const failures = merged.filter(
@@ -805,7 +881,11 @@ async function startServer() {
       updatedPost = target;
     });
 
-    res.json({ post: updatedPost, results: newResults });
+    res.json({
+      post: updatedPost,
+      results: newResults,
+      blogPostUrl: activeBlogUrl || null,
+    });
   });
 
   app.delete('/api/posts/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -847,6 +927,8 @@ async function startServer() {
         : '';
     const postsPerDay = Number(req.body?.postsPerDay);
     const targetPlatforms = validatePlatformsArray(req.body?.targetPlatforms);
+    const publishBlogFirst = req.body?.publishBlogFirst !== false;
+    const autoAttachFreeImage = req.body?.autoAttachFreeImage !== false;
 
     if (!niche) {
       res.status(400).json({ error: 'Niche is required.' });
@@ -874,6 +956,8 @@ async function startServer() {
       customInstruction: customInstruction || undefined,
       postsPerDay,
       targetPlatforms,
+      publishBlogFirst,
+      autoAttachFreeImage,
       active: true,
       lastRunAt: null,
       nextRunAt,
@@ -1363,8 +1447,9 @@ async function startServer() {
         { method: 'POST', path: '/api/auth/login', auth: 'Public', purpose: 'Unified login: automatically routes Admin secrets to Admin + Workspace dashboard or approved Members to User workspace' },
         { method: 'POST', path: '/api/connections', auth: 'User Bearer', purpose: 'Add primary or backup social account with priority' },
         { method: 'PUT', path: '/api/connections/:id', auth: 'User Bearer', purpose: 'Update encrypted credentials or failover priority' },
-        { method: 'POST', path: '/api/generate', auth: 'User Bearer', purpose: 'Run Gemini Search Grounding with custom instructions & multi-key failover' },
-        { method: 'POST', path: '/api/posts/:id/publish', auth: 'User Bearer', purpose: 'Dispatch across 10 channels with account failover & visual URL' },
+        { method: 'POST', path: '/api/images/search', auth: 'User Bearer', purpose: 'Search copyright-free Wikimedia, Openverse, Pexels & Pixabay photos' },
+        { method: 'POST', path: '/api/generate', auth: 'User Bearer', purpose: 'Run Gemini Search Grounding with custom instructions, free photo & multi-key failover' },
+        { method: 'POST', path: '/api/posts/:id/publish', auth: 'User Bearer', purpose: 'Blog-first sequential publish + social teaser link sharing across 10 channels' },
         { method: 'POST', path: '/api/schedules', auth: 'User Bearer', purpose: 'Create 24-hour evenly spaced daily rule' },
         { method: 'POST', path: '/api/cron/run', auth: 'CRON_SECRET / User', purpose: 'Execute due automation schedules' },
         { method: 'PATCH', path: '/api/admin/users/:id/approval', auth: 'Admin Bearer', purpose: 'Approve, reject, or suspend registered member accounts' },

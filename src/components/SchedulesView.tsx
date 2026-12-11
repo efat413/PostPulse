@@ -30,6 +30,8 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
     'bluesky',
     'x',
   ]);
+  const [publishBlogFirst, setPublishBlogFirst] = useState(true);
+  const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
   const [creating, setCreating] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +62,8 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
         customInstruction: customInstruction.trim() || undefined,
         postsPerDay,
         targetPlatforms,
+        publishBlogFirst,
+        autoAttachFreeImage,
       });
       setName('');
       setCustomKeywords('');
@@ -195,6 +199,36 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
           />
         </div>
 
+        <div className="grid sm:grid-cols-2 gap-3 pt-1">
+          <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
+            <input
+              type="checkbox"
+              checked={publishBlogFirst}
+              onChange={(e) => setPublishBlogFirst(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+            />
+            <span className="text-xs text-slate-700 leading-relaxed">
+              <strong className="text-slate-900 block">Blog-first link sharing</strong>
+              Publish full article to Blogger/WordPress first, then post Headline + 2-line teaser +
+              live Blog link on selected social channels.
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoAttachFreeImage}
+              onChange={(e) => setAutoAttachFreeImage(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+            />
+            <span className="text-xs text-slate-700 leading-relaxed">
+              <strong className="text-slate-900 block">Auto-attach copyright-free photo</strong>
+              Automatically match &amp; attach a public-domain / Creative Commons image to every
+              scheduled post.
+            </span>
+          </label>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-slate-600 mr-1">Target Channels:</span>
@@ -294,6 +328,14 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
                       <span aria-hidden="true">·</span>
                       <span>
                         {sched.postsPerDay} posts / 24h (every {spacingHrs}h)
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {sched.publishBlogFirst !== false ? 'Blog-first link sharing' : 'Independent captions'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {sched.autoAttachFreeImage !== false ? 'Auto free photo' : 'Manual photo only'}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{sched.totalRuns} total runs</span>

@@ -1,0 +1,276 @@
+import type { FreeImageCandidate } from '../src/types.ts';
+import { validatePublicHttpsUrl } from './publishers.ts';
+
+const USER_AGENT = 'DispatchPulse/1.0 (https://dispatchpulse.app)';
+
+function isSupportedImageExtension(urlStr: string): boolean {
+  const lower = urlStr.split('?')[0].toLowerCase();
+  if (lower.endsWith('.svg') || lower.endsWith('.tif') || lower.endsWith('.tiff') || lower.endsWith('.pdf')) {
+    return false;
+  }
+  return true;
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 5500
+): Promise<T | null> {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'application/json',
+        ...headers,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function searchPexelsImages(query: string, limit: number): Promise<FreeImageCandidate[]> {
+  const apiKey = process.env.PEXELS_API_KEY?.trim();
+  if (!apiKey) return [];
+
+  const url = `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${Math.min(
+    10,
+    limit
+  )}&orientation=landscape`;
+
+  const data = await fetchJsonWithTimeout<{
+    photos?: Array<{
+      alt?: string;
+      photographer?: string;
+      src?: { large2x?: string; large?: string; medium?: string };
+    }>;
+  }>(url, { Authorization: apiKey });
+
+  if (!data?.photos) return [];
+  const results: FreeImageCandidate[] = [];
+
+  for (const photo of data.photos) {
+    const rawUrl = photo.src?.large || photo.src?.large2x || photo.src?.medium || '';
+    const valid = validatePublicHttpsUrl(rawUrl);
+    if (!valid || !isSupportedImageExtension(valid.toString())) continue;
+    results.push({
+      url: valid.toString(),
+      source: 'Pexels',
+      license: 'Pexels License (Free Commercial Use)',
+      title: (photo.alt || query).slice(0, 120),
+      attribution: photo.photographer ? `Photo by ${photo.photographer} on Pexels` : 'Photo on Pexels',
+    });
+  }
+
+  return results;
+}
+
+async function searchPixabayImages(query: string, limit: number): Promise<FreeImageCandidate[]> {
+  const apiKey = process.env.PIXABAY_API_KEY?.trim();
+  if (!apiKey) return [];
+
+  const url = `https://pixabay.com/api/?key=${encodeURIComponent(
+    apiKey
+  )}&q=${encodeURIComponent(query)}&image_type=photo&safesearch=true&per_page=${Math.min(10, limit)}`;
+
+  const data = await fetchJsonWithTimeout<{
+    hits?: Array<{
+      tags?: string;
+      user?: string;
+      webformatURL?: string;
+      largeImageURL?: string;
+    }>;
+  }>(url);
+
+  if (!data?.hits) return [];
+  const results: FreeImageCandidate[] = [];
+
+  for (const hit of data.hits) {
+    const rawUrl = hit.largeImageURL || hit.webformatURL || '';
+    const valid = validatePublicHttpsUrl(rawUrl);
+    if (!valid || !isSupportedImageExtension(valid.toString())) continue;
+    results.push({
+      url: valid.toString(),
+      source: 'Pixabay',
+      license: 'Pixabay Content License (Free Use)',
+      title: (hit.tags || query).slice(0, 120),
+      attribution: hit.user ? `Image by ${hit.user} on Pixabay` : 'Image on Pixabay',
+    });
+  }
+
+  return results;
+}
+
+async function searchOpenverseImages(query: string, limit: number): Promise<FreeImageCandidate[]> {
+  const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(
+    query
+  )}&license=cc0,pdm,by,by-sa&mature=false&page_size=${Math.min(12, limit * 2)}`;
+
+  const data = await fetchJsonWithTimeout<{
+    results?: Array<{
+      url?: string;
+      title?: string;
+      creator?: string;
+      license?: string;
+      width?: number;
+      height?: number;
+    }>;
+  }>(url);
+
+  if (!data?.results) return [];
+  const results: FreeImageCandidate[] = [];
+
+  for (const item of data.results) {
+    const rawUrl = item.url?.trim() || '';
+    const valid = validatePublicHttpsUrl(rawUrl);
+    if (!valid || !isSupportedImageExtension(valid.toString())) continue;
+    if (typeof item.width === 'number' && item.width > 0 && item.width < 360) continue;
+
+    const licenseLabel = (item.license || 'CC').toUpperCase();
+    results.push({
+      url: valid.toString(),
+      source: 'Openverse',
+      license: `${licenseLabel} (Free to Share)`,
+      title: (item.title || query).slice(0, 120),
+      attribution: item.creator
+        ? `${item.creator} (${licenseLabel} via Openverse)`
+        : `${licenseLabel} via Openverse`,
+    });
+  }
+
+  return results;
+}
+
+function stripHtmlTags(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+async function searchWikimediaCommonsImages(
+  query: string,
+  limit: number
+): Promise<FreeImageCandidate[]> {
+  const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(
+    query
+  )}&gsrlimit=${Math.min(12, limit * 2)}&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+
+  const data = await fetchJsonWithTimeout<{
+    query?: {
+      pages?: Record<
+        string,
+        {
+          title?: string;
+          imageinfo?: Array<{
+            url?: string;
+            thumburl?: string;
+            mime?: string;
+            width?: number;
+            height?: number;
+            extmetadata?: {
+              LicenseShortName?: { value?: string };
+              Artist?: { value?: string };
+            };
+          }>;
+        }
+      >;
+    };
+  }>(url);
+
+  const pages = data?.query?.pages ? Object.values(data.query.pages) : [];
+  const results: FreeImageCandidate[] = [];
+
+  for (const page of pages) {
+    const info = page.imageinfo?.[0];
+    if (!info) continue;
+    const mime = (info.mime || '').toLowerCase();
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(mime)) {
+      continue;
+    }
+    if (typeof info.width === 'number' && info.width < 400) continue;
+
+    const rawUrl = (info.thumburl || info.url || '').trim();
+    const valid = validatePublicHttpsUrl(rawUrl);
+    if (!valid || !isSupportedImageExtension(valid.toString())) continue;
+
+    const cleanTitle = (page.title || query)
+      .replace(/^File:/i, '')
+      .replace(/\.[a-z0-9]+$/i, '')
+      .replace(/_/g, ' ')
+      .slice(0, 120);
+    const license = stripHtmlTags(info.extmetadata?.LicenseShortName?.value) || 'CC / Public Domain';
+    const artist = stripHtmlTags(info.extmetadata?.Artist?.value).slice(0, 80);
+
+    results.push({
+      url: valid.toString(),
+      source: 'Wikimedia Commons',
+      license,
+      title: cleanTitle,
+      attribution: artist ? `${artist} (${license})` : `Wikimedia Commons (${license})`,
+    });
+  }
+
+  return results;
+}
+
+export async function searchCopyrightFreeImages(
+  rawQuery: string,
+  limit = 6
+): Promise<FreeImageCandidate[]> {
+  const cleanQuery = rawQuery
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+
+  if (!cleanQuery) return [];
+
+  // Query providers in parallel so search stays crisp and fast
+  const [pexels, pixabay, openverse, wikimedia] = await Promise.all([
+    searchPexelsImages(cleanQuery, limit),
+    searchPixabayImages(cleanQuery, limit),
+    searchOpenverseImages(cleanQuery, limit),
+    searchWikimediaCommonsImages(cleanQuery, limit),
+  ]);
+
+  const combined = [...pexels, ...pixabay, ...openverse, ...wikimedia];
+  const seenUrls = new Set<string>();
+  const unique: FreeImageCandidate[] = [];
+
+  for (const item of combined) {
+    if (!seenUrls.has(item.url)) {
+      seenUrls.add(item.url);
+      unique.push(item);
+      if (unique.length >= limit) break;
+    }
+  }
+
+  return unique;
+}
+
+export async function findBestFreeImageForTopic(params: {
+  imageSearchQuery?: string;
+  topic: string;
+  niche: string;
+}): Promise<FreeImageCandidate | null> {
+  const queries = Array.from(
+    new Set(
+      [
+        params.imageSearchQuery?.trim(),
+        params.topic.split(/\s+/).slice(0, 4).join(' ').trim(),
+        params.niche.replace(/&/g, ' ').trim(),
+      ].filter((q): q is string => Boolean(q && q.length >= 2))
+    )
+  );
+
+  for (const q of queries) {
+    const matches = await searchCopyrightFreeImages(q, 4);
+    if (matches.length > 0) {
+      return matches[0];
+    }
+  }
+
+  return null;
+}

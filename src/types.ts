@@ -28,6 +28,14 @@ export interface GroundingSource {
   uri: string;
 }
 
+export interface FreeImageCandidate {
+  url: string;
+  source: 'Wikimedia Commons' | 'Openverse' | 'Pexels' | 'Pixabay';
+  license: string;
+  title: string;
+  attribution?: string;
+}
+
 export interface GeneratedContentBundle {
   seoTitle: string;
   seoSlug: string;
@@ -41,9 +49,15 @@ export interface GeneratedContentBundle {
   xThread: string[];
   linkedinPost: string;
   threadsPost: string;
+  socialTeaser?: string;
   researchSummary: string;
   imagePrompt?: string;
+  imageSearchQuery?: string;
   imageUrl?: string;
+  imageSource?: string;
+  imageLicense?: string;
+  imageAttribution?: string;
+  blogPostUrl?: string;
 }
 
 export interface PlatformPublishResult {
@@ -97,6 +111,8 @@ export interface AutomationSchedule {
   customInstruction?: string;
   postsPerDay: number;
   targetPlatforms: PlatformId[];
+  publishBlogFirst?: boolean;
+  autoAttachFreeImage?: boolean;
   active: boolean;
   lastRunAt: string | null;
   nextRunAt: string;

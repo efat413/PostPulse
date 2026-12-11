@@ -7,7 +7,11 @@ import {
   type PostStatus,
 } from '../src/types.ts';
 import { researchAndGenerateBundle } from './gemini.ts';
-import { publishWithFailover } from './publishers.ts';
+import {
+  buildBlogLinkedSocialContent,
+  publishWithFailover,
+  sortPlatformsBlogFirst,
+} from './publishers.ts';
 import { appendLog, getDb, saveDb } from './store.ts';
 
 const runningScheduleIds = new Set<string>();
@@ -28,6 +32,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       niche: schedule.niche,
       topic: schedule.customKeywords || undefined,
       customInstruction: schedule.customInstruction || undefined,
+      autoAttachFreeImage: schedule.autoAttachFreeImage !== false,
       avoidTopics: schedule.recentTopics,
     });
 
@@ -48,15 +53,32 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
 
     const userConnections = db.connections.filter((c) => c.userId === schedule.userId);
     const publishResults: PlatformPublishResult[] = [];
+    const useBlogFirst = schedule.publishBlogFirst !== false;
+    const orderedPlatforms = useBlogFirst
+      ? sortPlatformsBlogFirst(schedule.targetPlatforms)
+      : schedule.targetPlatforms;
 
-    for (const platform of schedule.targetPlatforms) {
+    let liveBlogUrl = result.content.blogPostUrl || '';
+
+    for (const platform of orderedPlatforms) {
+      const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
+      const contentForPlatform =
+        useBlogFirst && !isBlogPlatform && liveBlogUrl
+          ? buildBlogLinkedSocialContent(result.content, liveBlogUrl)
+          : result.content;
+
       const outcome = await publishWithFailover({
         platform,
         connections: userConnections,
-        content: result.content,
+        content: contentForPlatform,
         sources: result.sources,
       });
       publishResults.push(outcome.result);
+
+      if (isBlogPlatform && outcome.result.status === 'success' && outcome.result.remoteUrl) {
+        liveBlogUrl = outcome.result.remoteUrl;
+        result.content.blogPostUrl = liveBlogUrl;
+      }
 
       await saveDb((draft) => {
         if (outcome.failoverNotes && outcome.failoverNotes.length > 0) {

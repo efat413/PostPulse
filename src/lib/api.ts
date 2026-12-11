@@ -4,6 +4,7 @@ import type {
   AdminStatus,
   AutomationSchedule,
   ConnectionSummary,
+  FreeImageCandidate,
   GeneratedContentBundle,
   PlatformId,
   PlatformPublishResult,
@@ -112,12 +113,25 @@ export const api = {
   },
   generateContent(
     token: string,
-    payload: { niche: string; topic?: string; customInstruction?: string; imageUrl?: string }
+    payload: {
+      niche: string;
+      topic?: string;
+      customInstruction?: string;
+      imageUrl?: string;
+      autoAttachFreeImage?: boolean;
+    }
   ) {
     return requestJson<{ post: PostRecord }>('/api/generate', {
       method: 'POST',
       token,
       body: JSON.stringify(payload),
+    });
+  },
+  searchFreeImages(token: string, query: string) {
+    return requestJson<{ images: FreeImageCandidate[] }>('/api/images/search', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ query }),
     });
   },
   getPosts(token: string) {
@@ -133,16 +147,17 @@ export const api = {
   publishPost(
     token: string,
     postId: string,
-    payload: { platforms: PlatformId[]; useXThread?: boolean }
+    payload: { platforms: PlatformId[]; useXThread?: boolean; linkSocialToBlog?: boolean }
   ) {
-    return requestJson<{ post: PostRecord; results: PlatformPublishResult[] }>(
-      `/api/posts/${postId}/publish`,
-      {
-        method: 'POST',
-        token,
-        body: JSON.stringify(payload),
-      }
-    );
+    return requestJson<{
+      post: PostRecord;
+      results: PlatformPublishResult[];
+      blogPostUrl?: string | null;
+    }>(`/api/posts/${postId}/publish`, {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
   },
   deletePost(token: string, postId: string) {
     return requestJson<{ ok: boolean }>(`/api/posts/${postId}`, {
@@ -162,6 +177,8 @@ export const api = {
       customInstruction?: string;
       postsPerDay: number;
       targetPlatforms: PlatformId[];
+      publishBlogFirst?: boolean;
+      autoAttachFreeImage?: boolean;
     }
   ) {
     return requestJson<{ schedule: AutomationSchedule }>('/api/schedules', {
