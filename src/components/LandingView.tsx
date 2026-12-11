@@ -18,6 +18,7 @@ import type { AuthModalTab } from './AuthModal';
 import { AutomationPipelineBox } from './AutomationPipelineBox';
 import { BrandLogo } from './BrandLogo';
 import { HeroAutomationVisual } from './HeroAutomationVisual';
+import { HeroRoamingBot } from './HeroRoamingBot';
 import { PlatformIcon } from './PlatformIcon';
 
 interface LandingViewProps {
@@ -103,37 +104,41 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         {/* Bold Hero Section */}
         <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-10 pb-14 sm:pt-12 sm:pb-16 lg:pt-20 lg:pb-24">
           <div className="grid lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-center min-w-0">
-              <p className="text-xs sm:text-sm font-semibold bg-gradient-to-r from-blue-600 via-indigo-600 to-teal-600 bg-clip-text text-transparent break-words">
-                {siteConfig.heroKicker}
-              </p>
+            <div className="lg:col-span-6 relative overflow-hidden rounded-2xl flex flex-col justify-center min-w-0 py-2 sm:py-4">
+              <HeroRoamingBot />
 
-              <h1 className="mt-3 pb-1 text-3xl sm:text-4xl lg:text-[3.25rem] font-black tracking-tight leading-[1.12] text-balance break-words hero-headline-gradient">
-                {siteConfig.heroHeadline}
-              </h1>
+              <div className="relative z-10">
+                <p className="text-xs sm:text-sm font-semibold bg-gradient-to-r from-blue-600 via-indigo-600 to-teal-600 bg-clip-text text-transparent break-words">
+                  {siteConfig.heroKicker}
+                </p>
 
-              <p className="mt-4 sm:mt-5 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-xl break-words">
-                {siteConfig.heroSubtitle}
-              </p>
+                <h1 className="mt-3 pb-1 text-3xl sm:text-4xl lg:text-[3.25rem] font-black tracking-tight leading-[1.12] text-balance break-words hero-headline-gradient">
+                  {siteConfig.heroHeadline}
+                </h1>
 
-              <div className="mt-7 sm:mt-8 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth('login')}
-                  className="px-5 sm:px-6 py-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:via-indigo-700 hover:to-violet-700 text-white text-sm font-medium rounded-lg transition-all inline-flex items-center gap-2 whitespace-nowrap shrink-0"
-                >
-                  <span>{siteConfig.heroPrimaryCta}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
+                <p className="mt-4 sm:mt-5 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-xl break-words">
+                  {siteConfig.heroSubtitle}
+                </p>
 
-              <div className="mt-8 sm:mt-9 pt-6 border-t border-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500">
-                {siteConfig.heroHighlights.map((item, idx) => (
-                  <React.Fragment key={idx}>
-                    {idx > 0 && <span aria-hidden="true">·</span>}
-                    <span className="break-words">{item}</span>
-                  </React.Fragment>
-                ))}
+                <div className="mt-7 sm:mt-8 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('login')}
+                    className="px-5 sm:px-6 py-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:via-indigo-700 hover:to-violet-700 text-white text-sm font-medium rounded-lg transition-all inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                  >
+                    <span>{siteConfig.heroPrimaryCta}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="mt-8 sm:mt-9 pt-6 border-t border-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500">
+                  {siteConfig.heroHighlights.map((item, idx) => (
+                    <React.Fragment key={idx}>
+                      {idx > 0 && <span aria-hidden="true">·</span>}
+                      <span className="break-words">{item}</span>
+                    </React.Fragment>
+                  ))}
+                </div>
               </div>
             </div>
 
