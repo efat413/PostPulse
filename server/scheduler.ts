@@ -215,9 +215,6 @@ export async function runDueSchedules(userIdFilter?: string): Promise<{
   succeeded: number;
   failed: number;
 }> {
-  if (!isD1Configured()) {
-    return { processed: 0, succeeded: 0, failed: 0 };
-  }
   const db = await refreshDbFromD1();
   const nowMs = Date.now();
   const due = db.schedules.filter((s) => {

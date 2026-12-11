@@ -219,6 +219,22 @@ Workspace administrators reserve the right to approve, suspend, or manage member
 
 let writeChain: Promise<void> = Promise.resolve();
 let inflightHydration: Promise<DatabaseSchema> | null = null;
+let memoryDb: DatabaseSchema | null = null;
+
+function getMemoryDb(): DatabaseSchema {
+  if (!memoryDb) {
+    memoryDb = {
+      users: [],
+      connections: [],
+      posts: [],
+      schedules: [],
+      logs: [],
+      adminCredential: null,
+      siteConfig: createDefaultSiteConfig(),
+    };
+  }
+  return memoryDb;
+}
 
 function requireD1ConfiguredOrThrow(): void {
   if (!isD1Configured()) {
@@ -536,8 +552,9 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
 
 export async function initDb(): Promise<void> {
   if (!isD1Configured()) {
+    getMemoryDb();
     console.warn(
-      'Cloudflare D1 is not configured. Configure CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID or CLOUDFLARE_D1_DATABASE_NAME.'
+      '[AI Studio] Cloudflare D1 is not configured — using in-memory store fallback (data resets on restart).'
     );
     return;
   }
@@ -551,7 +568,10 @@ export async function initDb(): Promise<void> {
 }
 
 export async function refreshDbFromD1(): Promise<DatabaseSchema> {
-  requireD1ConfiguredOrThrow();
+  if (!isD1Configured()) {
+    await writeChain.catch(() => {});
+    return structuredClone(getMemoryDb());
+  }
 
   if (isCloudflareWorkerRuntime()) {
     try {
@@ -788,9 +808,16 @@ async function persistDiffToD1(
 }
 
 export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<DatabaseSchema> {
-  requireD1ConfiguredOrThrow();
-
   const executeSave = async (): Promise<DatabaseSchema> => {
+    if (!isD1Configured()) {
+      const nextDb = structuredClone(getMemoryDb());
+      if (mutator) {
+        mutator(nextDb);
+      }
+      memoryDb = nextDb;
+      return structuredClone(nextDb);
+    }
+
     let currentDb: DatabaseSchema;
     try {
       currentDb = await hydrateFromCloudflareD1();

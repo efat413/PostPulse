@@ -54,6 +54,7 @@ export const api = {
       pendingApproval?: boolean;
       message?: string;
       token?: string;
+      adminToken?: string;
       user: UserProfile;
     }>('/api/auth/register', {
       method: 'POST',

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, KeyRound, UserPlus, X } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, KeyRound, UserPlus, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import type { UserProfile } from '../types';
 import { BrandLogo } from './BrandLogo';
@@ -27,12 +27,14 @@ export function AuthModal({
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
+    setShowPassword(false);
     setError(null);
     setPendingNotice(null);
   }, [initialTab, open]);
@@ -65,7 +67,7 @@ export function AuthModal({
           setPassword('');
           return;
         }
-        onAuthenticated(res.token, res.user);
+        onAuthenticated(res.token, res.user, res.adminToken);
         return;
       }
 
@@ -212,15 +214,26 @@ export function AuthModal({
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   Password
                 </label>
-                <input
-                  type="password"
-                  required
-                  minLength={tab === 'register' ? 8 : 1}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={tab === 'register' ? 'Minimum 8 characters' : 'Enter password'}
-                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={tab === 'register' ? 8 : 1}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={tab === 'register' ? 'Minimum 8 characters' : 'Enter password'}
+                    className="w-full pl-3.5 pr-10 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-700 transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               {error && (

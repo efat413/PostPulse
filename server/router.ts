@@ -90,16 +90,6 @@ function jsonResponse(
   });
 }
 
-function d1RequiredErrorResponse(): Response {
-  return jsonResponse(
-    {
-      error:
-        'Cloudflare D1 database is not configured. Attach D1 Binding "DB" in Cloudflare Workers or set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID or CLOUDFLARE_D1_DATABASE_NAME.',
-    },
-    503
-  );
-}
-
 async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
   const raw = await request.text();
   if (!raw.trim()) return {};
@@ -112,9 +102,6 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
 }
 
 export async function loadSiteConfigLive(): Promise<SiteConfig> {
-  if (!isD1Configured()) {
-    return createDefaultSiteConfig();
-  }
   const db = await refreshDbFromD1();
   return db.siteConfig;
 }
@@ -381,16 +368,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         );
       }
 
-      if (!isD1Configured()) {
-        return htmlCallbackResponse(
-          500,
-          renderBloggerOAuthCallbackHtml({
-            ok: false,
-            error: 'Cloudflare D1 database is not configured.',
-          })
-        );
-      }
-
       try {
         const tokens = await exchangeBloggerOAuthCode({
           code,
@@ -615,7 +592,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
     // --- Authentication Routes ---
     if (method === 'POST' && pathname === '/api/auth/register') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const body = await readJsonBody(request);
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       const password = typeof body.password === 'string' ? body.password : '';
@@ -631,6 +607,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       const db = await refreshDbFromD1();
       const envEmail = getEnv('ADMIN_EMAIL')?.trim().toLowerCase() ?? '';
+      const envPass = getEnv('ADMIN_PASSCODE')?.trim() ?? '';
       if (
         (envEmail && email === envEmail) ||
         (db.adminCredential && db.adminCredential.email === email)
@@ -642,20 +619,46 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         return jsonResponse({ error: 'An account with this email already exists.' }, 409);
       }
 
+      const bootstrapFirstAdmin =
+        !envPass &&
+        !db.adminCredential &&
+        !db.users.some((u) => u.role === 'admin') &&
+        (!envEmail || email === envEmail);
+
+      const pwHash = hashPassword(password);
+      const nowIso = new Date().toISOString();
       const user: StoredUser = {
         id: `usr_${crypto.randomUUID()}`,
         email,
         displayName: displayName || email.split('@')[0],
-        passwordHash: hashPassword(password),
-        role: 'member',
-        approvalStatus: 'pending',
+        passwordHash: pwHash,
+        role: bootstrapFirstAdmin ? 'admin' : 'member',
+        approvalStatus: bootstrapFirstAdmin ? 'approved' : 'pending',
         isGuest: false,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       };
 
       await saveDb((draft) => {
         draft.users.push(user);
+        if (bootstrapFirstAdmin) {
+          draft.adminCredential = {
+            email,
+            passwordHash: pwHash,
+            claimedAt: nowIso,
+          };
+        }
       });
+
+      if (bootstrapFirstAdmin) {
+        return jsonResponse(
+          {
+            token: signSessionToken(user),
+            adminToken: signAdminToken(user.email),
+            user: toPublicUser(user),
+          },
+          201
+        );
+      }
 
       return jsonResponse(
         {
@@ -669,7 +672,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     }
 
     if (method === 'POST' && pathname === '/api/auth/login') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const body = await readJsonBody(request);
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       const password = typeof body.password === 'string' ? body.password : '';
@@ -769,7 +771,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     }
 
     if (method === 'GET' && pathname === '/api/oauth/blogger/url') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const auth = await requireUserFromRequest(request);
       if ('response' in auth) return auth.response;
 
@@ -1742,7 +1743,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
     // --- Cron Job Endpoint ---
     if (method === 'POST' && pathname === '/api/cron/run') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const cronSecret = getEnv('CRON_SECRET')?.trim();
       const authHeader = request.headers.get('authorization') ?? '';
 
@@ -1773,7 +1773,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
     // --- Admin Backend Console & Dynamic CMS Routes ---
     if (method === 'POST' && pathname === '/api/admin/login') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const body = await readJsonBody(request);
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       const password = typeof body.password === 'string' ? body.password : '';
@@ -1829,7 +1828,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     }
 
     if (method === 'PUT' && pathname === '/api/admin/site-config') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const admin = requireAdminFromRequest(request);
       if ('response' in admin) return admin.response;
 
@@ -2048,7 +2046,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     }
 
     if (method === 'POST' && pathname === '/api/admin/workspace-session') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const admin = requireAdminFromRequest(request);
       if ('response' in admin) return admin.response;
       const adminEmail = admin.email.trim().toLowerCase();
@@ -2063,7 +2060,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
     const adminApproveMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/approval$/);
     if (method === 'PATCH' && adminApproveMatch) {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const admin = requireAdminFromRequest(request);
       if ('response' in admin) return admin.response;
       const targetUserId = decodeURIComponent(adminApproveMatch[1]);
@@ -2090,7 +2086,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
     const adminResetPwMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/reset-password$/);
     if (method === 'POST' && adminResetPwMatch) {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const admin = requireAdminFromRequest(request);
       if ('response' in admin) return admin.response;
       const targetUserId = decodeURIComponent(adminResetPwMatch[1]);
@@ -2318,7 +2313,6 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     }
 
     if (method === 'GET' && pathname === '/api/admin/overview') {
-      if (!isD1Configured()) return d1RequiredErrorResponse();
       const admin = requireAdminFromRequest(request);
       if ('response' in admin) return admin.response;
 

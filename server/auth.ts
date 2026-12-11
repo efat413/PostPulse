@@ -85,15 +85,6 @@ export async function authenticateUserHeader(
     return { ok: false, status: 401, error: 'Session expired or invalid. Please sign in again.' };
   }
 
-  if (!isD1Configured()) {
-    return {
-      ok: false,
-      status: 503,
-      error:
-        'Cloudflare D1 database is not configured. Attach D1 Binding "DB" or set Cloudflare D1 secrets.',
-    };
-  }
-
   const db = await refreshDbFromD1();
   const user = db.users.find((u) => u.id === payload.uid);
   if (!user) {
