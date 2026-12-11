@@ -93,12 +93,18 @@ export const api = {
   },
   getBloggerOAuthUrl(
     token: string,
-    params?: { accountLabel?: string; customBlogId?: string; reconnectId?: string }
+    params?: {
+      accountLabel?: string;
+      customBlogId?: string;
+      reconnectId?: string;
+      openerOrigin?: string;
+    }
   ) {
     const qs = new URLSearchParams();
     if (params?.accountLabel?.trim()) qs.set('accountLabel', params.accountLabel.trim());
     if (params?.customBlogId?.trim()) qs.set('customBlogId', params.customBlogId.trim());
     if (params?.reconnectId?.trim()) qs.set('reconnectId', params.reconnectId.trim());
+    if (params?.openerOrigin?.trim()) qs.set('openerOrigin', params.openerOrigin.trim());
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return requestJson<{ url: string; redirectUri: string }>(`/api/oauth/blogger/url${suffix}`, {
       token,

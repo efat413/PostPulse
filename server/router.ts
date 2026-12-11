@@ -23,6 +23,7 @@ import {
   OAUTH_STATE_COOKIE_NAME,
   buildBloggerGoogleAuthorizeUrl,
   buildOAuthStateCookieHeader,
+  createSignedBloggerOAuthStartToken,
   createSignedBloggerOAuthState,
   exchangeBloggerOAuthCode,
   fetchGoogleUserEmail,
@@ -31,6 +32,7 @@ import {
   parseCookieValue,
   renderBloggerOAuthCallbackHtml,
   resolveBloggerOAuthRedirectUri,
+  verifySignedBloggerOAuthStartToken,
   verifySignedBloggerOAuthState,
 } from './bloggerOAuth.ts';
 import {
@@ -326,6 +328,82 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       });
     }
 
+    // --- Top-level Popup OAuth Start (sets SameSite=Lax cookie in first-party popup context) ---
+    if (
+      method === 'GET' &&
+      (pathname === '/auth/blogger/start' || pathname === '/auth/blogger/start/')
+    ) {
+      const startToken = url.searchParams.get('st') ?? undefined;
+      const verifiedStart = verifySignedBloggerOAuthStartToken(startToken);
+      const htmlStartError = (status: number, errorMessage: string, openerOrigin?: string) =>
+        new Response(
+          renderBloggerOAuthCallbackHtml({
+            ok: false,
+            error: errorMessage,
+            openerOrigin,
+          }),
+          {
+            status,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+
+      if (!verifiedStart) {
+        return htmlStartError(
+          400,
+          'OAuth authorization session expired or already used. Please click Continue with Google again.'
+        );
+      }
+
+      const oauthCfg = getBloggerOAuthConfig();
+      if (!oauthCfg.configured) {
+        return htmlStartError(
+          400,
+          'Google OAuth is not configured on the server. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET first.',
+          verifiedStart.openerOrigin
+        );
+      }
+
+      const db = await refreshDbFromD1();
+      const user = db.users.find(
+        (u) => u.id === verifiedStart.uid && u.approvalStatus === 'approved'
+      );
+      if (!user) {
+        return htmlStartError(
+          403,
+          'User account is not active or approved.',
+          verifiedStart.openerOrigin
+        );
+      }
+
+      const { state, nonce } = createSignedBloggerOAuthState({
+        userId: verifiedStart.uid,
+        redirectUri: verifiedStart.redirectUri,
+        openerOrigin: verifiedStart.openerOrigin,
+        accountLabel: verifiedStart.accountLabel,
+        customBlogId: verifiedStart.customBlogId,
+        reconnectId: verifiedStart.reconnectId,
+      });
+
+      const authorizeUrl = buildBloggerGoogleAuthorizeUrl({
+        clientId: oauthCfg.clientId,
+        redirectUri: verifiedStart.redirectUri,
+        state,
+      });
+
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: authorizeUrl,
+          'Set-Cookie': buildOAuthStateCookieHeader(nonce, 600, request),
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
     // --- Google OAuth Callback for Blogger Account Connection ---
     if (method === 'GET' && (pathname === '/auth/callback' || pathname === '/auth/callback/')) {
       const clearStateCookie = buildOAuthStateCookieHeader('', 0, request);
@@ -386,6 +464,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             400,
             renderBloggerOAuthCallbackHtml({
               ok: false,
+              openerOrigin: verifiedState.openerOrigin,
               error:
                 'No Blogger blogs were found on this Google account. Create a blog at blogger.com first or use Manual Setup with your Blog ID.',
             })
@@ -569,6 +648,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             ok: true,
             connectedCount: connectedBlogNames.length,
             blogNames: connectedBlogNames,
+            openerOrigin: verifiedState.openerOrigin,
           })
         );
       } catch (err) {
@@ -580,6 +660,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           renderBloggerOAuthCallbackHtml({
             ok: false,
             error: message,
+            openerOrigin: verifiedState.openerOrigin,
           })
         );
       }
@@ -790,26 +871,24 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const accountLabel = url.searchParams.get('accountLabel') ?? undefined;
       const customBlogId = url.searchParams.get('customBlogId') ?? undefined;
       const reconnectId = url.searchParams.get('reconnectId') ?? undefined;
+      const openerOrigin = url.searchParams.get('openerOrigin') ?? undefined;
 
-      const { state, nonce } = createSignedBloggerOAuthState({
+      const startToken = createSignedBloggerOAuthStartToken({
         userId: auth.user.id,
         redirectUri,
+        openerOrigin,
         accountLabel,
         customBlogId,
         reconnectId,
       });
 
-      const authorizeUrl = buildBloggerGoogleAuthorizeUrl({
-        clientId: oauthCfg.clientId,
-        redirectUri,
-        state,
-      });
+      const startOrigin = new URL(redirectUri).origin;
+      const startUrl = `${startOrigin}/auth/blogger/start?st=${encodeURIComponent(startToken)}`;
 
       return jsonResponse(
-        { url: authorizeUrl, redirectUri },
+        { url: startUrl, redirectUri },
         200,
         {
-          'Set-Cookie': buildOAuthStateCookieHeader(nonce, 600, request),
           'Cache-Control': 'no-store',
         }
       );

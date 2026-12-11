@@ -426,12 +426,20 @@ async function publishSingleAccount(params: {
         content.imageAttribution
       );
 
+      const safeTitle = (content.seoTitle ?? '').trim() || 'Untitled Post';
+      const safeLabels = Array.isArray(content.bloggerTags)
+        ? content.bloggerTags
+            .map((t) => (typeof t === 'string' ? t.replace(/,/g, '').trim() : ''))
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+
       const postPayload = JSON.stringify({
         kind: 'blogger#post',
         blog: { id: blogId },
-        title: content.seoTitle,
+        title: safeTitle,
         content: htmlBody,
-        labels: content.bloggerTags,
+        ...(safeLabels.length > 0 ? { labels: safeLabels } : {}),
       });
 
       const endpoint = `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}/posts/`;
@@ -1771,6 +1779,11 @@ async function resolveBloggerAccessToken(params: {
   }
 
   if (!refreshToken) {
+    if (creds.authType === 'google_oauth' && expiresAt > 0 && Date.now() >= expiresAt) {
+      throw new Error(
+        'Google OAuth access token expired and no refresh token was saved. Please click Reconnect Google.'
+      );
+    }
     return currentAccessToken;
   }
 

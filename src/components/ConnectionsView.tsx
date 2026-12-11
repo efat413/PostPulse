@@ -77,6 +77,10 @@ export function ConnectionsView({ token, connections, onRefresh }: ConnectionsVi
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const oauthRedirectUriRef = useRef<string | null>(null);
+  oauthRedirectUriRef.current = oauthStatus?.redirectUri ?? null;
 
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
@@ -102,7 +106,15 @@ export function ConnectionsView({ token, connections, onRefresh }: ConnectionsVi
 
   useEffect(() => {
     const handleMessage = async (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      const allowedOrigins = new Set<string>([window.location.origin]);
+      if (oauthRedirectUriRef.current) {
+        try {
+          allowedOrigins.add(new URL(oauthRedirectUriRef.current).origin);
+        } catch {
+          // Ignore invalid redirect URI
+        }
+      }
+      if (!allowedOrigins.has(event.origin)) return;
       if (!popupRef.current || event.source !== popupRef.current) return;
 
       const data = event.data as
@@ -122,7 +134,7 @@ export function ConnectionsView({ token, connections, onRefresh }: ConnectionsVi
             : `Connected ${data.connectedCount ?? 1} Blogger blog(s) via Google OAuth.`
         );
         setEditor((prev) => (prev?.platform === 'blogger' ? null : prev));
-        await onRefresh();
+        await onRefreshRef.current();
       } else if (data.type === 'BLOGGER_OAUTH_ERROR') {
         stopPolling();
         popupRef.current = null;
@@ -137,7 +149,7 @@ export function ConnectionsView({ token, connections, onRefresh }: ConnectionsVi
       window.removeEventListener('message', handleMessage);
       stopPolling();
     };
-  }, [onRefresh]);
+  }, []);
 
   async function handleContinueWithGoogle(params?: {
     accountLabel?: string;
@@ -147,25 +159,53 @@ export function ConnectionsView({ token, connections, onRefresh }: ConnectionsVi
     setError(null);
     setOauthSuccess(null);
     setGoogleBusy(true);
-    try {
-      const { url } = await api.getBloggerOAuthUrl(token, params);
-      const popup = window.open(url, 'blogger_google_oauth', 'width=560,height=700');
-      if (!popup) {
-        setGoogleBusy(false);
-        setError('Popup was blocked by your browser. Please allow popups and try again.');
-        return;
-      }
 
-      popupRef.current = popup;
+    const popup = window.open('about:blank', 'blogger_google_oauth', 'width=560,height=700');
+    if (!popup) {
+      setGoogleBusy(false);
+      setError('Popup was blocked by your browser. Please allow popups and try again.');
+      return;
+    }
+
+    try {
+      popup.document.title = 'Connecting Google Blogger...';
+      popup.document.body.innerHTML =
+        '<div style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;color:#334155;font-size:14px;">Redirecting to Google sign-in...</div>';
+    } catch {
+      // Ignore cross-origin document write if reusing an existing named window
+    }
+
+    popupRef.current = popup;
+    stopPolling();
+    pollTimerRef.current = window.setInterval(() => {
+      if (!popup.closed) return;
       stopPolling();
-      pollTimerRef.current = window.setInterval(() => {
-        if (!popup.closed) return;
+      popupRef.current = null;
+      setGoogleBusy(false);
+      onRefreshRef.current().catch(() => {});
+    }, 500);
+
+    try {
+      const { url } = await api.getBloggerOAuthUrl(token, {
+        ...params,
+        openerOrigin: window.location.origin,
+      });
+      if (popup.closed) {
         stopPolling();
         popupRef.current = null;
         setGoogleBusy(false);
-        onRefresh().catch(() => {});
-      }, 500);
+        return;
+      }
+      popup.location.replace(url);
+      popup.focus();
     } catch (err) {
+      stopPolling();
+      popupRef.current = null;
+      try {
+        if (!popup.closed) popup.close();
+      } catch {
+        // Ignore popup close errors
+      }
       setGoogleBusy(false);
       setError(
         err instanceof ApiError

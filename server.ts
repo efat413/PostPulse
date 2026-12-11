@@ -81,6 +81,8 @@ async function startServer() {
   app.use('/api', workerBridgeMiddleware);
   app.get(
     [
+      '/auth/blogger/start',
+      '/auth/blogger/start/',
       '/auth/callback',
       '/auth/callback/',
       '/robots.txt',

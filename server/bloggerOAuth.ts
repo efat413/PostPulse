@@ -5,6 +5,7 @@ import { getEnv } from './env.ts';
 export const OAUTH_STATE_COOKIE_NAME = 'oauth_state_nonce';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const START_TOKEN_TTL_MS = 2 * 60 * 1000; // 2 minutes
 const MAX_REPLAY_ENTRIES = 1000;
 const BLOGGER_OAUTH_SCOPE =
   'https://www.googleapis.com/auth/blogger https://www.googleapis.com/auth/userinfo.email';
@@ -13,9 +14,23 @@ const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
 const globalOAuthCache = globalThis as typeof globalThis & {
   __postpulseUsedBloggerOAuthJtis?: Map<string, number>;
+  __postpulseUsedBloggerStartJtis?: Map<string, number>;
 };
 
 const usedStateJtis = (globalOAuthCache.__postpulseUsedBloggerOAuthJtis ??= new Map());
+const usedStartJtis = (globalOAuthCache.__postpulseUsedBloggerStartJtis ??= new Map());
+
+export interface BloggerOAuthStartPayload {
+  v: 1;
+  uid: string;
+  jti: string;
+  redirectUri: string;
+  openerOrigin?: string;
+  accountLabel?: string;
+  customBlogId?: string;
+  reconnectId?: string;
+  exp: number;
+}
 
 export interface BloggerOAuthStatePayload {
   v: 1;
@@ -23,6 +38,7 @@ export interface BloggerOAuthStatePayload {
   jti: string;
   nonceHash: string;
   redirectUri: string;
+  openerOrigin?: string;
   accountLabel?: string;
   customBlogId?: string;
   reconnectId?: string;
@@ -121,7 +137,7 @@ export function buildOAuthStateCookieHeader(
     'HttpOnly',
     `Max-Age=${maxAgeSeconds}`,
     secure ? 'Secure' : '',
-    secure ? 'SameSite=None' : 'SameSite=Lax',
+    'SameSite=Lax',
   ].filter(Boolean);
   return parts.join('; ');
 }
@@ -144,21 +160,115 @@ export function parseCookieValue(cookieHeader: string | null, name: string): str
   return undefined;
 }
 
+export function createSignedBloggerOAuthStartToken(params: {
+  userId: string;
+  redirectUri: string;
+  openerOrigin?: string;
+  accountLabel?: string;
+  customBlogId?: string;
+  reconnectId?: string;
+}): string {
+  const jti = crypto.randomBytes(16).toString('hex');
+  const safeOpenerOrigin = normalizeOrigin(params.openerOrigin) ?? undefined;
+  const payload: BloggerOAuthStartPayload = {
+    v: 1,
+    uid: params.userId,
+    jti,
+    redirectUri: params.redirectUri,
+    openerOrigin: safeOpenerOrigin,
+    accountLabel: params.accountLabel?.trim() ? params.accountLabel.trim().slice(0, 80) : undefined,
+    customBlogId: params.customBlogId?.trim() ? params.customBlogId.trim().slice(0, 128) : undefined,
+    reconnectId: params.reconnectId?.trim() ? params.reconnectId.trim().slice(0, 128) : undefined,
+    exp: Date.now() + START_TOKEN_TTL_MS,
+  };
+
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(`blogger_oauth_start:${encoded}`)
+    .digest('base64url');
+
+  return `${encoded}.${sig}`;
+}
+
+export function verifySignedBloggerOAuthStartToken(
+  token: string | undefined
+): BloggerOAuthStartPayload | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(`blogger_oauth_start:${encoded}`)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expectedSigBuf = Buffer.from(expectedSig, 'utf8');
+  if (
+    sigBuf.length !== expectedSigBuf.length ||
+    !crypto.timingSafeEqual(sigBuf, expectedSigBuf)
+  ) {
+    return null;
+  }
+
+  let payload: BloggerOAuthStartPayload;
+  try {
+    payload = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as BloggerOAuthStartPayload;
+  } catch {
+    return null;
+  }
+
+  if (
+    payload.v !== 1 ||
+    !payload.uid ||
+    !payload.jti ||
+    !payload.redirectUri ||
+    !payload.exp ||
+    payload.exp <= Date.now()
+  ) {
+    return null;
+  }
+
+  const now = Date.now();
+  for (const [k, exp] of usedStartJtis.entries()) {
+    if (exp <= now) usedStartJtis.delete(k);
+  }
+  if (usedStartJtis.has(payload.jti)) {
+    return null;
+  }
+  while (usedStartJtis.size >= MAX_REPLAY_ENTRIES) {
+    const oldest = usedStartJtis.keys().next().value;
+    if (!oldest) break;
+    usedStartJtis.delete(oldest);
+  }
+  usedStartJtis.set(payload.jti, payload.exp);
+
+  return payload;
+}
+
 export function createSignedBloggerOAuthState(params: {
   userId: string;
   redirectUri: string;
+  openerOrigin?: string;
   accountLabel?: string;
   customBlogId?: string;
   reconnectId?: string;
 }): { state: string; nonce: string } {
   const nonce = crypto.randomBytes(32).toString('hex');
   const jti = crypto.randomBytes(16).toString('hex');
+  const safeOpenerOrigin = normalizeOrigin(params.openerOrigin) ?? undefined;
   const payload: BloggerOAuthStatePayload = {
     v: 1,
     uid: params.userId,
     jti,
     nonceHash: sha256Hex(nonce),
     redirectUri: params.redirectUri,
+    openerOrigin: safeOpenerOrigin,
     accountLabel: params.accountLabel?.trim() ? params.accountLabel.trim().slice(0, 80) : undefined,
     customBlogId: params.customBlogId?.trim() ? params.customBlogId.trim().slice(0, 128) : undefined,
     reconnectId: params.reconnectId?.trim() ? params.reconnectId.trim().slice(0, 128) : undefined,
@@ -451,6 +561,7 @@ export function renderBloggerOAuthCallbackHtml(params: {
   error?: string;
   connectedCount?: number;
   blogNames?: string[];
+  openerOrigin?: string;
 }): string {
   const payload = params.ok
     ? {
@@ -464,6 +575,8 @@ export function renderBloggerOAuthCallbackHtml(params: {
       };
 
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const safeOpenerOrigin = normalizeOrigin(params.openerOrigin) ?? '';
+  const safeOpenerOriginJson = JSON.stringify(safeOpenerOrigin).replace(/</g, '\\u003c');
   const titleText = params.ok ? 'Google Blogger Connected' : 'Blogger Connection Failed';
   const bodyText = params.ok
     ? `Connected ${params.connectedCount ?? 1} Blogger blog(s). This window will close automatically.`
@@ -477,29 +590,42 @@ export function renderBloggerOAuthCallbackHtml(params: {
     <title>${escapeHtml(titleText)}</title>
     <style>
       body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
-      .card { max-width: 420px; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06); }
+      .card { max-width: 420px; width: 100%; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06); }
       h1 { font-size: 16px; margin: 0 0 8px 0; }
-      p { font-size: 13px; color: #475569; margin: 0; line-height: 1.5; }
+      p { font-size: 13px; color: #475569; margin: 0 0 16px 0; line-height: 1.5; }
+      button { font-family: inherit; font-size: 13px; font-weight: 500; padding: 8px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #0f172a; color: #fff; cursor: pointer; }
+      button:hover { background: #1e293b; }
     </style>
   </head>
   <body>
     <div class="card">
       <h1>${escapeHtml(titleText)}</h1>
       <p>${escapeHtml(bodyText)}</p>
+      <button type="button" id="close-btn">Close Window</button>
     </div>
     <script>
       (function () {
         var msg = ${safeJson};
+        var explicitOrigin = ${safeOpenerOriginJson};
+        var closeBtn = document.getElementById('close-btn');
+        if (closeBtn) {
+          closeBtn.addEventListener('click', function () {
+            window.close();
+          });
+        }
         try {
           if (window.opener && !window.opener.closed) {
-            window.opener.postMessage(msg, window.location.origin);
+            var targetOrigin = explicitOrigin || window.location.origin;
+            window.opener.postMessage(msg, targetOrigin);
             window.close();
             return;
           }
         } catch (e) {}
-        setTimeout(function () {
-          window.location.href = '/';
-        }, 1200);
+        if (!window.opener) {
+          setTimeout(function () {
+            window.location.href = '/';
+          }, 1500);
+        }
       })();
     </script>
   </body>
