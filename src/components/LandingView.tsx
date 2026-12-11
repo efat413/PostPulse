@@ -320,11 +320,18 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </section>
 
         {/* Features Bento Grid */}
-        <section id="features" className="bg-white border-y border-slate-200 py-14 sm:py-16 lg:py-20">
+        <section
+          id="features"
+          aria-labelledby="features-section-heading"
+          className="bg-white border-y border-slate-200 py-14 sm:py-16 lg:py-20"
+        >
           <div className="max-w-7xl mx-auto px-4 sm:px-6">
             <div className="max-w-2xl">
               <p className="text-sm font-semibold text-blue-600">{siteConfig.featuresKicker}</p>
-              <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance break-words">
+              <h2
+                id="features-section-heading"
+                className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance break-words"
+              >
                 {siteConfig.featuresHeading}
               </h2>
             </div>
@@ -342,7 +349,7 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                         : CheckCircle2;
 
                 return (
-                  <div
+                  <article
                     key={index}
                     className={`${
                       isWide ? 'lg:col-span-2' : ''
@@ -363,7 +370,7 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                     <div className="text-xs text-slate-500 pt-2 border-t border-slate-200 break-words">
                       {card.footer}
                     </div>
-                  </div>
+                  </article>
                 );
               })}
             </div>
@@ -371,17 +378,24 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </section>
 
         {/* Workflow Mechanism Section */}
-        <section id="workflow" className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-16 lg:py-20">
+        <section
+          id="workflow"
+          aria-labelledby="workflow-section-heading"
+          className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-16 lg:py-20"
+        >
           <div className="max-w-2xl">
             <p className="text-sm font-semibold text-blue-600">{siteConfig.workflowKicker}</p>
-            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 break-words">
+            <h2
+              id="workflow-section-heading"
+              className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 break-words"
+            >
               {siteConfig.workflowHeading}
             </h2>
           </div>
 
           <div className="mt-8 sm:mt-10 grid md:grid-cols-3 gap-5 sm:gap-6">
             {siteConfig.workflowSteps.map((step, idx) => (
-              <div
+              <article
                 key={idx}
                 className="min-w-0 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-2.5"
               >
@@ -392,7 +406,7 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                 <p className="text-sm text-slate-600 leading-relaxed break-words">
                   {step.description}
                 </p>
-              </div>
+              </article>
             ))}
           </div>
 
@@ -402,11 +416,18 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </section>
 
         {/* Supported Channels (All 10 Platforms) */}
-        <section id="channels" className="bg-white border-y border-slate-200 py-14 sm:py-16 lg:py-20">
+        <section
+          id="channels"
+          aria-labelledby="channels-section-heading"
+          className="bg-white border-y border-slate-200 py-14 sm:py-16 lg:py-20"
+        >
           <div className="max-w-7xl mx-auto px-4 sm:px-6">
             <div className="max-w-2xl">
               <p className="text-sm font-semibold text-blue-600">{siteConfig.channelsKicker}</p>
-              <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 break-words">
+              <h2
+                id="channels-section-heading"
+                className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 break-words"
+              >
                 {siteConfig.channelsHeading}
               </h2>
             </div>

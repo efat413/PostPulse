@@ -152,7 +152,7 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     const distIndexHtml = await fs.readFile(path.join(distDir, 'index.html'), 'utf8');
     app.use(express.static(distDir, { index: false }));
-    app.get('/{*path}', asyncHandler(async (req, res) => {
+    app.get('*', asyncHandler(async (req, res) => {
       const siteConfig = await loadSiteConfigLive().catch((err) => {
         console.error('Failed to load site config from D1 for HTML SSR:', err);
         return createDefaultSiteConfig();

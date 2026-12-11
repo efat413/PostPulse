@@ -128,8 +128,17 @@ export function buildStructuredDataObject(
   } catch {
     hostname = 'postpulse.online';
   }
+  const spacedBrand = brandName === 'PostPulse' ? 'Post Pulse' : null;
   const altNames = Array.from(
-    new Set([brandName, hostname, `${brandName} AI`, `${brandName} Auto-Publisher`])
+    new Set(
+      [
+        brandName,
+        ...(spacedBrand ? [spacedBrand, `${spacedBrand} AI`] : []),
+        hostname,
+        `${brandName} AI`,
+        `${brandName} Auto-Publisher`,
+      ].filter(Boolean)
+    )
   );
 
   const faqEntities = (siteConfig.faqItems ?? [])
@@ -221,6 +230,25 @@ export function buildStructuredDataObject(
     },
   ];
 
+  const howToSteps = (siteConfig.workflowSteps ?? [])
+    .filter((step) => step?.title?.trim() && step?.description?.trim())
+    .map((step, idx) => ({
+      '@type': 'HowToStep',
+      position: idx + 1,
+      name: step.title.trim(),
+      text: step.description.trim(),
+    }));
+
+  if (howToSteps.length > 0) {
+    graph.push({
+      '@type': 'HowTo',
+      '@id': `${origin}/#howto`,
+      name: siteConfig.workflowHeading || `How ${brandName} Works`,
+      description: seoDescription,
+      step: howToSteps,
+    });
+  }
+
   if (faqEntities.length > 0) {
     graph.push({
       '@type': 'FAQPage',
@@ -302,6 +330,7 @@ export function renderDynamicSeoHead(
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`,
     `<meta property="og:image" content="${escapeHtml(ogImageUrl)}" />`,
+    `<meta property="og:image:type" content="image/jpeg" />`,
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
     `<meta property="og:image:alt" content="${escapeHtml(title)}" />`,
@@ -416,7 +445,7 @@ export function buildLlmsTxt(
     .join('\n');
 
   return [
-    `# ${brandName}`,
+    `# ${brandName}${brandName === 'PostPulse' ? ' (Post Pulse)' : ''}`,
     '',
     `> ${description}`,
     '',
@@ -428,9 +457,9 @@ export function buildLlmsTxt(
     '',
     '## Core Capabilities',
     '- Real-time Google Search Grounding with cited web sources',
-    '- Structured Gemini content synthesis for SEO articles and platform-tailored social posts',
+    '- Structured AI content synthesis for SEO blog articles and platform-tailored social posts',
     '- Direct publishing across Blogger, WordPress, Instagram, Facebook, X, LinkedIn, Bluesky, Threads, Mastodon, and Telegram',
-    '- Multi-account priority failover and 24-hour automated scheduling',
+    '- Multi-account priority failover and 24-hour automated daily scheduling',
     ...(faqLines ? ['', '## Frequently Asked Questions', faqLines] : []),
     '',
   ].join('\n');

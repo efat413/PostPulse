@@ -134,9 +134,9 @@ const INITIAL_SITE_CONFIG: SiteConfig = {
   faqHeading: 'Frequently asked questions about PostPulse.',
   faqItems: [
     {
-      question: 'What is PostPulse and how does AI content research work?',
+      question: 'What is PostPulse (Post Pulse) and how does AI content research work?',
       answer:
-        'PostPulse is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured Gemini synthesis to draft cited SEO blog articles and platform-tailored social posts.',
+        'PostPulse (also searched as Post Pulse) is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured AI synthesis to draft cited SEO blog articles and platform-tailored social posts.',
     },
     {
       question: 'Which blogging and social media platforms does PostPulse support?',
@@ -201,9 +201,9 @@ Workspace administrators reserve the right to approve, suspend, or manage member
   siteIconDataUrl: '',
   seoTitle: 'PostPulse — AI Content Research & Auto-Publishing',
   seoDescription:
-    'PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms.',
+    'PostPulse (Post Pulse) uses Google Search Grounding and AI to research live news, write SEO blog articles, and auto-publish across 10 platforms.',
   seoKeywords:
-    'PostPulse, postpulse.online, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram',
+    'PostPulse, Post Pulse, postpulse.online, PostPulse AI, Post Pulse AI, AI content research, AI SEO article generator, Google Search Grounding, live news AI writer, multi-platform auto-publishing, AI social media scheduler, blog to social automation, Blogger auto post, WordPress AI auto publisher, Instagram caption scheduler, X thread scheduler, Facebook Page auto poster, LinkedIn AI scheduler, Bluesky auto post, Threads scheduler, Mastodon auto poster, Telegram channel auto publisher, multi-account failover',
   canonicalUrl: 'https://postpulse.online',
   googleSiteVerification: '',
   bingSiteVerification: '',
@@ -398,6 +398,7 @@ export default function App() {
     upsertMetaTag('property', 'og:description', description);
     upsertMetaTag('property', 'og:url', canonicalHref);
     upsertMetaTag('property', 'og:image', ogImageHref);
+    upsertMetaTag('property', 'og:image:type', 'image/jpeg');
     upsertMetaTag('property', 'og:image:alt', title);
     upsertMetaTag('property', 'og:logo', siteIconHref);
 
@@ -425,8 +426,17 @@ export default function App() {
       document.head.appendChild(ldScript);
     }
 
+    const spacedBrand = brandName === 'PostPulse' ? 'Post Pulse' : null;
     const altNames = Array.from(
-      new Set([brandName, canonicalHost, `${brandName} AI`, `${brandName} Auto-Publisher`])
+      new Set(
+        [
+          brandName,
+          ...(spacedBrand ? [spacedBrand, `${spacedBrand} AI`] : []),
+          canonicalHost,
+          `${brandName} AI`,
+          `${brandName} Auto-Publisher`,
+        ].filter(Boolean)
+      )
     );
 
     const faqEntities = (siteConfig.faqItems ?? [])
@@ -492,6 +502,25 @@ export default function App() {
         ],
       },
     ];
+
+    const howToSteps = (siteConfig.workflowSteps ?? [])
+      .filter((step) => step?.title?.trim() && step?.description?.trim())
+      .map((step, idx) => ({
+        '@type': 'HowToStep',
+        position: idx + 1,
+        name: step.title.trim(),
+        text: step.description.trim(),
+      }));
+
+    if (howToSteps.length > 0) {
+      graph.push({
+        '@type': 'HowTo',
+        '@id': `${canonicalOrigin}/#howto`,
+        name: siteConfig.workflowHeading || `How ${brandName} Works`,
+        description,
+        step: howToSteps,
+      });
+    }
 
     if (faqEntities.length > 0) {
       graph.push({
