@@ -2,7 +2,7 @@ import type { FreeImageCandidate } from '../src/types.ts';
 import { getEnv } from './env.ts';
 import { validatePublicHttpsUrl } from './publishers.ts';
 
-const USER_AGENT = 'DispatchPulse/1.0 (https://dispatchpulse.app)';
+const USER_AGENT = 'PostPulse/1.0 (https://postpulse.app)';
 
 function isSupportedImageExtension(urlStr: string): boolean {
   const lower = urlStr.split('?')[0].toLowerCase();
