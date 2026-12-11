@@ -84,6 +84,26 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  getBloggerOAuthStatus(token: string) {
+    return requestJson<{ configured: boolean; redirectUri: string }>('/api/oauth/blogger/status', {
+      token,
+      credentials: 'include',
+    });
+  },
+  getBloggerOAuthUrl(
+    token: string,
+    params?: { accountLabel?: string; customBlogId?: string; reconnectId?: string }
+  ) {
+    const qs = new URLSearchParams();
+    if (params?.accountLabel?.trim()) qs.set('accountLabel', params.accountLabel.trim());
+    if (params?.customBlogId?.trim()) qs.set('customBlogId', params.customBlogId.trim());
+    if (params?.reconnectId?.trim()) qs.set('reconnectId', params.reconnectId.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<{ url: string; redirectUri: string }>(`/api/oauth/blogger/url${suffix}`, {
+      token,
+      credentials: 'include',
+    });
+  },
   updateConnection(
     token: string,
     id: string,
@@ -91,6 +111,7 @@ export const api = {
       accountLabel: string;
       priority: number;
       credentials: Record<string, string>;
+      keepOAuthCredentials?: boolean;
     }
   ) {
     return requestJson<{ connection: ConnectionSummary }>(`/api/connections/${id}`, {

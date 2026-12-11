@@ -3,8 +3,9 @@ import type {
   PlatformId,
   PlatformPublishResult,
 } from '../src/types.ts';
-import { decryptCredentials } from './crypto.ts';
-import type { StoredConnection } from './store.ts';
+import { refreshBloggerAccessToken } from './bloggerOAuth.ts';
+import { decryptCredentials, encryptCredentials } from './crypto.ts';
+import { saveDb, type StoredConnection } from './store.ts';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_.-]{1,128}$/;
 
@@ -386,15 +387,31 @@ async function publishSingleAccount(params: {
   try {
     if (platform === 'blogger') {
       const blogId = (creds.blogId ?? '').trim();
-      const accessToken = (creds.accessToken ?? '').trim();
-      if (!SAFE_ID_REGEX.test(blogId) || !accessToken) {
+      if (!SAFE_ID_REGEX.test(blogId)) {
         return {
           result: {
             platform,
             accountId: connection.id,
             accountLabel: connection.accountLabel,
             status: 'failed',
-            message: 'Invalid Blogger Blog ID or missing OAuth Access Token.',
+            message: 'Invalid Blogger Blog ID.',
+            publishedAt: nowIso,
+          },
+        };
+      }
+
+      let accessToken = await resolveBloggerAccessToken({
+        connectionId: connection.id,
+        creds,
+      });
+      if (!accessToken) {
+        return {
+          result: {
+            platform,
+            accountId: connection.id,
+            accountLabel: connection.accountLabel,
+            status: 'failed',
+            message: 'Missing Blogger OAuth Access Token. Connect with Google or enter a valid token.',
             publishedAt: nowIso,
           },
         };
@@ -409,23 +426,43 @@ async function publishSingleAccount(params: {
         content.imageAttribution
       );
 
-      const { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(
-        `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}/posts/`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            kind: 'blogger#post',
-            blog: { id: blogId },
-            title: content.seoTitle,
-            content: htmlBody,
-            labels: content.bloggerTags,
-          }),
+      const postPayload = JSON.stringify({
+        kind: 'blogger#post',
+        blog: { id: blogId },
+        title: content.seoTitle,
+        content: htmlBody,
+        labels: content.bloggerTags,
+      });
+
+      const endpoint = `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}/posts/`;
+      let outcome = await fetchWithRateLimitRetry(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: postPayload,
+      });
+
+      if (outcome.response.status === 401 && creds.refreshToken) {
+        accessToken = await resolveBloggerAccessToken({
+          connectionId: connection.id,
+          creds,
+          forceRefresh: true,
+        });
+        if (accessToken) {
+          outcome = await fetchWithRateLimitRetry(endpoint, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: postPayload,
+          });
         }
-      );
+      }
+
+      const { response, rateLimitRemaining, rateLimitResetAt } = outcome;
 
       const data = (await response.json().catch(() => ({}))) as {
         id?: string;
@@ -1717,6 +1754,51 @@ export async function publishWithFailover(params: {
   };
 }
 
+async function resolveBloggerAccessToken(params: {
+  connectionId?: string;
+  creds: Record<string, string>;
+  forceRefresh?: boolean;
+}): Promise<string> {
+  const { connectionId, creds, forceRefresh = false } = params;
+  const currentAccessToken = (creds.accessToken ?? '').trim();
+  const refreshToken = (creds.refreshToken ?? '').trim();
+  const expiresAt = Number(creds.tokenExpiresAt || '0');
+  const isNearExpiry =
+    expiresAt > 0 && Date.now() + 60_000 >= expiresAt;
+
+  if (!forceRefresh && currentAccessToken && !isNearExpiry) {
+    return currentAccessToken;
+  }
+
+  if (!refreshToken) {
+    return currentAccessToken;
+  }
+
+  const refreshed = await refreshBloggerAccessToken(refreshToken);
+  const nextExpiresAt = String(Date.now() + refreshed.expiresIn * 1000);
+  creds.accessToken = refreshed.accessToken;
+  creds.tokenExpiresAt = nextExpiresAt;
+
+  if (connectionId) {
+    await saveDb((draft) => {
+      const target = draft.connections.find((c) => c.id === connectionId);
+      if (!target) return;
+      const existingCreds = decryptCredentials(target.encryptedCredentials) ?? creds;
+      const updatedCreds = {
+        ...existingCreds,
+        accessToken: refreshed.accessToken,
+        tokenExpiresAt: nextExpiresAt,
+      };
+      target.encryptedCredentials = encryptCredentials(updatedCreds);
+      target.updatedAt = new Date().toISOString();
+    }).catch((err) => {
+      console.error('Failed to persist refreshed Blogger token in D1:', err);
+    });
+  }
+
+  return refreshed.accessToken;
+}
+
 export async function pingConnectionAccount(params: {
   platform: PlatformId;
   credentials: Record<string, string>;
@@ -1732,26 +1814,52 @@ export async function pingConnectionAccount(params: {
   try {
     if (platform === 'blogger') {
       const blogId = (creds.blogId ?? '').trim();
-      const accessToken = (creds.accessToken ?? '').trim();
-      if (!SAFE_ID_REGEX.test(blogId) || !accessToken) {
+      if (!SAFE_ID_REGEX.test(blogId)) {
         return {
           ok: false,
           platform,
           accountId,
           accountLabel,
           latencyMs: latency(),
-          message: 'Invalid Blogger Blog ID or missing OAuth Access Token.',
+          message: 'Invalid Blogger Blog ID.',
           checkedAt,
         };
       }
-      const res = await fetch(
-        `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}`,
-        {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${accessToken}` },
-          signal: timeoutSignal(),
+      let accessToken = await resolveBloggerAccessToken({
+        connectionId: accountId,
+        creds,
+      });
+      if (!accessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Missing Blogger OAuth Access Token.',
+          checkedAt,
+        };
+      }
+      const blogEndpoint = `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}`;
+      let res = await fetch(blogEndpoint, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: timeoutSignal(),
+      });
+      if (res.status === 401 && creds.refreshToken) {
+        accessToken = await resolveBloggerAccessToken({
+          connectionId: accountId,
+          creds,
+          forceRefresh: true,
+        });
+        if (accessToken) {
+          res = await fetch(blogEndpoint, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: timeoutSignal(),
+          });
         }
-      );
+      }
       const data = (await res.json().catch(() => ({}))) as {
         id?: string;
         name?: string;
@@ -1778,7 +1886,7 @@ export async function pingConnectionAccount(params: {
         httpStatus: res.status,
         latencyMs: latency(),
         remoteIdentity: data.name || data.url || data.id,
-        message: `Ping OK — connected to Blogger "${data.name || blogId}".`,
+        message: `Ping OK — connected to Blogger "${data.name || blogId}"${creds.authType === 'google_oauth' ? ' (Google OAuth auto-refresh active)' : ''}.`,
         checkedAt,
       };
     }

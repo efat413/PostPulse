@@ -17,6 +17,10 @@ function getSessionSecret(): Buffer {
   return fallbackSessionSecret;
 }
 
+export function getSessionSigningKey(): Buffer {
+  return getSessionSecret();
+}
+
 interface TokenPayload {
   uid: string;
   email: string;

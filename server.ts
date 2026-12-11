@@ -79,7 +79,17 @@ async function startServer() {
   });
 
   app.use('/api', workerBridgeMiddleware);
-  app.get(['/robots.txt', '/sitemap.xml', '/site.webmanifest', '/favicon.ico'], workerBridgeMiddleware);
+  app.get(
+    [
+      '/auth/callback',
+      '/auth/callback/',
+      '/robots.txt',
+      '/sitemap.xml',
+      '/site.webmanifest',
+      '/favicon.ico',
+    ],
+    workerBridgeMiddleware
+  );
 
   startSchedulerCron();
 

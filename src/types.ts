@@ -252,6 +252,7 @@ export interface AdminBackendOverview {
       geminiKeySlots: number;
       pixabayApiKeyConfigured?: boolean;
       pexelsApiKeyConfigured?: boolean;
+      googleOAuthConfigured?: boolean;
       encryptionKeyMode: 'env' | 'ephemeral-memory';
       sessionSecretMode: 'env' | 'ephemeral-memory';
       cronSecretConfigured: boolean;

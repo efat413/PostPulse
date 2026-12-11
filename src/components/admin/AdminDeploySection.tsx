@@ -118,6 +118,9 @@ git push -u origin main`}
             PIXABAY_API_KEY / PEXELS_API_KEY (Optional stock photo API keys)
           </div>
           <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg break-words">
+            GOOGLE_CLIENT_ID &amp; GOOGLE_CLIENT_SECRET (Optional Blogger OAuth)
+          </div>
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg break-words">
             ENCRYPTION_KEY (32+ char server secret)
           </div>
           <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg break-words">

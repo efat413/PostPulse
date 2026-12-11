@@ -20,6 +20,20 @@ import {
   signSessionToken,
 } from './auth.ts';
 import {
+  OAUTH_STATE_COOKIE_NAME,
+  buildBloggerGoogleAuthorizeUrl,
+  buildOAuthStateCookieHeader,
+  createSignedBloggerOAuthState,
+  exchangeBloggerOAuthCode,
+  fetchGoogleUserEmail,
+  fetchUserBloggerBlogs,
+  getBloggerOAuthConfig,
+  parseCookieValue,
+  renderBloggerOAuthCallbackHtml,
+  resolveBloggerOAuthRedirectUri,
+  verifySignedBloggerOAuthState,
+} from './bloggerOAuth.ts';
+import {
   decryptCredentials,
   encryptCredentials,
   hashPassword,
@@ -252,6 +266,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           geminiKeySlots: geminiSlots,
           pixabayConfigured: Boolean(getEnv('PIXABAY_API_KEY')?.trim()),
           pexelsConfigured: Boolean(getEnv('PEXELS_API_KEY')?.trim()),
+          googleOAuthConfigured: getBloggerOAuthConfig().configured,
           encryptionKeyConfigured: Boolean(getEnv('ENCRYPTION_KEY')?.trim()),
           sessionSecretConfigured: Boolean(getEnv('SESSION_SECRET')?.trim()),
           cronSecretConfigured: Boolean(getEnv('CRON_SECRET')?.trim()),
@@ -322,6 +337,275 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           'Cache-Control': 'no-cache',
         },
       });
+    }
+
+    // --- Google OAuth Callback for Blogger Account Connection ---
+    if (method === 'GET' && (pathname === '/auth/callback' || pathname === '/auth/callback/')) {
+      const clearStateCookie = buildOAuthStateCookieHeader('', 0, request);
+      const htmlCallbackResponse = (status: number, html: string) =>
+        new Response(html, {
+          status,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': clearStateCookie,
+          },
+        });
+
+      const oauthError = url.searchParams.get('error') ?? undefined;
+      const code = url.searchParams.get('code') ?? undefined;
+      const state = url.searchParams.get('state') ?? undefined;
+      const cookieNonce = parseCookieValue(
+        request.headers.get('cookie'),
+        OAUTH_STATE_COOKIE_NAME
+      );
+
+      if (oauthError) {
+        return htmlCallbackResponse(
+          400,
+          renderBloggerOAuthCallbackHtml({
+            ok: false,
+            error: `Google authorization was cancelled or declined (${oauthError}).`,
+          })
+        );
+      }
+
+      const verifiedState = verifySignedBloggerOAuthState(state, cookieNonce);
+      if (!code || !verifiedState) {
+        return htmlCallbackResponse(
+          400,
+          renderBloggerOAuthCallbackHtml({
+            ok: false,
+            error: 'Invalid or expired OAuth security state. Please click Continue with Google again.',
+          })
+        );
+      }
+
+      if (!isD1Configured()) {
+        return htmlCallbackResponse(
+          500,
+          renderBloggerOAuthCallbackHtml({
+            ok: false,
+            error: 'Cloudflare D1 database is not configured.',
+          })
+        );
+      }
+
+      try {
+        const tokens = await exchangeBloggerOAuthCode({
+          code,
+          redirectUri: verifiedState.redirectUri,
+        });
+        const [googleEmail, blogs] = await Promise.all([
+          fetchGoogleUserEmail(tokens.accessToken),
+          fetchUserBloggerBlogs({
+            accessToken: tokens.accessToken,
+            customBlogId: verifiedState.customBlogId,
+          }),
+        ]);
+
+        if (blogs.length === 0) {
+          return htmlCallbackResponse(
+            400,
+            renderBloggerOAuthCallbackHtml({
+              ok: false,
+              error:
+                'No Blogger blogs were found on this Google account. Create a blog at blogger.com first or use Manual Setup with your Blog ID.',
+            })
+          );
+        }
+
+        const connectedBlogNames: string[] = [];
+        const expiresAtStr = String(Date.now() + tokens.expiresIn * 1000);
+        const nowIso = new Date().toISOString();
+
+        await saveDb((draft) => {
+          const user = draft.users.find(
+            (u) => u.id === verifiedState.uid && u.approvalStatus === 'approved'
+          );
+          if (!user) {
+            throw new Error('User account is not active or approved.');
+          }
+
+          if (verifiedState.reconnectId) {
+            const target = draft.connections.find(
+              (c) =>
+                c.id === verifiedState.reconnectId &&
+                c.userId === user.id &&
+                c.platform === 'blogger'
+            );
+            if (target) {
+              const prevCreds = decryptCredentials(target.encryptedCredentials) ?? {};
+              const matchedBlog =
+                blogs.find((b) => b.id === (target.metadata.blogId || prevCreds.blogId)) ??
+                blogs[0];
+              const refreshToken = tokens.refreshToken || prevCreds.refreshToken || '';
+              if (!refreshToken) {
+                throw new Error(
+                  'Google did not return an offline refresh token. Please remove app access in Google Account permissions and reconnect.'
+                );
+              }
+
+              const nextCreds: Record<string, string> = {
+                authType: 'google_oauth',
+                blogId: matchedBlog.id,
+                blogName: matchedBlog.name,
+                blogUrl: matchedBlog.url,
+                googleEmail: googleEmail || prevCreds.googleEmail || '',
+                accessToken: tokens.accessToken,
+                refreshToken,
+                tokenExpiresAt: expiresAtStr,
+              };
+              target.encryptedCredentials = encryptCredentials(nextCreds);
+              target.maskedHint = googleEmail
+                ? `Google: ${googleEmail}`
+                : maskSecret(tokens.accessToken);
+              target.metadata = {
+                blogId: matchedBlog.id,
+                blogName: matchedBlog.name,
+                blogUrl: matchedBlog.url,
+                googleEmail: googleEmail || prevCreds.googleEmail || '',
+                authType: 'google_oauth',
+              };
+              target.enabled = true;
+              target.updatedAt = nowIso;
+              connectedBlogNames.push(matchedBlog.name);
+
+              appendLog(draft, {
+                userId: user.id,
+                type: 'connection',
+                platform: 'blogger',
+                status: 'success',
+                message: `Reconnected Blogger "${matchedBlog.name}" via Google OAuth (${googleEmail || 'Google account'}).`,
+              });
+              return;
+            }
+          }
+
+          let bloggerCount = draft.connections.filter(
+            (c) => c.userId === user.id && c.platform === 'blogger'
+          ).length;
+
+          for (const blog of blogs) {
+            const existingConn = draft.connections.find(
+              (c) =>
+                c.userId === user.id &&
+                c.platform === 'blogger' &&
+                c.metadata.blogId === blog.id
+            );
+
+            if (existingConn) {
+              const prevCreds = decryptCredentials(existingConn.encryptedCredentials) ?? {};
+              const refreshToken = tokens.refreshToken || prevCreds.refreshToken || '';
+              const nextCreds: Record<string, string> = {
+                authType: 'google_oauth',
+                blogId: blog.id,
+                blogName: blog.name,
+                blogUrl: blog.url,
+                googleEmail: googleEmail || prevCreds.googleEmail || '',
+                accessToken: tokens.accessToken,
+                ...(refreshToken ? { refreshToken } : {}),
+                tokenExpiresAt: expiresAtStr,
+              };
+              if (verifiedState.accountLabel && blogs.length === 1) {
+                existingConn.accountLabel = verifiedState.accountLabel;
+              }
+              existingConn.encryptedCredentials = encryptCredentials(nextCreds);
+              existingConn.maskedHint = googleEmail
+                ? `Google: ${googleEmail}`
+                : maskSecret(tokens.accessToken);
+              existingConn.metadata = {
+                blogId: blog.id,
+                blogName: blog.name,
+                blogUrl: blog.url,
+                googleEmail: googleEmail || prevCreds.googleEmail || '',
+                authType: 'google_oauth',
+              };
+              existingConn.enabled = true;
+              existingConn.updatedAt = nowIso;
+              connectedBlogNames.push(blog.name);
+              continue;
+            }
+
+            if (bloggerCount >= 10) {
+              break;
+            }
+
+            const refreshToken = tokens.refreshToken || '';
+            const nextCreds: Record<string, string> = {
+              authType: 'google_oauth',
+              blogId: blog.id,
+              blogName: blog.name,
+              blogUrl: blog.url,
+              googleEmail: googleEmail || '',
+              accessToken: tokens.accessToken,
+              ...(refreshToken ? { refreshToken } : {}),
+              tokenExpiresAt: expiresAtStr,
+            };
+
+            const nextPriority = bloggerCount + 1;
+            const accountLabel =
+              verifiedState.accountLabel && blogs.length === 1
+                ? verifiedState.accountLabel
+                : blog.name.slice(0, 100);
+
+            draft.connections.push({
+              id: `conn_${crypto.randomUUID()}`,
+              userId: user.id,
+              platform: 'blogger',
+              accountLabel,
+              priority: nextPriority,
+              enabled: true,
+              encryptedCredentials: encryptCredentials(nextCreds),
+              maskedHint: googleEmail
+                ? `Google: ${googleEmail}`
+                : maskSecret(tokens.accessToken),
+              metadata: {
+                blogId: blog.id,
+                blogName: blog.name,
+                blogUrl: blog.url,
+                googleEmail: googleEmail || '',
+                authType: 'google_oauth',
+              },
+              updatedAt: nowIso,
+            });
+            bloggerCount += 1;
+            connectedBlogNames.push(blog.name);
+          }
+
+          if (connectedBlogNames.length === 0) {
+            throw new Error('Maximum of 10 Blogger accounts reached for your workspace.');
+          }
+
+          appendLog(draft, {
+            userId: user.id,
+            type: 'connection',
+            platform: 'blogger',
+            status: 'success',
+            message: `Connected Blogger (${connectedBlogNames.join(', ')}) via Continue with Google${googleEmail ? ` (${googleEmail})` : ''}.`,
+          });
+        });
+
+        return htmlCallbackResponse(
+          200,
+          renderBloggerOAuthCallbackHtml({
+            ok: true,
+            connectedCount: connectedBlogNames.length,
+            blogNames: connectedBlogNames,
+          })
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Google Blogger OAuth callback failed.';
+        console.error('Blogger OAuth callback error:', err);
+        return htmlCallbackResponse(
+          500,
+          renderBloggerOAuthCallbackHtml({
+            ok: false,
+            error: message,
+          })
+        );
+      }
     }
 
     // Only handle /api/* routes below; non-API routes fall back to Vite / static ASSETS
@@ -471,6 +755,63 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const auth = await requireUserFromRequest(request);
       if ('response' in auth) return auth.response;
       return jsonResponse({ user: toPublicUser(auth.user) });
+    }
+
+    // --- Blogger Continue-with-Google OAuth Routes ---
+    if (method === 'GET' && pathname === '/api/oauth/blogger/status') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const oauthCfg = getBloggerOAuthConfig();
+      return jsonResponse({
+        configured: oauthCfg.configured,
+        redirectUri: resolveBloggerOAuthRedirectUri(request),
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/oauth/blogger/url') {
+      if (!isD1Configured()) return d1RequiredErrorResponse();
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+
+      const oauthCfg = getBloggerOAuthConfig();
+      const redirectUri = resolveBloggerOAuthRedirectUri(request);
+      if (!oauthCfg.configured) {
+        return jsonResponse(
+          {
+            error:
+              'Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Environment Secrets, or use Manual Setup (Blog ID + Access Token) below.',
+            redirectUri,
+          },
+          400
+        );
+      }
+
+      const accountLabel = url.searchParams.get('accountLabel') ?? undefined;
+      const customBlogId = url.searchParams.get('customBlogId') ?? undefined;
+      const reconnectId = url.searchParams.get('reconnectId') ?? undefined;
+
+      const { state, nonce } = createSignedBloggerOAuthState({
+        userId: auth.user.id,
+        redirectUri,
+        accountLabel,
+        customBlogId,
+        reconnectId,
+      });
+
+      const authorizeUrl = buildBloggerGoogleAuthorizeUrl({
+        clientId: oauthCfg.clientId,
+        redirectUri,
+        state,
+      });
+
+      return jsonResponse(
+        { url: authorizeUrl, redirectUri },
+        200,
+        {
+          'Set-Cookie': buildOAuthStateCookieHeader(nonce, 600, request),
+          'Cache-Control': 'no-store',
+        }
+      );
     }
 
     // --- Multi-Account Social & Blog Connections Routes ---
@@ -705,9 +1046,48 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         return jsonResponse({ error: 'Connection account not found.' }, 404);
       }
 
-      const validation = validateAndSanitizeCredentials(existing.platform, body.credentials);
-      if (validation.ok === false) {
-        return jsonResponse({ error: validation.error }, 400);
+      const existingDecrypted = decryptCredentials(existing.encryptedCredentials);
+      const rawIncomingCreds =
+        body.credentials && typeof body.credentials === 'object' && !Array.isArray(body.credentials)
+          ? (body.credentials as Record<string, unknown>)
+          : {};
+      const incomingAccessToken =
+        typeof rawIncomingCreds.accessToken === 'string' ? rawIncomingCreds.accessToken.trim() : '';
+      const preserveBloggerOAuth =
+        existing.platform === 'blogger' &&
+        existingDecrypted?.authType === 'google_oauth' &&
+        (body.keepOAuthCredentials === true || !incomingAccessToken);
+
+      let sanitizedCreds: Record<string, string>;
+      let nonSecretMeta: Record<string, string>;
+      let primarySecret: string;
+
+      if (preserveBloggerOAuth && existingDecrypted) {
+        const nextBlogId =
+          typeof rawIncomingCreds.blogId === 'string' && rawIncomingCreds.blogId.trim()
+            ? rawIncomingCreds.blogId.trim().slice(0, 128)
+            : (existingDecrypted.blogId ?? '').trim();
+        if (!nextBlogId) {
+          return jsonResponse({ error: 'Blog ID is required.' }, 400);
+        }
+        sanitizedCreds = {
+          ...existingDecrypted,
+          blogId: nextBlogId,
+        };
+        nonSecretMeta = {
+          ...existing.metadata,
+          blogId: nextBlogId,
+          authType: 'google_oauth',
+        };
+        primarySecret = existingDecrypted.accessToken ?? '';
+      } else {
+        const validation = validateAndSanitizeCredentials(existing.platform, body.credentials);
+        if (validation.ok === false) {
+          return jsonResponse({ error: validation.error }, 400);
+        }
+        sanitizedCreds = validation.sanitizedCreds;
+        nonSecretMeta = validation.nonSecretMeta;
+        primarySecret = validation.primarySecret;
       }
 
       const accountLabel =
@@ -724,10 +1104,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           : existing.priority;
 
       const nowIso = new Date().toISOString();
-      const encryptedCredentials = encryptCredentials(validation.sanitizedCreds);
-      const maskedHint = maskSecret(
-        validation.primarySecret || Object.values(validation.sanitizedCreds)[0] || ''
-      );
+      const encryptedCredentials = encryptCredentials(sanitizedCreds);
+      const maskedHint = preserveBloggerOAuth && nonSecretMeta.googleEmail
+        ? `Google: ${nonSecretMeta.googleEmail}`
+        : maskSecret(primarySecret || Object.values(sanitizedCreds)[0] || '');
 
       await saveDb((draft) => {
         const target = draft.connections.find((c) => c.id === connId && c.userId === userId);
@@ -736,7 +1116,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         target.priority = priority;
         target.encryptedCredentials = encryptedCredentials;
         target.maskedHint = maskedHint;
-        target.metadata = validation.nonSecretMeta;
+        target.metadata = nonSecretMeta;
         target.updatedAt = nowIso;
 
         appendLog(draft, {
@@ -744,7 +1124,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           type: 'connection',
           platform: existing.platform,
           status: 'success',
-          message: `Updated encrypted credentials for ${accountLabel} (Priority #${priority}).`,
+          message: `Updated ${preserveBloggerOAuth ? 'Google OAuth settings' : 'encrypted credentials'} for ${accountLabel} (Priority #${priority}).`,
         });
       });
 
@@ -758,7 +1138,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           hasCredentials: true,
           maskedHint,
           decryptionAvailable: true,
-          metadata: validation.nonSecretMeta,
+          metadata: nonSecretMeta,
           updatedAt: nowIso,
         } satisfies ConnectionSummary,
       });
@@ -1967,6 +2347,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             geminiKeySlots: geminiSlots,
             pixabayApiKeyConfigured: Boolean(getEnv('PIXABAY_API_KEY')?.trim()),
             pexelsApiKeyConfigured: Boolean(getEnv('PEXELS_API_KEY')?.trim()),
+            googleOAuthConfigured: getBloggerOAuthConfig().configured,
             encryptionKeyMode: getEnv('ENCRYPTION_KEY')?.trim() ? 'env' : 'ephemeral-memory',
             sessionSecretMode: getEnv('SESSION_SECRET')?.trim() ? 'env' : 'ephemeral-memory',
             cronSecretConfigured: Boolean(getEnv('CRON_SECRET')?.trim()),
@@ -2049,6 +2430,24 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             auth: 'Public',
             purpose:
               'Unified login: automatically routes Admin secrets to Admin + Workspace dashboard or approved Members to User workspace',
+          },
+          {
+            method: 'GET',
+            path: '/api/oauth/blogger/status',
+            auth: 'User Bearer',
+            purpose: 'Check Blogger Google OAuth configuration & callback URI',
+          },
+          {
+            method: 'GET',
+            path: '/api/oauth/blogger/url',
+            auth: 'User Bearer',
+            purpose: 'Generate Google OAuth authorization URL with browser-bound state',
+          },
+          {
+            method: 'GET',
+            path: '/auth/callback',
+            auth: 'OAuth State Cookie',
+            purpose: 'Exchange Google OAuth code for offline Blogger refresh_token in Cloudflare D1',
           },
           {
             method: 'POST',
