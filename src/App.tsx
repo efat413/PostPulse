@@ -238,16 +238,97 @@ function getInitialSiteConfig(): SiteConfig {
   return INITIAL_SITE_CONFIG;
 }
 
+const SESSION_DURATION_MS = 30 * 60 * 1000;
+const SESSION_STORAGE_KEY = 'postpulse_auth_session_v1';
+const SECTION_STORAGE_KEY = 'postpulse_active_section_v1';
+const ADMIN_TAB_STORAGE_KEY = 'postpulse_admin_tab_v1';
+const ADMIN_SUBVIEW_STORAGE_KEY = 'postpulse_admin_subview_v1';
+
+interface PersistedSession {
+  token: string;
+  user: UserProfile;
+  adminToken: string | null;
+  expiresAt: number;
+}
+
+function loadPersistedSession(): PersistedSession | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedSession>;
+    if (
+      !parsed ||
+      typeof parsed.token !== 'string' ||
+      !parsed.token ||
+      !parsed.user ||
+      typeof parsed.user.id !== 'string' ||
+      typeof parsed.expiresAt !== 'number' ||
+      parsed.expiresAt <= Date.now()
+    ) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      window.localStorage.removeItem(SECTION_STORAGE_KEY);
+      return null;
+    }
+    return {
+      token: parsed.token,
+      user: parsed.user,
+      adminToken: typeof parsed.adminToken === 'string' && parsed.adminToken ? parsed.adminToken : null,
+      expiresAt: parsed.expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedSession(session: PersistedSession): void {
+  try {
+    window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearPersistedSession(): void {
+  try {
+    window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    window.localStorage.removeItem(SECTION_STORAGE_KEY);
+    window.localStorage.removeItem(ADMIN_TAB_STORAGE_KEY);
+    window.localStorage.removeItem(ADMIN_SUBVIEW_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadPersistedSection(session: PersistedSession | null): SectionId {
+  if (!session) return 'studio';
+  const isAdmin = session.user.role === 'admin' && Boolean(session.adminToken);
+  const fallback: SectionId = isAdmin ? 'admin' : 'studio';
+  try {
+    const raw = window.localStorage.getItem(SECTION_STORAGE_KEY) as SectionId | null;
+    if (!raw) return fallback;
+    const validIds = NAV_ITEMS.map((item) => item.id);
+    if (!validIds.includes(raw)) return fallback;
+    if (raw === 'admin' && !isAdmin) return 'studio';
+    return raw;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function App() {
+  const [initialSession] = useState<PersistedSession | null>(() => loadPersistedSession());
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(getInitialSiteConfig);
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(() => initialSession?.token ?? null);
+  const [user, setUser] = useState<UserProfile | null>(() => initialSession?.user ?? null);
+  const [adminToken, setAdminToken] = useState<string | null>(() => initialSession?.adminToken ?? null);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(
+    () => initialSession?.expiresAt ?? null
+  );
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('login');
 
-  const [section, setSection] = useState<SectionId>('studio');
+  const [section, setSection] = useState<SectionId>(() => loadPersistedSection(initialSession));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
@@ -437,9 +518,11 @@ export default function App() {
   }, []);
 
   const handleSignOut = useCallback(() => {
+    clearPersistedSession();
     setToken(null);
     setUser(null);
     setAdminToken(null);
+    setSessionExpiresAt(null);
     setConnections([]);
     setPosts([]);
     setSchedules([]);
@@ -449,6 +532,42 @@ export default function App() {
     setCronNotice(null);
     setSection('studio');
   }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    try {
+      window.localStorage.setItem(SECTION_STORAGE_KEY, section);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [token, section]);
+
+  useEffect(() => {
+    if (!token || !sessionExpiresAt) return;
+    const remainingMs = sessionExpiresAt - Date.now();
+    if (remainingMs <= 0) {
+      handleSignOut();
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      handleSignOut();
+    }, remainingMs);
+
+    const checkExpiry = () => {
+      if (Date.now() >= sessionExpiresAt) {
+        handleSignOut();
+      }
+    };
+    window.addEventListener('focus', checkExpiry);
+    document.addEventListener('visibilitychange', checkExpiry);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', checkExpiry);
+      document.removeEventListener('visibilitychange', checkExpiry);
+    };
+  }, [token, sessionExpiresAt, handleSignOut]);
 
   useEffect(() => {
     if (!token) return;
@@ -469,11 +588,28 @@ export default function App() {
   }, [token, section, refreshAll, handleSignOut]);
 
   function handleAuthenticated(newToken: string, newUser: UserProfile, newAdminToken?: string) {
+    const nextAdminToken = newAdminToken ?? null;
+    const expiresAt = Date.now() + SESSION_DURATION_MS;
+    const nextSection: SectionId = nextAdminToken && newUser.role === 'admin' ? 'admin' : 'studio';
+
+    savePersistedSession({
+      token: newToken,
+      user: newUser,
+      adminToken: nextAdminToken,
+      expiresAt,
+    });
+    try {
+      window.localStorage.setItem(SECTION_STORAGE_KEY, nextSection);
+    } catch {
+      // Ignore storage errors
+    }
+
     setAuthModalOpen(false);
     setToken(newToken);
     setUser(newUser);
-    setAdminToken(newAdminToken ?? null);
-    setSection(newAdminToken && newUser.role === 'admin' ? 'admin' : 'studio');
+    setAdminToken(nextAdminToken);
+    setSessionExpiresAt(expiresAt);
+    setSection(nextSection);
   }
 
   function handleOpenAdminWorkspace(
@@ -481,9 +617,24 @@ export default function App() {
     adminUser: UserProfile,
     activeAdminToken: string
   ) {
+    const expiresAt = sessionExpiresAt && sessionExpiresAt > Date.now()
+      ? sessionExpiresAt
+      : Date.now() + SESSION_DURATION_MS;
+    savePersistedSession({
+      token: userToken,
+      user: adminUser,
+      adminToken: activeAdminToken,
+      expiresAt,
+    });
+    try {
+      window.localStorage.setItem(SECTION_STORAGE_KEY, 'studio');
+    } catch {
+      // Ignore storage errors
+    }
     setAdminToken(activeAdminToken);
     setToken(userToken);
     setUser(adminUser);
+    setSessionExpiresAt(expiresAt);
     setSection('studio');
   }
 

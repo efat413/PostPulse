@@ -21,6 +21,8 @@ export function getSessionSigningKey(): Buffer {
   return getSessionSecret();
 }
 
+const SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
 interface TokenPayload {
   uid: string;
   email: string;
@@ -31,7 +33,7 @@ export function signSessionToken(user: StoredUser): string {
   const payload: TokenPayload = {
     uid: user.id,
     email: user.email,
-    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    exp: Date.now() + SESSION_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
@@ -138,7 +140,7 @@ export function signAdminToken(email: string): string {
   const payload: AdminTokenPayload = {
     role: 'admin',
     email,
-    exp: Date.now() + 12 * 60 * 60 * 1000,
+    exp: Date.now() + SESSION_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');

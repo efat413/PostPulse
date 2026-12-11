@@ -51,8 +51,44 @@ export function BackendAdminView({
   const [userActionNotice, setUserActionNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<AdminSectionTab>('overview');
-  const [systemSubView, setSystemSubView] = useState<SystemSubView>('database');
+  const [tab, setTab] = useState<AdminSectionTab>(() => {
+    try {
+      const saved = window.localStorage.getItem('postpulse_admin_tab_v1') as AdminSectionTab | null;
+      if (saved && ['overview', 'members', 'cms', 'system', 'deploy'].includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'overview';
+  });
+  const [systemSubView, setSystemSubView] = useState<SystemSubView>(() => {
+    try {
+      const saved = window.localStorage.getItem('postpulse_admin_subview_v1') as SystemSubView | null;
+      if (saved && ['database', 'runtime', 'routes'].includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'database';
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('postpulse_admin_tab_v1', tab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('postpulse_admin_subview_v1', systemSubView);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [systemSubView]);
 
   const [cmsForm, setCmsForm] = useState<SiteConfig | null>(null);
   const [highlightsText, setHighlightsText] = useState('');
@@ -393,6 +429,12 @@ export function BackendAdminView({
               setUserActionNotice(null);
               setCmsNotice(null);
               setCmsError(null);
+              try {
+                window.localStorage.removeItem('postpulse_admin_tab_v1');
+                window.localStorage.removeItem('postpulse_admin_subview_v1');
+              } catch {
+                // Ignore storage errors
+              }
             }}
             className="px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg transition-colors whitespace-nowrap"
           >
