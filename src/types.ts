@@ -122,6 +122,21 @@ export interface AutomationSchedule {
   createdAt: string;
 }
 
+export interface ScheduleRunProgress {
+  scheduleId: string;
+  userId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  percent: number;
+  stepIndex: number;
+  totalSteps: number;
+  stageLabel: string;
+  detail?: string;
+  topic?: string;
+  startedAt: string;
+  updatedAt: string;
+  error?: string;
+}
+
 export interface ActivityLog {
   id: string;
   userId: string;

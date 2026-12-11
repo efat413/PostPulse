@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, Loader2, Pause, Play, Plus, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  CalendarClock,
+  CheckCircle2,
+  Loader2,
+  Pause,
+  Play,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { api, ApiError, formatShortTime } from '../lib/api';
 import {
   ALL_PLATFORMS,
@@ -8,6 +17,7 @@ import {
   type AutomationSchedule,
   type ConnectionSummary,
   type PlatformId,
+  type ScheduleRunProgress,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 
@@ -47,8 +57,14 @@ export function SchedulesView({
   const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
   const [creating, setCreating] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
+  const [progressByScheduleId, setProgressByScheduleId] = useState<
+    Record<string, ScheduleRunProgress>
+  >({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const prevStatusRef = useRef<Record<string, ScheduleRunProgress['status']>>({});
 
   useEffect(() => {
     const prev = prevConnectedRef.current;
@@ -65,6 +81,89 @@ export function SchedulesView({
       setNiche(availableNiches[0]);
     }
   }, [availableNiches, niche]);
+
+  const hasActiveProgress = useMemo(
+    () =>
+      Object.values(progressByScheduleId).some(
+        (item) => item.status === 'running' || item.status === 'queued'
+      ),
+    [progressByScheduleId]
+  );
+
+  // Sync any active or recently finished progress on mount
+  useEffect(() => {
+    let cancelled = false;
+    async function loadInitialProgress() {
+      try {
+        const res = await api.getSchedulesProgress(token);
+        if (cancelled) return;
+        const map: Record<string, ScheduleRunProgress> = {};
+        for (const item of res.progress) {
+          map[item.scheduleId] = item;
+          prevStatusRef.current[item.scheduleId] = item.status;
+        }
+        setProgressByScheduleId(map);
+      } catch {
+        // Silent best-effort sync
+      }
+    }
+    void loadInitialProgress();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  // Poll every 1s while any schedule run is active (manual or background cron)
+  useEffect(() => {
+    if (!runningId && !hasActiveProgress) return;
+    let cancelled = false;
+
+    async function pollOnce() {
+      try {
+        const res = await api.getSchedulesProgress(token);
+        if (cancelled) return;
+        const nextMap: Record<string, ScheduleRunProgress> = {};
+        let backgroundFinished = false;
+
+        for (const item of res.progress) {
+          nextMap[item.scheduleId] = item;
+          const prevStatus = prevStatusRef.current[item.scheduleId];
+          if (
+            (prevStatus === 'running' || prevStatus === 'queued') &&
+            (item.status === 'completed' || item.status === 'failed') &&
+            runningId !== item.scheduleId
+          ) {
+            backgroundFinished = true;
+          }
+          prevStatusRef.current[item.scheduleId] = item.status;
+        }
+
+        setProgressByScheduleId((prev) => {
+          // Keep freshly triggered optimistic state until server returns an entry for it
+          if (runningId && !nextMap[runningId] && prev[runningId]) {
+            nextMap[runningId] = prev[runningId];
+          }
+          return nextMap;
+        });
+
+        if (backgroundFinished) {
+          void onRefreshRef.current();
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }
+
+    void pollOnce();
+    const timer = setInterval(() => {
+      void pollOnce();
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [token, runningId, hasActiveProgress]);
 
   function togglePlatform(p: PlatformId) {
     if (!connectedPlatforms.includes(p)) return;
@@ -121,11 +220,46 @@ export function SchedulesView({
     setError(null);
     setNotice(null);
     setRunningId(sched.id);
+    const nowIso = new Date().toISOString();
+    prevStatusRef.current[sched.id] = 'running';
+    setProgressByScheduleId((prev) => ({
+      ...prev,
+      [sched.id]: {
+        scheduleId: sched.id,
+        userId: sched.userId,
+        status: 'running',
+        percent: 5,
+        stepIndex: 1,
+        totalSteps: 5,
+        stageLabel: 'Step 1/5 · Starting daily automation rule...',
+        startedAt: nowIso,
+        updatedAt: nowIso,
+      },
+    }));
+
     try {
       const res = await api.runScheduleNow(token, sched.id);
+      const finishedProgress = await api.getSchedulesProgress(token).catch(() => null);
+      if (finishedProgress) {
+        const nextMap: Record<string, ScheduleRunProgress> = {};
+        for (const item of finishedProgress.progress) {
+          nextMap[item.scheduleId] = item;
+          prevStatusRef.current[item.scheduleId] = item.status;
+        }
+        setProgressByScheduleId(nextMap);
+      }
       await onRefresh();
       setNotice(`Schedule "${sched.name}" ran and generated "${res.post.topic}".`);
     } catch (err) {
+      const finishedProgress = await api.getSchedulesProgress(token).catch(() => null);
+      if (finishedProgress) {
+        const nextMap: Record<string, ScheduleRunProgress> = {};
+        for (const item of finishedProgress.progress) {
+          nextMap[item.scheduleId] = item;
+          prevStatusRef.current[item.scheduleId] = item.status;
+        }
+        setProgressByScheduleId(nextMap);
+      }
       setError(err instanceof ApiError ? err.message : 'Schedule run failed.');
     } finally {
       setRunningId(null);
@@ -363,17 +497,40 @@ export function SchedulesView({
         ) : (
           <div className="divide-y divide-slate-200">
             {schedules.map((sched) => {
-              const isRunning = runningId === sched.id;
+              const liveProgress = progressByScheduleId[sched.id];
+              const isActivelyRunning =
+                runningId === sched.id ||
+                liveProgress?.status === 'running' ||
+                liveProgress?.status === 'queued';
+              const pct = liveProgress ? Math.max(0, Math.min(100, liveProgress.percent)) : 0;
               const spacingHrs = (24 / Math.max(1, sched.postsPerDay))
                 .toFixed(1)
                 .replace(/\.0$/, '');
+
+              const progressToneClasses =
+                liveProgress?.status === 'failed'
+                  ? 'border-red-200 bg-red-50/70'
+                  : liveProgress?.status === 'completed'
+                    ? 'border-emerald-200 bg-emerald-50/70'
+                    : liveProgress?.status === 'queued'
+                      ? 'border-amber-200 bg-amber-50/70'
+                      : 'border-blue-200 bg-blue-50/70';
+
+              const progressBarValueClasses =
+                liveProgress?.status === 'failed'
+                  ? '[&::-webkit-progress-value]:bg-red-600 [&::-moz-progress-bar]:bg-red-600'
+                  : liveProgress?.status === 'completed'
+                    ? '[&::-webkit-progress-value]:bg-emerald-600 [&::-moz-progress-bar]:bg-emerald-600'
+                    : liveProgress?.status === 'queued'
+                      ? '[&::-webkit-progress-value]:bg-amber-500 [&::-moz-progress-bar]:bg-amber-500'
+                      : '[&::-webkit-progress-value]:bg-blue-600 [&::-moz-progress-bar]:bg-blue-600';
 
               return (
                 <div
                   key={sched.id}
                   className="p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
                 >
-                  <div className="space-y-1.5 min-w-0">
+                  <div className="space-y-1.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2.5">
                       <h4 className="text-sm font-semibold text-slate-900 break-words">
                         {sched.name}
@@ -443,19 +600,73 @@ export function SchedulesView({
                         Recent topics avoided for uniqueness: {sched.recentTopics.slice(0, 3).join(' · ')}
                       </div>
                     )}
+
+                    {liveProgress && (
+                      <div
+                        className={`mt-2.5 p-3 rounded-lg border space-y-2 ${progressToneClasses}`}
+                      >
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2 min-w-0 font-medium text-slate-900">
+                            {liveProgress.status === 'completed' ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            ) : liveProgress.status === 'failed' ? (
+                              <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                            ) : (
+                              <Loader2
+                                className={`w-3.5 h-3.5 animate-spin shrink-0 ${
+                                  liveProgress.status === 'queued'
+                                    ? 'text-amber-600'
+                                    : 'text-blue-600'
+                                }`}
+                              />
+                            )}
+                            <span className="truncate">{liveProgress.stageLabel}</span>
+                          </div>
+                          <span className="font-mono font-semibold tabular-nums text-slate-800 shrink-0">
+                            {pct}%
+                          </span>
+                        </div>
+
+                        <progress
+                          value={pct}
+                          max={100}
+                          aria-label={`Progress for ${sched.name}: ${pct}%`}
+                          className={`block w-full h-2 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-white/90 [&::-webkit-progress-value]:transition-all [&::-webkit-progress-value]:duration-300 ${progressBarValueClasses}`}
+                        />
+
+                        {(liveProgress.topic || liveProgress.detail || liveProgress.error) && (
+                          <div className="text-[11px] leading-snug text-slate-600 space-y-0.5 break-words">
+                            {liveProgress.topic && (
+                              <div>
+                                <span className="font-medium text-slate-700">Topic:</span>{' '}
+                                {liveProgress.topic}
+                              </div>
+                            )}
+                            {liveProgress.detail && <div>{liveProgress.detail}</div>}
+                            {liveProgress.error && (
+                              <div className="text-red-700 font-medium">{liveProgress.error}</div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      disabled={isRunning}
+                      disabled={isActivelyRunning}
                       onClick={() => handleRunNow(sched)}
-                      className="px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums"
                     >
-                      {isRunning ? (
+                      {isActivelyRunning ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Running...</span>
+                          <span>
+                            {liveProgress?.status === 'queued'
+                              ? `Queued (${pct}%)`
+                              : `Running (${pct || 5}%)`}
+                          </span>
                         </>
                       ) : (
                         <>

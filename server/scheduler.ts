@@ -1,10 +1,12 @@
 import {
   ALL_PLATFORMS,
+  PLATFORM_META,
   type AutomationSchedule,
   type PlatformId,
   type PlatformPublishResult,
   type PostRecord,
   type PostStatus,
+  type ScheduleRunProgress,
 } from '../src/types.ts';
 import { researchAndGenerateBundle } from './gemini.ts';
 import {
@@ -14,6 +16,61 @@ import {
 } from './publishers.ts';
 import { isD1Configured } from './d1.ts';
 import { appendLog, refreshDbFromD1, saveDb } from './store.ts';
+
+const FINISHED_PROGRESS_TTL_MS = 90_000;
+
+const globalProgressCache = globalThis as typeof globalThis & {
+  __postpulseScheduleProgress?: Map<string, ScheduleRunProgress>;
+};
+
+const scheduleProgressMap: Map<string, ScheduleRunProgress> =
+  (globalProgressCache.__postpulseScheduleProgress ??= new Map());
+
+function pruneExpiredScheduleProgress(): void {
+  const now = Date.now();
+  for (const [id, entry] of scheduleProgressMap.entries()) {
+    if (entry.status === 'completed' || entry.status === 'failed') {
+      const updatedMs = new Date(entry.updatedAt).getTime();
+      if (Number.isFinite(updatedMs) && now - updatedMs > FINISHED_PROGRESS_TTL_MS) {
+        scheduleProgressMap.delete(id);
+      }
+    }
+  }
+}
+
+function updateScheduleProgress(
+  schedule: Pick<AutomationSchedule, 'id' | 'userId'>,
+  patch: Partial<ScheduleRunProgress>
+): void {
+  pruneExpiredScheduleProgress();
+  const prev = scheduleProgressMap.get(schedule.id);
+  const nowIso = new Date().toISOString();
+  scheduleProgressMap.set(schedule.id, {
+    scheduleId: schedule.id,
+    userId: schedule.userId,
+    status: patch.status ?? prev?.status ?? 'running',
+    percent: Math.max(0, Math.min(100, Math.round(patch.percent ?? prev?.percent ?? 0))),
+    stepIndex: patch.stepIndex ?? prev?.stepIndex ?? 1,
+    totalSteps: patch.totalSteps ?? prev?.totalSteps ?? 5,
+    stageLabel: patch.stageLabel ?? prev?.stageLabel ?? 'Running...',
+    detail: 'detail' in patch ? patch.detail : prev?.detail,
+    topic: 'topic' in patch ? patch.topic : prev?.topic,
+    startedAt: patch.startedAt ?? prev?.startedAt ?? nowIso,
+    updatedAt: nowIso,
+    error: 'error' in patch ? patch.error : prev?.error,
+  });
+}
+
+export function getUserScheduleProgress(userId: string): ScheduleRunProgress[] {
+  pruneExpiredScheduleProgress();
+  const items: ScheduleRunProgress[] = [];
+  for (const entry of scheduleProgressMap.values()) {
+    if (entry.userId === userId) {
+      items.push(entry);
+    }
+  }
+  return items;
+}
 
 const runningScheduleIds = new Set<string>();
 
@@ -26,6 +83,17 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
   }
 
   runningScheduleIds.add(schedule.id);
+  updateScheduleProgress(schedule, {
+    status: 'running',
+    percent: 8,
+    stepIndex: 1,
+    totalSteps: 5,
+    stageLabel: 'Step 1/5 · Starting daily automation rule...',
+    detail: undefined,
+    topic: undefined,
+    error: undefined,
+    startedAt: new Date().toISOString(),
+  });
 
   try {
     const db = await refreshDbFromD1();
@@ -36,6 +104,17 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       customInstruction: freshSchedule.customInstruction || undefined,
       autoAttachFreeImage: freshSchedule.autoAttachFreeImage !== false,
       avoidTopics: freshSchedule.recentTopics,
+      onProgress: (evt) => {
+        updateScheduleProgress(freshSchedule, {
+          status: evt.stage === 'queued' ? 'queued' : 'running',
+          percent: evt.percent,
+          stepIndex: evt.stepIndex,
+          totalSteps: 5,
+          stageLabel: evt.label,
+          detail: evt.detail,
+          topic: evt.topic,
+        });
+      },
     });
 
     if (result.failoverNotes.length > 0) {
@@ -70,6 +149,15 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
     let liveBlogUrl = result.content.blogPostUrl || '';
 
     if (orderedPlatforms.length === 0) {
+      updateScheduleProgress(freshSchedule, {
+        status: 'running',
+        percent: 92,
+        stepIndex: 5,
+        totalSteps: 5,
+        stageLabel: 'Step 5/5 · Saving generated draft (no enabled channels)...',
+        detail: undefined,
+        topic: result.chosenTopic,
+      });
       await saveDb((draft) => {
         appendLog(draft, {
           userId: schedule.userId,
@@ -83,7 +171,20 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       });
     }
 
-    for (const platform of orderedPlatforms) {
+    for (let pIdx = 0; pIdx < orderedPlatforms.length; pIdx += 1) {
+      const platform = orderedPlatforms[pIdx];
+      const platformName = PLATFORM_META[platform]?.shortName ?? platform;
+      const pct = Math.round(84 + ((pIdx + 0.5) / orderedPlatforms.length) * 12);
+      updateScheduleProgress(freshSchedule, {
+        status: 'running',
+        percent: pct,
+        stepIndex: 5,
+        totalSteps: 5,
+        stageLabel: `Step 5/5 · Publishing to ${platformName} (${pIdx + 1}/${orderedPlatforms.length})...`,
+        detail: undefined,
+        topic: result.chosenTopic,
+      });
+
       const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
       const contentForPlatform =
         useBlogFirst && !isBlogPlatform && liveBlogUrl
@@ -185,9 +286,30 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       });
     });
 
+    updateScheduleProgress(freshSchedule, {
+      status: 'completed',
+      percent: 100,
+      stepIndex: 5,
+      totalSteps: 5,
+      stageLabel:
+        orderedPlatforms.length === 0
+          ? 'Completed · Draft saved'
+          : `Completed · ${successes} published${failures > 0 ? `, ${failures} failed` : ''}`,
+      detail: undefined,
+      topic: result.chosenTopic,
+    });
+
     return { post };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Automated schedule run failed.';
+    updateScheduleProgress(schedule, {
+      status: 'failed',
+      percent: 100,
+      stepIndex: 5,
+      totalSteps: 5,
+      stageLabel: 'Run failed',
+      error: message,
+    });
     await saveDb((draft) => {
       const target = draft.schedules.find((s) => s.id === schedule.id);
       if (target) {

@@ -9,6 +9,7 @@ import type {
   PlatformId,
   PlatformPublishResult,
   PostRecord,
+  ScheduleRunProgress,
   SiteConfig,
   SystemKeyPingItem,
   UserApprovalStatus,
@@ -217,7 +218,13 @@ export const api = {
     });
   },
   getSchedules(token: string) {
-    return requestJson<{ schedules: AutomationSchedule[] }>('/api/schedules', { token });
+    return requestJson<{ schedules: AutomationSchedule[]; progress?: ScheduleRunProgress[] }>(
+      '/api/schedules',
+      { token }
+    );
+  },
+  getSchedulesProgress(token: string) {
+    return requestJson<{ progress: ScheduleRunProgress[] }>('/api/schedules/progress', { token });
   },
   createSchedule(
     token: string,

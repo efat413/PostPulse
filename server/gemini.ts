@@ -11,6 +11,7 @@ const MAX_WAIT_ALL_COOLDOWN_MS = 12_000;
 
 interface GeminiSchedulerState {
   workflowTail: Promise<void>;
+  pendingWorkflowCount: number;
   lastCallFinishedAt: number;
   lastCallPerKeyAt: Map<string, number>;
   keyCooldownUntil: Map<string, number>;
@@ -23,6 +24,7 @@ const globalGeminiCache = globalThis as typeof globalThis & {
 
 const geminiState: GeminiSchedulerState = (globalGeminiCache.__postpulseGeminiScheduler ??= {
   workflowTail: Promise.resolve(),
+  pendingWorkflowCount: 0,
   lastCallFinishedAt: 0,
   lastCallPerKeyAt: new Map(),
   keyCooldownUntil: new Map(),
@@ -35,7 +37,23 @@ function sleep(ms: number): Promise<void> {
 }
 
 function enqueueGeminiWorkflow<T>(job: () => Promise<T>): Promise<T> {
-  const run = geminiState.workflowTail.then(job, job);
+  geminiState.pendingWorkflowCount += 1;
+  const run = geminiState.workflowTail.then(
+    async () => {
+      try {
+        return await job();
+      } finally {
+        geminiState.pendingWorkflowCount = Math.max(0, geminiState.pendingWorkflowCount - 1);
+      }
+    },
+    async () => {
+      try {
+        return await job();
+      } finally {
+        geminiState.pendingWorkflowCount = Math.max(0, geminiState.pendingWorkflowCount - 1);
+      }
+    }
+  );
   geminiState.workflowTail = run.then(
     () => undefined,
     () => undefined
@@ -419,6 +437,15 @@ interface SocialPackDraft {
   socialTeaser: string;
 }
 
+export interface GeminiWorkflowProgressEvent {
+  stage: 'queued' | 'research' | 'article' | 'social' | 'image';
+  stepIndex: number;
+  percent: number;
+  label: string;
+  detail?: string;
+  topic?: string;
+}
+
 export async function researchAndGenerateBundle(params: {
   niche: string;
   topic?: string;
@@ -426,7 +453,18 @@ export async function researchAndGenerateBundle(params: {
   imageUrl?: string;
   autoAttachFreeImage?: boolean;
   avoidTopics?: string[];
+  onProgress?: (event: GeminiWorkflowProgressEvent) => void;
 }): Promise<ResearchAndGenerateResult> {
+  if ((geminiState.pendingWorkflowCount ?? 0) > 0) {
+    params.onProgress?.({
+      stage: 'queued',
+      stepIndex: 1,
+      percent: 10,
+      label: 'Queued behind active AI workflow...',
+      detail: `${geminiState.pendingWorkflowCount} workflow(s) currently ahead in sequential Gemini queue.`,
+    });
+  }
+
   // Run each generation workflow strictly one after another so Gemini never receives parallel bursts
   return enqueueGeminiWorkflow(async () => {
     const niche = params.niche.trim();
@@ -448,6 +486,13 @@ export async function researchAndGenerateBundle(params: {
       : `Discover the single most important, fresh breaking story or trending development happening right now in the "${niche}" niche.${avoidPrompt}${instructionFocus}\n\nFirst state the exact specific headline/topic you selected, then provide a concise factual briefing (250-400 words) with verified facts, timelines, key stakeholders, and context.`;
 
     const allFailoverNotes: string[] = [];
+
+    params.onProgress?.({
+      stage: 'research',
+      stepIndex: 1,
+      percent: 20,
+      label: 'Step 1/5 · Researching topic & live news...',
+    });
 
     // Workflow Step 1: Real-Time Google Search Grounding (auto-falls back without search tool on Free Tier if blocked)
     let step1: {
@@ -485,6 +530,13 @@ export async function researchAndGenerateBundle(params: {
       allFailoverNotes.push(
         'Step 1/3: Google Search Grounding is restricted or out of free-tier quota on this API key; continuing with standard AI briefing without live web search.'
       );
+      params.onProgress?.({
+        stage: 'research',
+        stepIndex: 1,
+        percent: 28,
+        label: 'Step 1/5 · Running standard AI briefing...',
+        detail: 'Google Search Grounding rate-limited; using Free-Tier standard briefing.',
+      });
       await sleep(900);
 
       step1 = await runPacedGeminiStep(
@@ -511,6 +563,13 @@ export async function researchAndGenerateBundle(params: {
     const { text: researchText, sources } = step1.result;
 
     // Workflow Step 2: Core Long-Form Blog Article, SEO Metadata & Image Keywords
+    params.onProgress?.({
+      stage: 'article',
+      stepIndex: 2,
+      percent: 45,
+      label: 'Step 2/5 · Writing SEO article & metadata...',
+    });
+
     const articlePrompt = `Based strictly on the verified live research briefing below, write the core SEO blog article and metadata.
 
 Niche: ${niche}
@@ -588,6 +647,14 @@ Output requirements:
     ).slice(0, 140);
 
     // Workflow Step 3: Lightweight Social Media Adaptations (builds cleanly from Step 2 summary)
+    params.onProgress?.({
+      stage: 'social',
+      stepIndex: 3,
+      percent: 68,
+      label: 'Step 3/5 · Preparing social channel posts...',
+      topic: chosenTopic,
+    });
+
     const socialPrompt = `Convert the finalized article summary below into tailored social media posts for each platform.
 
 Topic: ${chosenTopic}
@@ -663,6 +730,13 @@ Output requirements:
     let imageAttribution: string | undefined;
 
     if (!resolvedImageUrl && params.autoAttachFreeImage !== false) {
+      params.onProgress?.({
+        stage: 'image',
+        stepIndex: 4,
+        percent: 80,
+        label: 'Step 4/5 · Attaching copyright-free cover image...',
+        topic: chosenTopic,
+      });
       const matchedImage = await findBestFreeImageForTopic({
         imageSearchQuery: cleanSearchQuery,
         topic: chosenTopic,
@@ -674,6 +748,14 @@ Output requirements:
         imageLicense = matchedImage.license;
         imageAttribution = matchedImage.attribution;
       }
+    } else {
+      params.onProgress?.({
+        stage: 'image',
+        stepIndex: 4,
+        percent: 82,
+        label: 'Step 4/5 · Finalizing publishing bundle...',
+        topic: chosenTopic,
+      });
     }
 
     return {

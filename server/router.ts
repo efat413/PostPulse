@@ -59,6 +59,7 @@ import {
   validatePublicHttpsUrl,
 } from './publishers.ts';
 import {
+  getUserScheduleProgress,
   runDueSchedules,
   runScheduleNow,
   validatePlatformsArray,
@@ -1678,7 +1679,15 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       if ('response' in auth) return auth.response;
       const db = await refreshDbFromD1();
       const schedules = db.schedules.filter((s) => s.userId === auth.user.id);
-      return jsonResponse({ schedules });
+      const progress = getUserScheduleProgress(auth.user.id);
+      return jsonResponse({ schedules, progress });
+    }
+
+    if (method === 'GET' && pathname === '/api/schedules/progress') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const progress = getUserScheduleProgress(auth.user.id);
+      return jsonResponse({ progress });
     }
 
     if (method === 'POST' && pathname === '/api/schedules') {
