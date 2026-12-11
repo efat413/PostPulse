@@ -210,30 +210,51 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
   }
 }
 
+const INTER_SCHEDULE_GAP_MS = 2_500;
+let activeDueSweep: Promise<{
+  processed: number;
+  succeeded: number;
+  failed: number;
+}> | null = null;
+
 export async function runDueSchedules(userIdFilter?: string): Promise<{
   processed: number;
   succeeded: number;
   failed: number;
 }> {
-  const db = await refreshDbFromD1();
-  const nowMs = Date.now();
-  const due = db.schedules.filter((s) => {
-    if (!s.active) return false;
-    if (userIdFilter && s.userId !== userIdFilter) return false;
-    const dueMs = new Date(s.nextRunAt).getTime();
-    return Number.isFinite(dueMs) && dueMs <= nowMs;
-  });
-
-  let succeeded = 0;
-  let failed = 0;
-
-  for (const sched of due) {
-    const outcome = await runScheduleNow(sched);
-    if (outcome.post) succeeded += 1;
-    else failed += 1;
+  if (activeDueSweep) {
+    return activeDueSweep;
   }
 
-  return { processed: due.length, succeeded, failed };
+  activeDueSweep = (async () => {
+    const db = await refreshDbFromD1();
+    const nowMs = Date.now();
+    const due = db.schedules.filter((s) => {
+      if (!s.active) return false;
+      if (userIdFilter && s.userId !== userIdFilter) return false;
+      const dueMs = new Date(s.nextRunAt).getTime();
+      return Number.isFinite(dueMs) && dueMs <= nowMs;
+    });
+
+    let succeeded = 0;
+    let failed = 0;
+
+    for (let i = 0; i < due.length; i += 1) {
+      const outcome = await runScheduleNow(due[i]);
+      if (outcome.post) succeeded += 1;
+      else failed += 1;
+
+      if (i < due.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, INTER_SCHEDULE_GAP_MS));
+      }
+    }
+
+    return { processed: due.length, succeeded, failed };
+  })().finally(() => {
+    activeDueSweep = null;
+  });
+
+  return activeDueSweep;
 }
 
 let cronStarted = false;
