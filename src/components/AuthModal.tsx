@@ -94,10 +94,10 @@ export function AuthModal({
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            <BrandLogo iconUrl={iconUrl} className="w-6 h-6 shrink-0" />
+            <BrandLogo iconUrl={iconUrl} className="w-8 h-8" />
             <h2
               id="auth-modal-title"
-              className="text-base font-semibold text-slate-900 break-words"
+              className="text-lg leading-tight font-semibold text-slate-900 break-words"
             >
               {tab === 'register' ? `Register on ${appName}` : `Login to ${appName}`}
             </h2>

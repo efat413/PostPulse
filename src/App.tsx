@@ -715,8 +715,8 @@ export default function App() {
         <div>
           <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <BrandLogo iconUrl={siteConfig.siteIconDataUrl} className="w-7 h-7 shrink-0" />
-              <span className="text-lg font-bold tracking-tight text-slate-900 font-display truncate">
+              <BrandLogo iconUrl={siteConfig.siteIconDataUrl} className="w-9 h-9" />
+              <span className="text-xl leading-none font-bold tracking-tight text-slate-900 font-display truncate">
                 {siteConfig.appName}
               </span>
             </div>

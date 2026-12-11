@@ -45,13 +45,13 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200">
         <div className="max-w-7xl mx-auto h-16 px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Logo Icon on Left + Dynamic App Name Right Beside It */}
-          <a href="#top" className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink">
+          <a href="#top" className="flex items-center gap-2.5 min-w-0 shrink">
             <BrandLogo
               iconUrl={siteConfig.siteIconDataUrl}
               alt={`${siteConfig.appName} logo`}
-              className="w-7 h-7 shrink-0"
+              className="w-9 h-9"
             />
-            <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 font-display truncate">
+            <span className="text-xl leading-none font-bold tracking-tight text-slate-900 font-display truncate">
               {siteConfig.appName}
             </span>
           </a>
@@ -348,9 +348,9 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                 <BrandLogo
                   iconUrl={siteConfig.siteIconDataUrl}
                   alt={`${siteConfig.appName} logo`}
-                  className="w-6 h-6 shrink-0"
+                  className="w-9 h-9"
                 />
-                <span className="text-base font-bold tracking-tight text-slate-900 font-display break-words">
+                <span className="text-xl leading-none font-bold tracking-tight text-slate-900 font-display break-words">
                   {siteConfig.appName}
                 </span>
               </div>

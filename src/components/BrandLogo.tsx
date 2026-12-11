@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 export function BrandLogo({
-  className = 'w-7 h-7',
+  className = 'w-9 h-9',
   iconUrl,
   alt = 'Site icon',
 }: {
@@ -27,7 +27,7 @@ export function BrandLogo({
         src={trimmed}
         alt={alt}
         onError={() => setFailed(true)}
-        className={`${className} object-contain rounded-md`}
+        className={`aspect-square shrink-0 block object-contain rounded-lg ${className}`}
       />
     );
   }
@@ -36,7 +36,7 @@ export function BrandLogo({
     <svg
       viewBox="0 0 32 32"
       fill="none"
-      className={className}
+      className={`aspect-square shrink-0 block ${className}`}
       aria-hidden="true"
     >
       <rect x="2" y="2" width="28" height="28" rx="7" fill="#0F172A" />
