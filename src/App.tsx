@@ -201,10 +201,10 @@ Workspace administrators reserve the right to approve, suspend, or manage member
   siteIconDataUrl: '',
   seoTitle: 'PostPulse — AI Content Research & Auto-Publishing',
   seoDescription:
-    'Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot.',
+    'PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms.',
   seoKeywords:
-    'PostPulse, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram',
-  canonicalUrl: '',
+    'PostPulse, postpulse.online, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram',
+  canonicalUrl: 'https://postpulse.online',
   googleSiteVerification: '',
   bingSiteVerification: '',
   robotsIndex: true,
@@ -367,16 +367,19 @@ export default function App() {
 
     let canonicalOrigin = window.location.origin;
     let canonicalHref = window.location.origin + window.location.pathname;
+    let canonicalHost = window.location.hostname || 'postpulse.online';
     if (siteConfig.canonicalUrl?.trim()) {
       try {
         const parsed = new URL(siteConfig.canonicalUrl.trim());
         canonicalOrigin = parsed.origin;
         canonicalHref = `${parsed.toString().replace(/\/+$/, '')}/`;
+        canonicalHost = parsed.hostname || canonicalHost;
       } catch {
         // Ignore malformed optional canonical override and fall back to active location
       }
     }
     const ogImageHref = `${canonicalOrigin}/og-image.jpg`;
+    const siteIconHref = `${canonicalOrigin}/api/site-icon`;
 
     document.title = title;
 
@@ -396,8 +399,11 @@ export default function App() {
     upsertMetaTag('property', 'og:url', canonicalHref);
     upsertMetaTag('property', 'og:image', ogImageHref);
     upsertMetaTag('property', 'og:image:alt', title);
+    upsertMetaTag('property', 'og:logo', siteIconHref);
 
     upsertMetaTag('name', 'twitter:card', 'summary_large_image');
+    upsertMetaTag('name', 'twitter:domain', canonicalHost);
+    upsertMetaTag('name', 'twitter:url', canonicalHref);
     upsertMetaTag('name', 'twitter:title', title);
     upsertMetaTag('name', 'twitter:description', description);
     upsertMetaTag('name', 'twitter:image', ogImageHref);
@@ -419,6 +425,10 @@ export default function App() {
       document.head.appendChild(ldScript);
     }
 
+    const altNames = Array.from(
+      new Set([brandName, canonicalHost, `${brandName} AI`, `${brandName} Auto-Publisher`])
+    );
+
     const faqEntities = (siteConfig.faqItems ?? [])
       .filter((item) => item?.question?.trim() && item?.answer?.trim())
       .map((item) => ({
@@ -435,17 +445,18 @@ export default function App() {
         '@type': 'Organization',
         '@id': `${canonicalOrigin}/#organization`,
         name: brandName,
+        alternateName: altNames,
         url: canonicalHref,
         logo: {
           '@type': 'ImageObject',
-          url: `${canonicalOrigin}/api/site-icon`,
+          url: siteIconHref,
         },
       },
       {
         '@type': 'WebSite',
         '@id': `${canonicalOrigin}/#website`,
         name: brandName,
-        alternateName: [`${brandName} AI`, `${brandName} Auto-Publisher`],
+        alternateName: altNames,
         url: canonicalHref,
         description,
         inLanguage: 'en-US',
@@ -468,6 +479,18 @@ export default function App() {
           priceCurrency: 'USD',
         },
       },
+      {
+        '@type': 'BreadcrumbList',
+        '@id': `${canonicalOrigin}/#breadcrumb`,
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: brandName,
+            item: canonicalHref,
+          },
+        ],
+      },
     ];
 
     if (faqEntities.length > 0) {
@@ -485,6 +508,11 @@ export default function App() {
   }, [siteConfig]);
 
   useEffect(() => {
+    const version = siteConfig.updatedAt ? `?v=${encodeURIComponent(siteConfig.updatedAt)}` : '';
+    const targetHref = siteConfig.siteIconDataUrl
+      ? siteConfig.siteIconDataUrl
+      : `/api/site-icon${version}`;
+
     let link = document.querySelector<HTMLLinkElement>('link#app-favicon');
     if (!link) {
       link = document.createElement('link');
@@ -492,12 +520,18 @@ export default function App() {
       link.rel = 'icon';
       document.head.appendChild(link);
     }
-    if (siteConfig.siteIconDataUrl) {
-      link.href = siteConfig.siteIconDataUrl;
-    } else {
-      const version = siteConfig.updatedAt ? `?v=${encodeURIComponent(siteConfig.updatedAt)}` : '';
-      link.href = `/api/site-icon${version}`;
+    link.href = targetHref;
+
+    let appleLink =
+      document.querySelector<HTMLLinkElement>('link#app-apple-icon') ??
+      document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+    if (!appleLink) {
+      appleLink = document.createElement('link');
+      appleLink.id = 'app-apple-icon';
+      appleLink.rel = 'apple-touch-icon';
+      document.head.appendChild(appleLink);
     }
+    appleLink.href = targetHref;
   }, [siteConfig.siteIconDataUrl, siteConfig.updatedAt]);
 
   const refreshAll = useCallback(async (activeToken: string) => {

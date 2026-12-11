@@ -120,6 +120,18 @@ export function buildStructuredDataObject(
   const ogImageUrl = `${origin}/og-image.jpg`;
   const iconUrl = `${origin}/api/site-icon`;
 
+  const safeSupportEmail = (siteConfig.supportEmail || '').trim();
+  const safeSupportUrl = normalizeHttpUrl(siteConfig.supportUrl);
+  let hostname = 'postpulse.online';
+  try {
+    hostname = new URL(canonicalUrl).hostname || 'postpulse.online';
+  } catch {
+    hostname = 'postpulse.online';
+  }
+  const altNames = Array.from(
+    new Set([brandName, hostname, `${brandName} AI`, `${brandName} Auto-Publisher`])
+  );
+
   const faqEntities = (siteConfig.faqItems ?? [])
     .filter((item) => item?.question?.trim() && item?.answer?.trim())
     .map((item) => ({
@@ -131,22 +143,34 @@ export function buildStructuredDataObject(
       },
     }));
 
-  const graph: Array<Record<string, unknown>> = [
-    {
-      '@type': 'Organization',
-      '@id': `${origin}/#organization`,
-      name: brandName,
-      url: canonicalUrl,
-      logo: {
-        '@type': 'ImageObject',
-        url: iconUrl,
-      },
+  const organizationNode: Record<string, unknown> = {
+    '@type': 'Organization',
+    '@id': `${origin}/#organization`,
+    name: brandName,
+    alternateName: altNames,
+    url: canonicalUrl,
+    logo: {
+      '@type': 'ImageObject',
+      url: iconUrl,
     },
+  };
+
+  if (safeSupportEmail || safeSupportUrl) {
+    organizationNode.contactPoint = {
+      '@type': 'ContactPoint',
+      contactType: 'customer support',
+      ...(safeSupportEmail ? { email: safeSupportEmail } : {}),
+      ...(safeSupportUrl ? { url: safeSupportUrl } : {}),
+    };
+  }
+
+  const graph: Array<Record<string, unknown>> = [
+    organizationNode,
     {
       '@type': 'WebSite',
       '@id': `${origin}/#website`,
       name: brandName,
-      alternateName: [`${brandName} AI`, `${brandName} Auto-Publisher`],
+      alternateName: altNames,
       url: canonicalUrl,
       description: seoDescription,
       inLanguage: 'en-US',
@@ -183,6 +207,18 @@ export function buildStructuredDataObject(
         priceCurrency: 'USD',
       },
     },
+    {
+      '@type': 'BreadcrumbList',
+      '@id': `${origin}/#breadcrumb`,
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: brandName,
+          item: canonicalUrl,
+        },
+      ],
+    },
   ];
 
   if (faqEntities.length > 0) {
@@ -212,6 +248,16 @@ export function renderDynamicSeoHead(
   ).trim();
   const keywords = (siteConfig.seoKeywords || '').trim();
   const ogImageUrl = `${origin}/og-image.jpg`;
+  const iconInfo = decodeSiteIconForResponse(siteConfig.siteIconDataUrl);
+  const iconVersion = siteConfig.updatedAt ? `?v=${encodeURIComponent(siteConfig.updatedAt)}` : '';
+  const iconHref = `${origin}/api/site-icon${iconVersion}`;
+  const shortcutIconHref = `${origin}/favicon.ico${iconVersion}`;
+  let domainHost = 'postpulse.online';
+  try {
+    domainHost = new URL(canonicalUrl).hostname || 'postpulse.online';
+  } catch {
+    domainHost = 'postpulse.online';
+  }
   const robotsValue =
     siteConfig.robotsIndex === false
       ? 'noindex, nofollow'
@@ -232,6 +278,9 @@ export function renderDynamicSeoHead(
     `<meta name="googlebot" content="${escapeHtml(robotsValue)}" />`,
     `<meta name="theme-color" content="#0F172A" />`,
     `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />`,
+    `<link id="app-favicon" rel="icon" type="${escapeHtml(iconInfo.contentType)}" href="${escapeHtml(iconHref)}" />`,
+    `<link rel="shortcut icon" href="${escapeHtml(shortcutIconHref)}" />`,
+    `<link id="app-apple-icon" rel="apple-touch-icon" href="${escapeHtml(iconHref)}" />`,
     ...(siteConfig.googleSiteVerification?.trim()
       ? [
           `<meta name="google-site-verification" content="${escapeHtml(
@@ -256,7 +305,10 @@ export function renderDynamicSeoHead(
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
     `<meta property="og:image:alt" content="${escapeHtml(title)}" />`,
+    `<meta property="og:logo" content="${escapeHtml(`${origin}/api/site-icon`)}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:domain" content="${escapeHtml(domainHost)}" />`,
+    `<meta name="twitter:url" content="${escapeHtml(canonicalUrl)}" />`,
     `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
     `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
     `<meta name="twitter:image" content="${escapeHtml(ogImageUrl)}" />`,
@@ -290,6 +342,7 @@ export function buildRobotsTxt(origin: string, siteConfig: SiteConfig): string {
     [
       'User-agent: *',
       'Allow: /',
+      'Allow: /api/site-icon',
       'Disallow: /api/',
       '',
       `Sitemap: ${origin}/sitemap.xml`,
@@ -305,6 +358,7 @@ export function buildSitemapXml(
   const lastmod = (siteConfig.updatedAt || new Date().toISOString()).slice(0, 10);
   const title = (siteConfig.seoTitle || siteConfig.appName || 'PostPulse').trim();
   const ogImageUrl = `${origin}/og-image.jpg`;
+  const siteIconUrl = `${origin}/api/site-icon`;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
@@ -317,6 +371,10 @@ export function buildSitemapXml(
     <image:image>
       <image:loc>${escapeXml(ogImageUrl)}</image:loc>
       <image:title>${escapeXml(title)}</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>${escapeXml(siteIconUrl)}</image:loc>
+      <image:title>${escapeXml(`${siteConfig.appName || 'PostPulse'} Logo`)}</image:title>
     </image:image>
   </url>
   <url>
@@ -339,6 +397,43 @@ export function buildSitemapXml(
   </url>
 </urlset>
 `;
+}
+
+export function buildLlmsTxt(
+  origin: string,
+  canonicalUrl: string,
+  siteConfig: SiteConfig
+): string {
+  const brandName = (siteConfig.appName || 'PostPulse').trim();
+  const description = (
+    siteConfig.seoDescription ||
+    siteConfig.heroSubtitle ||
+    'AI content research and multi-platform auto-publishing workspace.'
+  ).trim();
+  const faqLines = (siteConfig.faqItems ?? [])
+    .filter((f) => f?.question?.trim() && f?.answer?.trim())
+    .map((f) => `- **${f.question.trim()}**: ${f.answer.trim()}`)
+    .join('\n');
+
+  return [
+    `# ${brandName}`,
+    '',
+    `> ${description}`,
+    '',
+    `- Official Website: ${canonicalUrl}`,
+    `- Sitemap: ${origin}/sitemap.xml`,
+    `- Privacy Policy: ${origin}/privacy`,
+    `- Terms & Conditions: ${origin}/terms`,
+    `- Support: ${origin}/support`,
+    '',
+    '## Core Capabilities',
+    '- Real-time Google Search Grounding with cited web sources',
+    '- Structured Gemini content synthesis for SEO articles and platform-tailored social posts',
+    '- Direct publishing across Blogger, WordPress, Instagram, Facebook, X, LinkedIn, Bluesky, Threads, Mastodon, and Telegram',
+    '- Multi-account priority failover and 24-hour automated scheduling',
+    ...(faqLines ? ['', '## Frequently Asked Questions', faqLines] : []),
+    '',
+  ].join('\n');
 }
 
 export function renderPublicLegalHtmlPage(params: {
@@ -406,6 +501,8 @@ export function renderPublicLegalHtmlPage(params: {
     <link rel="canonical" href="${escapeHtml(canonical)}" />
     ${siteConfig.googleSiteVerification?.trim() ? `<meta name="google-site-verification" content="${escapeHtml(siteConfig.googleSiteVerification.trim())}" />` : ''}
     <link rel="icon" href="/api/site-icon" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/api/site-icon" />
     <style>
       :root { color-scheme: light; }
       * { box-sizing: border-box; }

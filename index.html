@@ -15,11 +15,11 @@
     <title>PostPulse — AI Content Research &amp; Auto-Publishing</title>
     <meta
       name="description"
-      content="Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot."
+      content="PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms."
     />
     <meta
       name="keywords"
-      content="PostPulse, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram"
+      content="PostPulse, postpulse.online, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram"
     />
     <meta name="author" content="PostPulse" />
     <meta name="application-name" content="PostPulse" />
@@ -32,27 +32,33 @@
       content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1"
     />
     <meta name="theme-color" content="#0F172A" />
-    <link rel="canonical" href="https://postpulse.app/" />
+    <link rel="canonical" href="https://postpulse.online/" />
+    <link id="app-favicon" rel="icon" type="image/svg+xml" href="https://postpulse.online/api/site-icon" />
+    <link rel="shortcut icon" href="https://postpulse.online/favicon.ico" />
+    <link id="app-apple-icon" rel="apple-touch-icon" href="https://postpulse.online/api/site-icon" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PostPulse" />
     <meta property="og:locale" content="en_US" />
     <meta property="og:title" content="PostPulse — AI Content Research &amp; Auto-Publishing" />
     <meta
       property="og:description"
-      content="Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot."
+      content="PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms."
     />
-    <meta property="og:url" content="https://postpulse.app/" />
-    <meta property="og:image" content="/og-image.jpg" />
+    <meta property="og:url" content="https://postpulse.online/" />
+    <meta property="og:image" content="https://postpulse.online/og-image.jpg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="PostPulse — AI Content Research &amp; Auto-Publishing" />
+    <meta property="og:logo" content="https://postpulse.online/api/site-icon" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:domain" content="postpulse.online" />
+    <meta name="twitter:url" content="https://postpulse.online/" />
     <meta name="twitter:title" content="PostPulse — AI Content Research &amp; Auto-Publishing" />
     <meta
       name="twitter:description"
-      content="Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot."
+      content="PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms."
     />
-    <meta name="twitter:image" content="/og-image.jpg" />
+    <meta name="twitter:image" content="https://postpulse.online/og-image.jpg" />
     <meta name="twitter:image:alt" content="PostPulse — AI Content Research &amp; Auto-Publishing" />
     <script id="app-jsonld" type="application/ld+json">
       {
@@ -60,21 +66,35 @@
         "@graph": [
           {
             "@type": "Organization",
+            "@id": "https://postpulse.online/#organization",
             "name": "PostPulse",
-            "logo": "/api/site-icon"
+            "alternateName": ["postpulse.online", "PostPulse AI"],
+            "url": "https://postpulse.online/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://postpulse.online/api/site-icon"
+            }
           },
           {
             "@type": "WebSite",
+            "@id": "https://postpulse.online/#website",
             "name": "PostPulse",
-            "alternateName": ["PostPulse AI", "PostPulse Auto-Publisher"],
-            "description": "Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot."
+            "alternateName": ["PostPulse", "postpulse.online", "PostPulse AI", "PostPulse Auto-Publisher"],
+            "url": "https://postpulse.online/",
+            "description": "PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms.",
+            "inLanguage": "en-US",
+            "publisher": { "@id": "https://postpulse.online/#organization" }
           },
           {
             "@type": "WebApplication",
+            "@id": "https://postpulse.online/#webapp",
             "name": "PostPulse",
+            "url": "https://postpulse.online/",
             "applicationCategory": "BusinessApplication",
             "operatingSystem": "All",
-            "description": "Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot.",
+            "image": "https://postpulse.online/og-image.jpg",
+            "description": "PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms.",
+            "author": { "@id": "https://postpulse.online/#organization" },
             "offers": {
               "@type": "Offer",
               "price": "0",
@@ -85,8 +105,6 @@
       }
     </script>
     <!-- SEO_META_END -->
-    <link id="app-favicon" rel="icon" href="/api/site-icon" />
-    <link rel="apple-touch-icon" href="/api/site-icon" />
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -94,6 +112,21 @@
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main>
+        <h1>PostPulse (postpulse.online) — AI Content Research &amp; Auto-Publishing</h1>
+        <p>
+          PostPulse pairs real-time Google Search Grounding with structured Gemini synthesis to research
+          live news, draft cited SEO articles, and auto-publish across Blogger, WordPress, Instagram,
+          Facebook, X, LinkedIn, Bluesky, Threads, Mastodon, and Telegram.
+        </p>
+        <nav aria-label="Legal and support">
+          <a href="/privacy">Privacy Policy</a> ·
+          <a href="/terms">Terms &amp; Conditions</a> ·
+          <a href="/support">Support</a>
+        </nav>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

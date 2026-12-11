@@ -69,6 +69,7 @@ import {
   validatePlatformsArray,
 } from './scheduler.ts';
 import {
+  buildLlmsTxt,
   buildRobotsTxt,
   buildSitemapXml,
   buildWebManifest,
@@ -329,6 +330,18 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         status: 200,
         headers: {
           'Content-Type': 'application/manifest+json; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+
+    if (method === 'GET' && pathname === '/llms.txt') {
+      const siteConfig = await loadSiteConfigLive();
+      const { origin, canonicalUrl } = resolveSiteOriginFromRequest(request, siteConfig);
+      return new Response(buildLlmsTxt(origin, canonicalUrl, siteConfig), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-cache',
         },
       });

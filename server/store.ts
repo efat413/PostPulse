@@ -218,10 +218,10 @@ Workspace administrators reserve the right to approve, suspend, or manage member
     siteIconDataUrl: '',
     seoTitle: 'PostPulse — AI Content Research & Auto-Publishing',
     seoDescription:
-      'Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot.',
+      'PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms.',
     seoKeywords:
-      'PostPulse, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram',
-    canonicalUrl: '',
+      'PostPulse, postpulse.online, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram',
+    canonicalUrl: 'https://postpulse.online',
     googleSiteVerification: '',
     bingSiteVerification: '',
     robotsIndex: true,
@@ -292,6 +292,14 @@ function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined):
 
   if (typeof loadedSiteConfig.siteIconDataUrl !== 'string') {
     loadedSiteConfig.siteIconDataUrl = '';
+  }
+
+  if (
+    typeof loadedSiteConfig.canonicalUrl !== 'string' ||
+    !loadedSiteConfig.canonicalUrl.trim() ||
+    /^https?:\/\/postpulse\.app\/?$/i.test(loadedSiteConfig.canonicalUrl.trim())
+  ) {
+    loadedSiteConfig.canonicalUrl = 'https://postpulse.online';
   }
 
   if (typeof loadedSiteConfig.robotsIndex !== 'boolean') {

@@ -96,6 +96,7 @@ async function startServer() {
       '/robots.txt',
       '/sitemap.xml',
       '/site.webmanifest',
+      '/llms.txt',
       '/favicon.ico',
     ],
     workerBridgeMiddleware

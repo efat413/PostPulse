@@ -273,8 +273,8 @@ export function AdminCmsSection({
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5 break-words">
                         {cmsForm.siteIconDataUrl
-                          ? 'Custom icon selected. Used across header, footer, workspace, and favicon.'
-                          : 'Using default built-in brand icon automatically until you upload a custom one.'}
+                          ? 'Custom icon selected. Automatically used as browser favicon (/favicon.ico), Google Search icon, Apple touch icon, header & footer logo.'
+                          : 'Using default built-in brand icon automatically as favicon and logo until you upload a custom one.'}
                       </p>
                     </div>
                   </div>
@@ -441,13 +441,24 @@ export function AdminCmsSection({
               {/* Live Google Search Snippet Preview */}
               <div className="p-4 border border-slate-200 rounded-xl bg-slate-50/70 space-y-1.5">
                 <div className="text-[11px] font-medium text-slate-500">
-                  Search Result Snippet Preview
+                  Google Search Result Snippet Preview
                 </div>
-                <div className="text-xs text-emerald-700 font-mono truncate">
-                  {cmsForm.canonicalUrl?.trim() ||
-                    (typeof window !== 'undefined' ? `${window.location.origin}/` : 'https://postpulse.app/')}
+                <div className="flex items-center gap-2 min-w-0">
+                  <BrandLogo
+                    iconUrl={cmsForm.siteIconDataUrl}
+                    className="w-5 h-5 shrink-0 rounded"
+                    alt={`${cmsForm.appName} favicon preview`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-800 truncate">
+                      {cmsForm.appName || 'PostPulse'}
+                    </div>
+                    <div className="text-[11px] text-emerald-700 font-mono truncate">
+                      {cmsForm.canonicalUrl?.trim() || 'https://postpulse.online/'}
+                    </div>
+                  </div>
                 </div>
-                <div className="text-base font-medium text-blue-700 leading-snug break-words">
+                <div className="text-base font-medium text-blue-700 leading-snug break-words pt-0.5">
                   {cmsForm.seoTitle || `${cmsForm.appName} — AI Content Research & Auto-Publishing`}
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed break-words">
@@ -627,6 +638,24 @@ export function AdminCmsSection({
                       className="text-blue-700 hover:underline inline-flex items-center gap-1"
                     >
                       <span>/og-image.jpg</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href="/favicon.ico"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-700 hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>/favicon.ico</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href="/llms.txt"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-700 hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>/llms.txt</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>
