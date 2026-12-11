@@ -812,6 +812,7 @@ export default function App() {
             <SchedulesView
               token={token}
               niches={siteConfig.niches}
+              connections={connections}
               schedules={schedules}
               onRefresh={() => refreshAll(token)}
             />

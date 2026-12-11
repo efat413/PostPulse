@@ -951,14 +951,11 @@ async function startServer() {
   app.post('/api/posts/:id/publish', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const postId = req.params.id;
-    const platforms = validatePlatformsArray(req.body?.platforms);
+    const requestedPlatforms = validatePlatformsArray(req.body?.platforms);
+    const allConnectedPlatforms = Boolean(req.body?.allConnectedPlatforms);
     const useXThread = Boolean(req.body?.useXThread);
     const linkSocialToBlog = req.body?.linkSocialToBlog !== false;
-
-    if (platforms.length === 0) {
-      res.status(400).json({ error: 'Select at least one target platform.' });
-      return;
-    }
+    const includeImage = req.body?.includeImage !== false;
 
     const db = await refreshDbFromD1();
     const post = db.posts.find((p) => p.id === postId && p.userId === userId);
@@ -968,8 +965,32 @@ async function startServer() {
     }
 
     const userConns = db.connections.filter((c) => c.userId === userId);
+    const connectedEnabledPlatforms = Array.from(
+      new Set(userConns.filter((c) => c.enabled).map((c) => c.platform))
+    );
+
+    if (connectedEnabledPlatforms.length === 0) {
+      res.status(400).json({
+        error: 'No connected & enabled apps found. Add your blog or social media accounts in Connections first.',
+      });
+      return;
+    }
+
+    const targetPlatforms = allConnectedPlatforms
+      ? connectedEnabledPlatforms
+      : requestedPlatforms.filter((p) => connectedEnabledPlatforms.includes(p));
+
+    if (targetPlatforms.length === 0) {
+      res.status(400).json({
+        error: 'Select at least one connected & enabled platform to publish.',
+      });
+      return;
+    }
+
     const newResults: PlatformPublishResult[] = [];
-    const orderedPlatforms = linkSocialToBlog ? sortPlatformsBlogFirst(platforms) : platforms;
+    const orderedPlatforms = linkSocialToBlog
+      ? sortPlatformsBlogFirst(targetPlatforms)
+      : targetPlatforms;
 
     const priorBlogResult = post.publishResults.find(
       (r) =>
@@ -981,10 +1002,17 @@ async function startServer() {
 
     for (const platform of orderedPlatforms) {
       const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
-      const contentForPlatform =
+      const baseContent =
         linkSocialToBlog && !isBlogPlatform && activeBlogUrl
           ? buildBlogLinkedSocialContent(post.content, activeBlogUrl)
           : post.content;
+      const contentForPlatform = includeImage
+        ? baseContent
+        : {
+            ...baseContent,
+            imageUrl: undefined,
+            imageAttribution: undefined,
+          };
 
       const outcome = await publishWithFailover({
         platform,
@@ -1108,6 +1136,7 @@ async function startServer() {
         : '';
     const postsPerDay = Number(req.body?.postsPerDay);
     const targetPlatforms = validatePlatformsArray(req.body?.targetPlatforms);
+    const allConnectedPlatforms = Boolean(req.body?.allConnectedPlatforms);
     const publishBlogFirst = req.body?.publishBlogFirst !== false;
     const autoAttachFreeImage = req.body?.autoAttachFreeImage !== false;
 
@@ -1119,8 +1148,10 @@ async function startServer() {
       res.status(400).json({ error: 'Posts per day must be an integer between 1 and 12.' });
       return;
     }
-    if (targetPlatforms.length === 0) {
-      res.status(400).json({ error: 'Select at least one target platform.' });
+    if (!allConnectedPlatforms && targetPlatforms.length === 0) {
+      res.status(400).json({
+        error: 'Select at least one connected platform or enable auto-publish to all connected apps.',
+      });
       return;
     }
 
@@ -1137,6 +1168,7 @@ async function startServer() {
       customInstruction: customInstruction || undefined,
       postsPerDay,
       targetPlatforms,
+      allConnectedPlatforms,
       publishBlogFirst,
       autoAttachFreeImage,
       active: true,
@@ -1155,7 +1187,9 @@ async function startServer() {
         platform: 'system',
         scheduleId: schedule.id,
         status: 'success',
-        message: `Created 24h schedule "${schedule.name}" (${postsPerDay} posts/day across ${targetPlatforms.join(', ')}).`,
+        message: `Created 24h schedule "${schedule.name}" (${postsPerDay} posts/day across ${
+          allConnectedPlatforms ? 'all connected apps' : targetPlatforms.join(', ')
+        }).`,
       });
     });
 

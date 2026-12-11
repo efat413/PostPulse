@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -75,15 +75,29 @@ export function ResearchStudio({
   const [draft, setDraft] = useState<GeneratedContentBundle | null>(
     activePost?.content ?? null
   );
-  const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([
-    'blogger',
-    'instagram',
-    'bluesky',
-    'facebook',
-    'x',
-  ]);
+  const connectedPlatforms = useMemo(
+    () =>
+      ALL_PLATFORMS.filter((p) =>
+        connections.some((c) => c.platform === p && c.hasCredentials && c.enabled)
+      ),
+    [connections]
+  );
+
+  const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>(connectedPlatforms);
+  const prevConnectedRef = useRef<PlatformId[]>(connectedPlatforms);
   const [useXThread, setUseXThread] = useState(false);
   const [linkSocialToBlog, setLinkSocialToBlog] = useState(true);
+  const [includeImage, setIncludeImage] = useState(true);
+
+  useEffect(() => {
+    const prev = prevConnectedRef.current;
+    const newlyConnected = connectedPlatforms.filter((p) => !prev.includes(p));
+    setSelectedPlatforms((current) => {
+      const stillConnected = current.filter((p) => connectedPlatforms.includes(p));
+      return Array.from(new Set([...stillConnected, ...newlyConnected]));
+    });
+    prevConnectedRef.current = connectedPlatforms;
+  }, [connectedPlatforms]);
 
   useEffect(() => {
     setError(null);
@@ -169,8 +183,13 @@ export function ResearchStudio({
 
   async function handlePublishNow() {
     if (!activePost || !draft) return;
-    if (selectedPlatforms.length === 0) {
-      setError('Select at least one platform to publish.');
+    const readySelected = selectedPlatforms.filter((p) => connectedPlatforms.includes(p));
+    if (connectedPlatforms.length === 0) {
+      setError('No apps are connected yet. Connect Blogger or at least one social media app in Connections first.');
+      return;
+    }
+    if (readySelected.length === 0) {
+      setError('Select at least one connected platform to publish.');
       return;
     }
     setError(null);
@@ -179,9 +198,10 @@ export function ResearchStudio({
     try {
       await api.updatePost(token, activePost.id, draft);
       const res = await api.publishPost(token, activePost.id, {
-        platforms: selectedPlatforms,
+        platforms: readySelected,
         useXThread,
         linkSocialToBlog,
+        includeImage,
       });
       onPostCreatedOrUpdated(res.post);
       await onRefreshData();
@@ -213,6 +233,7 @@ export function ResearchStudio({
   }
 
   function toggleTargetPlatform(platform: PlatformId) {
+    if (!connectedPlatforms.includes(platform)) return;
     setSelectedPlatforms((prev) =>
       prev.includes(platform) ? prev.filter((p) => p !== platform) : [...prev, platform]
     );
@@ -843,11 +864,29 @@ export function ResearchStudio({
           <div className="xl:col-span-4 space-y-6 min-w-0">
             {/* Post Visual & Copyright-Free Photo Finder */}
             <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-3.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-slate-900">
-                  Post Visual (Copyright-Free)
+                  Post Visual (Optional · Copyright-Free)
                 </h4>
-                <ImageIcon className="w-4 h-4 text-blue-600 shrink-0" />
+                {validDraftImageUrl ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        imageUrl: '',
+                        imageSource: undefined,
+                        imageLicense: undefined,
+                        imageAttribution: undefined,
+                      })
+                    }
+                    className="text-xs font-medium text-slate-500 hover:text-red-600"
+                  >
+                    Remove image
+                  </button>
+                ) : (
+                  <ImageIcon className="w-4 h-4 text-blue-600 shrink-0" />
+                )}
               </div>
 
               {validDraftImageUrl && (
@@ -868,13 +907,13 @@ export function ResearchStudio({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Attached Image HTTPS URL (Instagram, Facebook, Blogger, WP, Telegram)
+                  Attached Image HTTPS URL (Optional across connected blogs &amp; social apps)
                 </label>
                 <input
                   type="url"
                   value={draft.imageUrl ?? ''}
                   onChange={(e) => setDraft({ ...draft, imageUrl: e.target.value })}
-                  placeholder="https://..."
+                  placeholder="https://... (leave blank for text + link only)"
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
@@ -974,7 +1013,22 @@ export function ResearchStudio({
             <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-slate-900">Publish Channels</h4>
-                <span className="text-[11px] text-slate-500">Auto-failover enabled</span>
+                <div className="flex items-center gap-2">
+                  {connectedPlatforms.length > 0 &&
+                    selectedPlatforms.length < connectedPlatforms.length && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPlatforms(connectedPlatforms)}
+                        className="text-[11px] font-medium text-blue-600 hover:underline"
+                      >
+                        Select all connected
+                      </button>
+                    )}
+                  <span className="text-[11px] text-slate-500 tabular-nums">
+                    {selectedPlatforms.filter((p) => connectedPlatforms.includes(p)).length} /{' '}
+                    {connectedPlatforms.length} connected
+                  </span>
+                </div>
               </div>
 
               <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
@@ -990,10 +1044,37 @@ export function ResearchStudio({
                   </div>
                   <div className="text-slate-500 leading-relaxed break-words">
                     Publishes the full article to Blogger/WordPress first, captures its live URL,
-                    and appends Headline + 2-line teaser + Read More link to all social captions.
+                    and shares Headline + 2-line teaser + Read More link across connected social apps.
                   </div>
                 </div>
               </label>
+
+              <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeImage}
+                  onChange={(e) => setIncludeImage(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                />
+                <div className="text-xs space-y-0.5 min-w-0">
+                  <div className="font-medium text-slate-900">
+                    Include cover image when publishing (Optional)
+                  </div>
+                  <div className="text-slate-500 leading-relaxed break-words">
+                    {validDraftImageUrl
+                      ? 'Attaches the selected image across connected blogs and social platforms (falls back to text + link if a network declines media).'
+                      : 'No image URL attached right now — uncheck or leave blank for text + blog link only.'}
+                  </div>
+                </div>
+              </label>
+
+              {connectedPlatforms.length === 0 && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+                  No apps are connected yet. Connect Blogger, WordPress, or your social media apps
+                  in <strong>Connections</strong>—only connected apps can receive posts.
+                </div>
+              )}
+
               <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
                 {ALL_PLATFORMS.map((p) => {
                   const platformConns = connections
@@ -1001,20 +1082,25 @@ export function ResearchStudio({
                     .sort((a, b) => a.priority - b.priority);
                   const enabledConns = platformConns.filter((c) => c.hasCredentials && c.enabled);
                   const isReady = enabledConns.length > 0;
-                  const checked = selectedPlatforms.includes(p);
+                  const checked = isReady && selectedPlatforms.includes(p);
                   const lastRes = (activePost.publishResults ?? []).find((r) => r.platform === p);
 
                   return (
                     <label
                       key={p}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer hover:bg-slate-50"
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 ${
+                        isReady
+                          ? 'cursor-pointer hover:bg-slate-50'
+                          : 'cursor-not-allowed bg-slate-50/60 opacity-65'
+                      }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <input
                           type="checkbox"
+                          disabled={!isReady}
                           checked={checked}
                           onChange={() => toggleTargetPlatform(p)}
-                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 disabled:opacity-40 shrink-0"
                         />
                         <PlatformIcon platform={p} className="w-4 h-4 text-slate-700 shrink-0" />
                         <div className="min-w-0">
@@ -1027,8 +1113,8 @@ export function ResearchStudio({
                                 ? `${enabledConns[0].accountLabel} (+${enabledConns.length - 1} failover)`
                                 : enabledConns[0].accountLabel
                               : platformConns.length > 0
-                                ? 'Paused in Connections'
-                                : 'Not connected'}
+                                ? 'Paused in Connections (skipped)'
+                                : 'Not connected (cannot post)'}
                           </div>
                         </div>
                       </div>
@@ -1056,19 +1142,23 @@ export function ResearchStudio({
 
               <button
                 type="button"
-                disabled={publishing || selectedPlatforms.length === 0}
+                disabled={
+                  publishing ||
+                  connectedPlatforms.length === 0 ||
+                  selectedPlatforms.filter((p) => connectedPlatforms.includes(p)).length === 0
+                }
                 onClick={handlePublishNow}
                 className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 {publishing ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Publishing...</span>
+                    <span>Publishing to Connected Apps...</span>
                   </>
                 ) : (
                   <>
                     <Send className="w-4 h-4" />
-                    <span>Publish Now</span>
+                    <span>Publish to Connected Apps</span>
                   </>
                 )}
               </button>

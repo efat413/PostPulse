@@ -164,7 +164,13 @@ export const api = {
   publishPost(
     token: string,
     postId: string,
-    payload: { platforms: PlatformId[]; useXThread?: boolean; linkSocialToBlog?: boolean }
+    payload: {
+      platforms: PlatformId[];
+      useXThread?: boolean;
+      linkSocialToBlog?: boolean;
+      includeImage?: boolean;
+      allConnectedPlatforms?: boolean;
+    }
   ) {
     return requestJson<{
       post: PostRecord;
@@ -194,6 +200,7 @@ export const api = {
       customInstruction?: string;
       postsPerDay: number;
       targetPlatforms: PlatformId[];
+      allConnectedPlatforms?: boolean;
       publishBlogFirst?: boolean;
       autoAttachFreeImage?: boolean;
     }

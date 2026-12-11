@@ -292,6 +292,66 @@ async function fetchWithRateLimitRetry(
   return { response: lastResponse! };
 }
 
+interface FetchedImagePayload {
+  bytes: Uint8Array;
+  contentType: string;
+  ext: string;
+}
+
+const IMAGE_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+async function fetchValidatedImageBytes(
+  rawUrl: string,
+  maxBytes = 4_500_000
+): Promise<FetchedImagePayload | null> {
+  const validUrl = validatePublicHttpsUrl(rawUrl);
+  if (!validUrl) return null;
+
+  try {
+    const response = await fetch(validUrl.toString(), {
+      method: 'GET',
+      headers: {
+        Accept: 'image/jpeg,image/png,image/webp,image/gif,image/*',
+        'User-Agent': 'PostPulse/1.0',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) return null;
+    if (response.url && !validatePublicHttpsUrl(response.url)) {
+      return null;
+    }
+
+    const rawMime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const ext = IMAGE_MIME_TO_EXT[rawMime];
+    if (!ext) return null;
+
+    const declaredLength = Number.parseInt(response.headers.get('content-length') || '', 10);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return null;
+    }
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+      return null;
+    }
+
+    return {
+      bytes,
+      contentType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime,
+      ext,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface PublishInvocationOutput {
   result: PlatformPublishResult;
   rateLimitRemaining?: number;
@@ -594,6 +654,41 @@ async function publishSingleAccount(params: {
         postRecord.facets = facets;
       }
 
+      if (content.imageUrl) {
+        const img = await fetchValidatedImageBytes(content.imageUrl, 950_000);
+        if (img) {
+          try {
+            const uploadRes = await fetch('https://bsky.social/xrpc/com.atproto.repo.uploadBlob', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${sessionData.accessJwt}`,
+                'Content-Type': img.contentType,
+              },
+              body: Buffer.from(img.bytes),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (uploadRes.ok) {
+              const uploadData = (await uploadRes.json().catch(() => ({}))) as {
+                blob?: Record<string, unknown>;
+              };
+              if (uploadData.blob) {
+                postRecord.embed = {
+                  $type: 'app.bsky.embed.images',
+                  images: [
+                    {
+                      alt: (content.seoTitle || 'Post cover image').slice(0, 300),
+                      image: uploadData.blob,
+                    },
+                  ],
+                };
+              }
+            }
+          } catch {
+            // Fall back to text + link post if image upload fails
+          }
+        }
+      }
+
       const postRes = await fetchWithRateLimitRetry(
         'https://bsky.social/xrpc/com.atproto.repo.createRecord',
         {
@@ -762,6 +857,36 @@ async function publishSingleAccount(params: {
         };
       }
 
+      let uploadedMediaId: string | undefined;
+      if (content.imageUrl) {
+        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000);
+        if (img) {
+          try {
+            const form = new FormData();
+            form.append('media', new Blob([Buffer.from(img.bytes)], { type: img.contentType }), `cover.${img.ext}`);
+            form.append('media_category', 'tweet_image');
+            const mediaRes = await fetch('https://api.x.com/2/media/upload', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+              },
+              body: form,
+              signal: AbortSignal.timeout(20000),
+            });
+            if (mediaRes.ok) {
+              const mediaData = (await mediaRes.json().catch(() => ({}))) as {
+                data?: { id?: string };
+              };
+              if (mediaData.data?.id) {
+                uploadedMediaId = mediaData.data.id;
+              }
+            }
+          } catch {
+            // Fall back cleanly to text + link post if X media upload is unsupported/unavailable
+          }
+        }
+      }
+
       const tweetsToSend =
         useXThread && content.xThread.length > 0
           ? content.xThread.map((t) => t.slice(0, 280))
@@ -776,8 +901,11 @@ async function publishSingleAccount(params: {
         if (previousTweetId) {
           payload.reply = { in_reply_to_tweet_id: previousTweetId };
         }
+        if (!firstTweetId && uploadedMediaId) {
+          payload.media = { media_ids: [uploadedMediaId] };
+        }
 
-        const outcome = await fetchWithRateLimitRetry('https://api.twitter.com/2/tweets', {
+        let outcome = await fetchWithRateLimitRetry('https://api.twitter.com/2/tweets', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -785,13 +913,36 @@ async function publishSingleAccount(params: {
           },
           body: JSON.stringify(payload),
         });
-        lastOutcome = outcome;
 
-        const data = (await outcome.response.json().catch(() => ({}))) as {
+        let data = (await outcome.response.json().catch(() => ({}))) as {
           data?: { id?: string };
           detail?: string;
           title?: string;
         };
+
+        if (
+          payload.media &&
+          !outcome.response.ok &&
+          outcome.response.status !== 429 &&
+          outcome.response.status !== 401
+        ) {
+          delete payload.media;
+          outcome = await fetchWithRateLimitRetry('https://api.twitter.com/2/tweets', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+          });
+          data = (await outcome.response.json().catch(() => ({}))) as {
+            data?: { id?: string };
+            detail?: string;
+            title?: string;
+          };
+        }
+
+        lastOutcome = outcome;
 
         if (outcome.response.status === 429) {
           return {
@@ -867,7 +1018,96 @@ async function publishSingleAccount(params: {
         };
       }
 
-      const { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(
+      let linkedInAssetUrn: string | undefined;
+      if (content.imageUrl) {
+        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000);
+        if (img) {
+          try {
+            const regRes = await fetch('https://api.linkedin.com/v2/assets?action=registerUpload', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+                'X-Restli-Protocol-Version': '2.0.0',
+              },
+              body: JSON.stringify({
+                registerUploadRequest: {
+                  recipes: ['urn:li:digitalmediaRecipe:feedshare-image'],
+                  owner: authorUrn,
+                  serviceRelationships: [
+                    {
+                      relationshipType: 'OWNER',
+                      identifier: 'urn:li:usergeneratedcontent',
+                    },
+                  ],
+                },
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (regRes.ok) {
+              const regData = (await regRes.json().catch(() => ({}))) as {
+                value?: {
+                  asset?: string;
+                  uploadMechanism?: {
+                    'com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest'?: {
+                      uploadUrl?: string;
+                    };
+                  };
+                };
+              };
+              const uploadUrl =
+                regData.value?.uploadMechanism?.[
+                  'com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest'
+                ]?.uploadUrl;
+              const assetUrn = regData.value?.asset;
+              if (uploadUrl && assetUrn && validatePublicHttpsUrl(uploadUrl)) {
+                const putRes = await fetch(uploadUrl, {
+                  method: 'PUT',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': img.contentType,
+                  },
+                  body: Buffer.from(img.bytes),
+                  signal: AbortSignal.timeout(20000),
+                });
+                if (putRes.ok) {
+                  linkedInAssetUrn = assetUrn;
+                }
+              }
+            }
+          } catch {
+            // Fall back cleanly to text-only LinkedIn post
+          }
+        }
+      }
+
+      const buildLinkedInPayload = (assetUrn?: string) => ({
+        author: authorUrn,
+        lifecycleState: 'PUBLISHED',
+        specificContent: {
+          'com.linkedin.ugc.ShareContent': assetUrn
+            ? {
+                shareCommentary: { text: content.linkedinPost.slice(0, 3000) },
+                shareMediaCategory: 'IMAGE',
+                media: [
+                  {
+                    status: 'READY',
+                    media: assetUrn,
+                    title: { text: (content.seoTitle || 'Article cover').slice(0, 200) },
+                  },
+                ],
+              }
+            : {
+                shareCommentary: { text: content.linkedinPost.slice(0, 3000) },
+                shareMediaCategory: 'NONE',
+              },
+        },
+        visibility: {
+          'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC',
+        },
+      });
+
+      let { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(
         'https://api.linkedin.com/v2/ugcPosts',
         {
           method: 'POST',
@@ -876,21 +1116,24 @@ async function publishSingleAccount(params: {
             'Content-Type': 'application/json',
             'X-Restli-Protocol-Version': '2.0.0',
           },
-          body: JSON.stringify({
-            author: authorUrn,
-            lifecycleState: 'PUBLISHED',
-            specificContent: {
-              'com.linkedin.ugc.ShareContent': {
-                shareCommentary: { text: content.linkedinPost.slice(0, 3000) },
-                shareMediaCategory: 'NONE',
-              },
-            },
-            visibility: {
-              'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC',
-            },
-          }),
+          body: JSON.stringify(buildLinkedInPayload(linkedInAssetUrn)),
         }
       );
+
+      if (linkedInAssetUrn && !response.ok && response.status !== 429 && response.status !== 401) {
+        const fallbackRes = await fetchWithRateLimitRetry('https://api.linkedin.com/v2/ugcPosts', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            'X-Restli-Protocol-Version': '2.0.0',
+          },
+          body: JSON.stringify(buildLinkedInPayload(undefined)),
+        });
+        response = fallbackRes.response;
+        rateLimitRemaining = fallbackRes.rateLimitRemaining;
+        rateLimitResetAt = fallbackRes.rateLimitResetAt;
+      }
 
       const data = (await response.json().catch(() => ({}))) as { id?: string; message?: string };
       if (!response.ok) {
@@ -941,25 +1184,51 @@ async function publishSingleAccount(params: {
         };
       }
 
-      const createParams = new URLSearchParams({
-        media_type: 'TEXT',
-        text: content.threadsPost.slice(0, 500),
-        access_token: accessToken,
-      });
+      const validThreadsImage = content.imageUrl ? validatePublicHttpsUrl(content.imageUrl) : null;
+      const threadsText = content.threadsPost.slice(0, 500);
+      const createContainer = async (withImageUrl: string | null) => {
+        const params = new URLSearchParams(
+          withImageUrl
+            ? {
+                media_type: 'IMAGE',
+                image_url: withImageUrl,
+                text: threadsText,
+                access_token: accessToken,
+              }
+            : {
+                media_type: 'TEXT',
+                text: threadsText,
+                access_token: accessToken,
+              }
+        );
+        return fetchWithRateLimitRetry(
+          `https://graph.threads.net/v1.0/${encodeURIComponent(threadsUserId)}/threads`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params.toString(),
+          }
+        );
+      };
 
-      const createRes = await fetchWithRateLimitRetry(
-        `https://graph.threads.net/v1.0/${encodeURIComponent(threadsUserId)}/threads`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: createParams.toString(),
-        }
-      );
-
-      const createData = (await createRes.response.json().catch(() => ({}))) as {
+      let createRes = await createContainer(validThreadsImage ? validThreadsImage.toString() : null);
+      let createData = (await createRes.response.json().catch(() => ({}))) as {
         id?: string;
         error?: { message?: string };
       };
+
+      if (
+        validThreadsImage &&
+        (!createRes.response.ok || !createData.id) &&
+        createRes.response.status !== 429 &&
+        createRes.response.status !== 401
+      ) {
+        createRes = await createContainer(null);
+        createData = (await createRes.response.json().catch(() => ({}))) as {
+          id?: string;
+          error?: { message?: string };
+        };
+      }
 
       if (!createRes.response.ok || !createData.id) {
         return {
@@ -1046,7 +1315,58 @@ async function publishSingleAccount(params: {
         };
       }
 
-      const { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(
+      let mastodonMediaId: string | undefined;
+      if (content.imageUrl) {
+        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000);
+        if (img) {
+          try {
+            const buildMediaForm = () => {
+              const form = new FormData();
+              form.append(
+                'file',
+                new Blob([Buffer.from(img.bytes)], { type: img.contentType }),
+                `cover.${img.ext}`
+              );
+              form.append('description', (content.seoTitle || 'Post cover image').slice(0, 400));
+              return form;
+            };
+            let mediaRes = await fetch(`${instance.origin}/api/v2/media`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${accessToken}` },
+              body: buildMediaForm(),
+              signal: AbortSignal.timeout(20000),
+            });
+            if (mediaRes.status === 404) {
+              mediaRes = await fetch(`${instance.origin}/api/v1/media`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${accessToken}` },
+                body: buildMediaForm(),
+                signal: AbortSignal.timeout(20000),
+              });
+            }
+            if (mediaRes.ok) {
+              const mediaData = (await mediaRes.json().catch(() => ({}))) as { id?: string };
+              if (mediaData.id) {
+                mastodonMediaId = String(mediaData.id);
+                if (mediaRes.status === 202) {
+                  await new Promise((resolve) => setTimeout(resolve, 1200));
+                }
+              }
+            }
+          } catch {
+            // Fall back cleanly to text-only Mastodon status
+          }
+        }
+      }
+
+      const mastodonBody = (mediaId?: string) =>
+        JSON.stringify({
+          status: content.threadsPost.slice(0, 500),
+          visibility: 'public',
+          ...(mediaId ? { media_ids: [mediaId] } : {}),
+        });
+
+      let { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(
         `${instance.origin}/api/v1/statuses`,
         {
           method: 'POST',
@@ -1054,12 +1374,23 @@ async function publishSingleAccount(params: {
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            status: content.threadsPost.slice(0, 500),
-            visibility: 'public',
-          }),
+          body: mastodonBody(mastodonMediaId),
         }
       );
+
+      if (mastodonMediaId && !response.ok && response.status !== 429 && response.status !== 401) {
+        const fallbackRes = await fetchWithRateLimitRetry(`${instance.origin}/api/v1/statuses`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: mastodonBody(undefined),
+        });
+        response = fallbackRes.response;
+        rateLimitRemaining = fallbackRes.rateLimitRemaining;
+        rateLimitResetAt = fallbackRes.rateLimitResetAt;
+      }
 
       const data = (await response.json().catch(() => ({}))) as {
         id?: string;

@@ -54,13 +54,34 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
     }
 
     const userConnections = db.connections.filter((c) => c.userId === freshSchedule.userId);
+    const connectedEnabledPlatforms = Array.from(
+      new Set(userConnections.filter((c) => c.enabled).map((c) => c.platform))
+    );
+    const selectedTargets = freshSchedule.allConnectedPlatforms
+      ? connectedEnabledPlatforms
+      : freshSchedule.targetPlatforms.filter((p) => connectedEnabledPlatforms.includes(p));
+
     const publishResults: PlatformPublishResult[] = [];
     const useBlogFirst = freshSchedule.publishBlogFirst !== false;
     const orderedPlatforms = useBlogFirst
-      ? sortPlatformsBlogFirst(freshSchedule.targetPlatforms)
-      : freshSchedule.targetPlatforms;
+      ? sortPlatformsBlogFirst(selectedTargets)
+      : selectedTargets;
 
     let liveBlogUrl = result.content.blogPostUrl || '';
+
+    if (orderedPlatforms.length === 0) {
+      await saveDb((draft) => {
+        appendLog(draft, {
+          userId: schedule.userId,
+          type: 'scheduler',
+          platform: 'system',
+          scheduleId: schedule.id,
+          status: 'warning',
+          message:
+            'Draft generated, but no connected & enabled apps matched this rule. Add or enable accounts in Connections.',
+        });
+      });
+    }
 
     for (const platform of orderedPlatforms) {
       const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';

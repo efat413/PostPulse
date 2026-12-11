@@ -111,6 +111,7 @@ export interface AutomationSchedule {
   customInstruction?: string;
   postsPerDay: number;
   targetPlatforms: PlatformId[];
+  allConnectedPlatforms?: boolean;
   publishBlogFirst?: boolean;
   autoAttachFreeImage?: boolean;
   active: boolean;

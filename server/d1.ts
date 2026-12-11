@@ -251,6 +251,7 @@ const SCHEMA_STATEMENTS: string[] = [
     custom_instruction TEXT,
     posts_per_day INTEGER NOT NULL,
     target_platforms_json TEXT NOT NULL,
+    all_connected_platforms INTEGER NOT NULL DEFAULT 0,
     publish_blog_first INTEGER NOT NULL DEFAULT 1,
     auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
     active INTEGER NOT NULL DEFAULT 1,
@@ -291,6 +292,24 @@ export async function ensureD1Schema(): Promise<void> {
 
   for (const stmt of SCHEMA_STATEMENTS) {
     await d1Query(stmt, []);
+  }
+
+  try {
+    const scheduleCols = await d1Query<{ name: string }>('PRAGMA table_info(schedules)', []);
+    const hasAllConnected = scheduleCols.results.some(
+      (col) => col.name === 'all_connected_platforms'
+    );
+    if (!hasAllConnected) {
+      await d1Query(
+        'ALTER TABLE schedules ADD COLUMN all_connected_platforms INTEGER NOT NULL DEFAULT 0',
+        []
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/duplicate column/i.test(msg)) {
+      throw err;
+    }
   }
 
   schemaInitializedForDbId = databaseId;

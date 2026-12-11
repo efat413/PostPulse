@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   custom_instruction TEXT,
   posts_per_day INTEGER NOT NULL,
   target_platforms_json TEXT NOT NULL,
+  all_connected_platforms INTEGER NOT NULL DEFAULT 0,
   publish_blog_first INTEGER NOT NULL DEFAULT 1,
   auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
   active INTEGER NOT NULL DEFAULT 1,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Loader2, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { api, ApiError, formatShortTime } from '../lib/api';
 import {
@@ -6,6 +6,7 @@ import {
   PLATFORM_META,
   PREDEFINED_NICHES,
   type AutomationSchedule,
+  type ConnectionSummary,
   type PlatformId,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
@@ -13,23 +14,35 @@ import { PlatformIcon } from './PlatformIcon';
 interface SchedulesViewProps {
   token: string;
   niches: string[];
+  connections: ConnectionSummary[];
   schedules: AutomationSchedule[];
   onRefresh: () => Promise<void>;
 }
 
-export function SchedulesView({ token, niches, schedules, onRefresh }: SchedulesViewProps) {
+export function SchedulesView({
+  token,
+  niches,
+  connections,
+  schedules,
+  onRefresh,
+}: SchedulesViewProps) {
   const availableNiches = niches.length > 0 ? niches : [...PREDEFINED_NICHES];
+  const connectedPlatforms = useMemo(
+    () =>
+      ALL_PLATFORMS.filter((p) =>
+        connections.some((c) => c.platform === p && c.hasCredentials && c.enabled)
+      ),
+    [connections]
+  );
+
   const [name, setName] = useState('');
   const [niche, setNiche] = useState<string>(availableNiches[0]);
   const [customKeywords, setCustomKeywords] = useState('');
   const [customInstruction, setCustomInstruction] = useState('');
   const [postsPerDay, setPostsPerDay] = useState(3);
-  const [targetPlatforms, setTargetPlatforms] = useState<PlatformId[]>([
-    'blogger',
-    'instagram',
-    'bluesky',
-    'x',
-  ]);
+  const [allConnectedPlatforms, setAllConnectedPlatforms] = useState(true);
+  const [targetPlatforms, setTargetPlatforms] = useState<PlatformId[]>(connectedPlatforms);
+  const prevConnectedRef = useRef<PlatformId[]>(connectedPlatforms);
   const [publishBlogFirst, setPublishBlogFirst] = useState(true);
   const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -38,12 +51,23 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    const prev = prevConnectedRef.current;
+    const newlyConnected = connectedPlatforms.filter((p) => !prev.includes(p));
+    setTargetPlatforms((current) => {
+      const stillConnected = current.filter((p) => connectedPlatforms.includes(p));
+      return Array.from(new Set([...stillConnected, ...newlyConnected]));
+    });
+    prevConnectedRef.current = connectedPlatforms;
+  }, [connectedPlatforms]);
+
+  useEffect(() => {
     if (!availableNiches.includes(niche)) {
       setNiche(availableNiches[0]);
     }
   }, [availableNiches, niche]);
 
   function togglePlatform(p: PlatformId) {
+    if (!connectedPlatforms.includes(p)) return;
     setTargetPlatforms((prev) =>
       prev.includes(p) ? prev.filter((item) => item !== p) : [...prev, p]
     );
@@ -53,6 +77,11 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
     e.preventDefault();
     setError(null);
     setNotice(null);
+    const chosenConnected = targetPlatforms.filter((p) => connectedPlatforms.includes(p));
+    if (!allConnectedPlatforms && chosenConnected.length === 0) {
+      setError('Select at least one connected app or enable "All connected apps".');
+      return;
+    }
     setCreating(true);
     try {
       await api.createSchedule(token, {
@@ -61,7 +90,8 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
         customKeywords,
         customInstruction: customInstruction.trim() || undefined,
         postsPerDay,
-        targetPlatforms,
+        targetPlatforms: allConnectedPlatforms ? connectedPlatforms : chosenConnected,
+        allConnectedPlatforms,
         publishBlogFirst,
         autoAttachFreeImage,
       });
@@ -199,7 +229,23 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
           />
         </div>
 
-        <div className="grid sm:grid-cols-2 gap-3 pt-1">
+        <div className="grid sm:grid-cols-3 gap-3 pt-1">
+          <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
+            <input
+              type="checkbox"
+              checked={allConnectedPlatforms}
+              onChange={(e) => setAllConnectedPlatforms(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+            />
+            <span className="text-xs text-slate-700 leading-relaxed">
+              <strong className="text-slate-900 block">
+                Post to all connected apps (Auto-sync)
+              </strong>
+              Automatically publishes to every blog &amp; social app you connect now or later, and
+              skips unconnected apps.
+            </span>
+          </label>
+
           <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
             <input
               type="checkbox"
@@ -210,7 +256,7 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
             <span className="text-xs text-slate-700 leading-relaxed">
               <strong className="text-slate-900 block">Blog-first link sharing</strong>
               Publish full article to Blogger/WordPress first, then post Headline + 2-line teaser +
-              live Blog link on selected social channels.
+              live Blog link on connected social channels.
             </span>
           </label>
 
@@ -222,27 +268,44 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
               className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
             />
             <span className="text-xs text-slate-700 leading-relaxed">
-              <strong className="text-slate-900 block">Auto-attach copyright-free photo</strong>
-              Automatically match &amp; attach a public-domain / Creative Commons image to every
-              scheduled post.
+              <strong className="text-slate-900 block">
+                Auto-attach copyright-free photo (Optional)
+              </strong>
+              Automatically attaches a public-domain / Creative Commons image across connected blogs
+              and social channels (uncheck for text + link only).
             </span>
           </label>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-600 mr-1">Target Channels:</span>
+            <span className="text-xs font-medium text-slate-600 mr-1">
+              {allConnectedPlatforms ? 'Active Connected Apps:' : 'Target Connected Channels:'}
+            </span>
             {ALL_PLATFORMS.map((p) => {
-              const active = targetPlatforms.includes(p);
+              const isConnected = connectedPlatforms.includes(p);
+              const active = allConnectedPlatforms
+                ? isConnected
+                : isConnected && targetPlatforms.includes(p);
               return (
                 <button
                   key={p}
                   type="button"
+                  disabled={!isConnected || allConnectedPlatforms}
                   onClick={() => togglePlatform(p)}
+                  title={
+                    isConnected
+                      ? allConnectedPlatforms
+                        ? 'Included automatically because this app is connected'
+                        : 'Click to toggle this connected channel'
+                      : 'Not connected in Connections'
+                  }
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      : isConnected
+                        ? 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        : 'bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed'
                   }`}
                 >
                   <PlatformIcon platform={p} className="w-3.5 h-3.5" />
@@ -254,7 +317,11 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
 
           <button
             type="submit"
-            disabled={creating || targetPlatforms.length === 0}
+            disabled={
+              creating ||
+              (!allConnectedPlatforms &&
+                targetPlatforms.filter((p) => connectedPlatforms.includes(p)).length === 0)
+            }
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
@@ -350,9 +417,17 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
                       <span className="break-words">
                         Channels:{' '}
-                        {sched.targetPlatforms
-                          .map((p) => PLATFORM_META[p]?.shortName ?? p)
-                          .join(', ')}
+                        {sched.allConnectedPlatforms
+                          ? `All connected apps (${
+                              connectedPlatforms.length > 0
+                                ? connectedPlatforms
+                                    .map((p) => PLATFORM_META[p]?.shortName ?? p)
+                                    .join(', ')
+                                : 'none connected yet'
+                            })`
+                          : sched.targetPlatforms
+                              .map((p) => PLATFORM_META[p]?.shortName ?? p)
+                              .join(', ')}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>Next run: {formatShortTime(sched.nextRunAt)}</span>
