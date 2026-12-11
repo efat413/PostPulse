@@ -49,6 +49,8 @@ export interface GeneratedContentBundle {
   xThread: string[];
   linkedinPost: string;
   threadsPost: string;
+  mastodonPost?: string;
+  telegramPost?: string;
   socialTeaser?: string;
   researchSummary: string;
   imagePrompt?: string;

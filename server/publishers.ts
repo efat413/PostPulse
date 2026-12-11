@@ -211,6 +211,8 @@ export function buildBlogLinkedSocialContent(
     xPost: fitTextWithTrailingLink(headline, teaser, 'Read:', blogUrl, 280),
     xThread: xThreadBase,
     threadsPost: fitTextWithTrailingLink(headline, teaser, 'Read full story:', blogUrl, 500),
+    mastodonPost: fitTextWithTrailingLink(headline, teaser, 'Read full story:', blogUrl, 500),
+    telegramPost: `${longFormBase}${tagsLine ? `\n\n${tagsLine}` : ''}`.slice(0, 4000),
   };
 }
 
@@ -1406,7 +1408,7 @@ async function publishSingleAccount(params: {
 
       const mastodonBody = (mediaId?: string) =>
         JSON.stringify({
-          status: content.threadsPost.slice(0, 500),
+          status: (content.mastodonPost || content.threadsPost).slice(0, 500),
           visibility: 'public',
           ...(mediaId ? { media_ids: [mediaId] } : {}),
         });
@@ -1501,7 +1503,10 @@ async function publishSingleAccount(params: {
         telegramParts.push(content.researchSummary);
         telegramParts.push(content.xPost);
       }
-      const telegramText = telegramParts.filter(Boolean).join('\n\n');
+      const telegramText =
+        !hasSocialTeaserFlow && content.telegramPost?.trim()
+          ? content.telegramPost.trim().slice(0, 4000)
+          : telegramParts.filter(Boolean).join('\n\n');
       const validPostImage = content.imageUrl ? validatePublicHttpsUrl(content.imageUrl) : null;
       const sendAsPhoto = Boolean(validPostImage && telegramText.length <= 1024);
       const { response, rateLimitRemaining, rateLimitResetAt } = await fetchWithRateLimitRetry(

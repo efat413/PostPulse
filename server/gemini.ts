@@ -458,6 +458,8 @@ interface CombinedContentDraft {
   xThread: string[];
   linkedinPost: string;
   threadsPost: string;
+  mastodonPost: string;
+  telegramPost: string;
   socialTeaser: string;
 }
 
@@ -653,7 +655,9 @@ Output requirements:
 14. xThread: Array of 3 connected thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3.
 15. linkedinPost: Thoughtful professional LinkedIn post (110-180 words) highlighting key industry takeaways.
 16. threadsPost: Conversational Meta Threads update strictly <= 460 characters.
-17. socialTeaser: 1-2 engaging sentences (110-180 characters) highlighting the main hook to drive clicks to the full blog article.`;
+17. mastodonPost: Engaging Mastodon status update strictly <= 460 characters with 2-3 relevant hashtags.
+18. telegramPost: Formatted Telegram channel news broadcast (headline + 2-3 concise takeaway lines + key context, 250-700 characters).
+19. socialTeaser: 1-2 engaging sentences (110-180 characters) highlighting the main hook to drive clicks to the full blog article.`;
 
     const step2 = await runPacedGeminiStep(
       'Step 2/2 (Article, SEO & Social Pack)',
@@ -684,6 +688,8 @@ Output requirements:
                 xThread: { type: Type.ARRAY, items: { type: Type.STRING } },
                 linkedinPost: { type: Type.STRING },
                 threadsPost: { type: Type.STRING },
+                mastodonPost: { type: Type.STRING },
+                telegramPost: { type: Type.STRING },
                 socialTeaser: { type: Type.STRING },
               },
               required: [
@@ -703,6 +709,8 @@ Output requirements:
                 'xThread',
                 'linkedinPost',
                 'threadsPost',
+                'mastodonPost',
+                'telegramPost',
                 'socialTeaser',
               ],
             },
@@ -799,6 +807,11 @@ Output requirements:
           : [],
         linkedinPost: (draft.linkedinPost || draft.facebookPost || chosenTopic).slice(0, 3000),
         threadsPost: (draft.threadsPost || draft.blueskyPost || chosenTopic).slice(0, 500),
+        mastodonPost: (draft.mastodonPost || draft.threadsPost || draft.blueskyPost || chosenTopic).slice(0, 500),
+        telegramPost: (
+          draft.telegramPost ||
+          [draft.seoTitle || chosenTopic, draft.researchSummary, draft.xPost].filter(Boolean).join('\n\n')
+        ).slice(0, 4000),
         socialTeaser: (
           draft.socialTeaser ||
           draft.researchSummary ||

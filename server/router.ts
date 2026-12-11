@@ -1595,6 +1595,12 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         if (typeof contentUpdate.threadsPost === 'string') {
           post.content.threadsPost = contentUpdate.threadsPost.slice(0, 500);
         }
+        if (typeof contentUpdate.mastodonPost === 'string') {
+          post.content.mastodonPost = contentUpdate.mastodonPost.slice(0, 500);
+        }
+        if (typeof contentUpdate.telegramPost === 'string') {
+          post.content.telegramPost = contentUpdate.telegramPost.slice(0, 4000);
+        }
         if (typeof contentUpdate.socialTeaser === 'string') {
           post.content.socialTeaser = contentUpdate.socialTeaser.slice(0, 320);
         }

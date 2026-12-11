@@ -37,12 +37,15 @@ interface ResearchStudioProps {
 
 const DRAFT_TABS: PlatformId[] = [
   'blogger',
+  'wordpress',
   'instagram',
   'bluesky',
   'facebook',
   'x',
   'linkedin',
   'threads',
+  'mastodon',
+  'telegram',
 ];
 
 export function ResearchStudio({
@@ -469,10 +472,12 @@ export function ResearchStudio({
             </div>
 
             <div className="p-4 sm:p-6">
-              {activeTab === 'blogger' && (
+              {(activeTab === 'blogger' || activeTab === 'wordpress') && (
                 <div className="space-y-4">
                   <p className="text-xs text-slate-500">
-                    Used for both Google Blogger and WordPress long-form article publishing.
+                    {activeTab === 'wordpress'
+                      ? 'WordPress REST API article draft (shared long-form SEO article with Google Blogger).'
+                      : 'Google Blogger SEO article draft (shared long-form SEO article with WordPress).'}
                   </p>
                   {previewMode === 'edit' ? (
                     <>
@@ -688,7 +693,7 @@ export function ResearchStudio({
               {activeTab === 'facebook' && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-500">
-                    <span>Facebook Page &amp; Telegram Broadcast Copy</span>
+                    <span>Facebook Page Post</span>
                     <span className="font-mono tabular-nums">
                       {draft.facebookPost.length} chars
                     </span>
@@ -826,7 +831,7 @@ export function ResearchStudio({
               {activeTab === 'threads' && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-500">
-                    <span>Meta Threads &amp; Mastodon Post</span>
+                    <span>Meta Threads Post</span>
                     <span
                       className={`font-mono tabular-nums ${
                         (draft.threadsPost ?? '').length > 500
@@ -855,6 +860,89 @@ export function ResearchStudio({
                       {draft.threadsPost}
                     </div>
                   )}
+                </div>
+              )}
+
+              {activeTab === 'mastodon' && (
+                <div className="space-y-3">
+                  {(() => {
+                    const mastodonText = draft.mastodonPost ?? draft.threadsPost ?? '';
+                    return (
+                      <>
+                        <div className="flex items-center justify-between text-xs text-slate-500">
+                          <span>Mastodon Status Update</span>
+                          <span
+                            className={`font-mono tabular-nums ${
+                              mastodonText.length > 500 ? 'text-red-600 font-semibold' : ''
+                            }`}
+                          >
+                            {mastodonText.length} / 500
+                          </span>
+                        </div>
+                        <progress
+                          value={Math.min(500, mastodonText.length)}
+                          max={500}
+                          className="w-full h-1.5 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-100 [&::-webkit-progress-value]:bg-blue-600 [&::-moz-progress-bar]:bg-blue-600"
+                        />
+                        {previewMode === 'edit' ? (
+                          <textarea
+                            rows={6}
+                            maxLength={500}
+                            value={mastodonText}
+                            onChange={(e) =>
+                              setDraft({ ...draft, mastodonPost: e.target.value })
+                            }
+                            className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        ) : (
+                          <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
+                            {mastodonText}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {activeTab === 'telegram' && (
+                <div className="space-y-3">
+                  {(() => {
+                    const telegramText =
+                      draft.telegramPost ??
+                      [draft.seoTitle, draft.researchSummary, draft.xPost]
+                        .filter(Boolean)
+                        .join('\n\n');
+                    return (
+                      <>
+                        <div className="flex items-center justify-between text-xs text-slate-500">
+                          <span>Telegram Channel Broadcast</span>
+                          <span
+                            className={`font-mono tabular-nums ${
+                              telegramText.length > 4000 ? 'text-red-600 font-semibold' : ''
+                            }`}
+                          >
+                            {telegramText.length} / 4000
+                          </span>
+                        </div>
+                        {previewMode === 'edit' ? (
+                          <textarea
+                            rows={8}
+                            maxLength={4000}
+                            value={telegramText}
+                            onChange={(e) =>
+                              setDraft({ ...draft, telegramPost: e.target.value })
+                            }
+                            className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        ) : (
+                          <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
+                            {telegramText}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>
