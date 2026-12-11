@@ -65,7 +65,6 @@ import {
   appendLog,
   createDefaultSiteConfig,
   getDatabaseStatus,
-  getDb,
   initDb,
   refreshDbFromD1,
   saveDb,
@@ -185,6 +184,29 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
+  function requireD1(
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ): void {
+    if (!isD1Configured()) {
+      res.status(503).json({
+        error:
+          'Cloudflare D1 database is not configured. Set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID or CLOUDFLARE_D1_DATABASE_NAME.',
+      });
+      return;
+    }
+    next();
+  }
+
+  async function loadSiteConfigLive(): Promise<SiteConfig> {
+    if (!isD1Configured()) {
+      return createDefaultSiteConfig();
+    }
+    const db = await refreshDbFromD1();
+    return db.siteConfig;
+  }
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -193,15 +215,16 @@ async function startServer() {
     });
   });
 
-  // --- Dynamic Site Config & Icon/Favicon (Public Read) ---
+  // --- Dynamic Site Config & Icon/Favicon (Public Read from Cloudflare D1) ---
   app.get('/api/site-config', asyncHandler(async (_req, res) => {
-    const db = await refreshDbFromD1().catch(() => getDb());
-    res.json({ siteConfig: db.siteConfig });
+    res.setHeader('Cache-Control', 'no-store');
+    const siteConfig = await loadSiteConfigLive();
+    res.json({ siteConfig });
   }));
 
   const serveSiteIcon = asyncHandler(async (req, res) => {
-    const db = await refreshDbFromD1().catch(() => getDb());
-    const icon = decodeSiteIconForResponse(db.siteConfig.siteIconDataUrl);
+    const siteConfig = await loadSiteConfigLive().catch(() => createDefaultSiteConfig());
+    const icon = decodeSiteIconForResponse(siteConfig.siteIconDataUrl);
     const isDownload = req.query.download === '1' || req.query.download === 'true';
 
     res.setHeader('Content-Type', icon.contentType);
@@ -214,7 +237,7 @@ async function startServer() {
 
     if (isDownload) {
       const safeBase =
-        (db.siteConfig.appName || 'site-icon')
+        (siteConfig.appName || 'site-icon')
           .toLowerCase()
           .replace(/[^a-z0-9_-]+/g, '-')
           .replace(/^-+|-+$/g, '') || 'site-icon';
@@ -232,30 +255,30 @@ async function startServer() {
 
   // --- Technical SEO Routes (robots.txt, sitemap.xml, site.webmanifest) ---
   app.get('/robots.txt', asyncHandler(async (req, res) => {
-    const db = await refreshDbFromD1().catch(() => getDb());
-    const { origin } = resolveSiteOrigin(req, db.siteConfig);
+    const siteConfig = await loadSiteConfigLive();
+    const { origin } = resolveSiteOrigin(req, siteConfig);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
-    res.send(buildRobotsTxt(origin, db.siteConfig));
+    res.send(buildRobotsTxt(origin, siteConfig));
   }));
 
   app.get('/sitemap.xml', asyncHandler(async (req, res) => {
-    const db = await refreshDbFromD1().catch(() => getDb());
-    const { origin, canonicalUrl } = resolveSiteOrigin(req, db.siteConfig);
+    const siteConfig = await loadSiteConfigLive();
+    const { origin, canonicalUrl } = resolveSiteOrigin(req, siteConfig);
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
-    res.send(buildSitemapXml(origin, canonicalUrl, db.siteConfig));
+    res.send(buildSitemapXml(origin, canonicalUrl, siteConfig));
   }));
 
   app.get('/site.webmanifest', asyncHandler(async (_req, res) => {
-    const db = await refreshDbFromD1().catch(() => getDb());
+    const siteConfig = await loadSiteConfigLive();
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
-    res.json(buildWebManifest(db.siteConfig));
+    res.json(buildWebManifest(siteConfig));
   }));
 
   // --- Authentication Routes ---
-  app.post('/api/auth/register', asyncHandler(async (req, res) => {
+  app.post('/api/auth/register', requireD1, asyncHandler(async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const displayName =
@@ -270,7 +293,7 @@ async function startServer() {
       return;
     }
 
-    const db = await refreshDbFromD1(true).catch(() => getDb());
+    const db = await refreshDbFromD1();
     const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
     if (
       (envEmail && email === envEmail) ||
@@ -308,7 +331,7 @@ async function startServer() {
     });
   }));
 
-  app.post('/api/auth/login', asyncHandler(async (req, res) => {
+  app.post('/api/auth/login', requireD1, asyncHandler(async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -319,7 +342,7 @@ async function startServer() {
 
     const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
     const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
-    const db = await refreshDbFromD1(true).catch(() => getDb());
+    const db = await refreshDbFromD1();
 
     const isEnvAdminEmail = envEmail.length > 0 && email === envEmail;
     const isClaimedAdminEmail =
@@ -383,9 +406,9 @@ async function startServer() {
   });
 
   // --- Multi-Account Social & Blog Connections Routes ---
-  app.get('/api/connections', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/connections', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const userConns = db.connections
       .filter((c) => c.userId === userId)
       .sort((a, b) => {
@@ -407,7 +430,7 @@ async function startServer() {
     }));
 
     res.json({ connections: summaries });
-  });
+  }));
 
   app.post('/api/connections', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const platform = req.body?.platform as PlatformId;
@@ -417,7 +440,7 @@ async function startServer() {
     }
 
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const existingForPlatform = db.connections.filter(
       (c) => c.userId === userId && c.platform === platform
     );
@@ -494,7 +517,7 @@ async function startServer() {
   app.put('/api/connections/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const connId = req.params.id;
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const existing = db.connections.find((c) => c.id === connId && c.userId === userId);
     if (!existing) {
       res.status(404).json({ error: 'Connection account not found.' });
@@ -649,7 +672,7 @@ async function startServer() {
   app.post('/api/connections/:id/ping', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const connId = req.params.id;
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const existing = db.connections.find((c) => c.id === connId && c.userId === userId);
     if (!existing) {
       res.status(404).json({ error: 'Connection account not found.' });
@@ -740,7 +763,7 @@ async function startServer() {
     }
 
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const recentUserTopics = db.posts
       .filter((p) => p.userId === userId)
       .slice(0, 15)
@@ -811,12 +834,12 @@ async function startServer() {
   }));
 
   // --- Post History & Publishing Routes ---
-  app.get('/api/posts', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/posts', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const posts = db.posts.filter((p) => p.userId === userId).slice(0, 100);
     res.json({ posts });
-  });
+  }));
 
   app.patch('/api/posts/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
@@ -937,7 +960,7 @@ async function startServer() {
       return;
     }
 
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const post = db.posts.find((p) => p.id === postId && p.userId === userId);
     if (!post) {
       res.status(404).json({ error: 'Post not found.' });
@@ -1066,12 +1089,12 @@ async function startServer() {
   }));
 
   // --- 24-Hour Automated Daily Scheduler Routes ---
-  app.get('/api/schedules', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/schedules', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const schedules = db.schedules.filter((s) => s.userId === userId);
     res.json({ schedules });
-  });
+  }));
 
   app.post('/api/schedules', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
@@ -1163,7 +1186,7 @@ async function startServer() {
   app.post('/api/schedules/:id/run', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const schedId = req.params.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const schedule = db.schedules.find((s) => s.id === schedId && s.userId === userId);
     if (!schedule) {
       res.status(404).json({ error: 'Schedule not found.' });
@@ -1197,7 +1220,7 @@ async function startServer() {
   }));
 
   // --- Cron Job Endpoint ---
-  app.post('/api/cron/run', asyncHandler(async (req, res) => {
+  app.post('/api/cron/run', requireD1, asyncHandler(async (req, res) => {
     const cronSecret = process.env.CRON_SECRET?.trim();
     const authHeader = req.headers.authorization ?? '';
 
@@ -1231,76 +1254,15 @@ async function startServer() {
   }));
 
   // --- Activity & Rate-Limit Logs ---
-  app.get('/api/logs', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/logs', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
-    const db = getDb();
+    const db = await refreshDbFromD1();
     const logs = db.logs.filter((l) => l.userId === userId).slice(0, 150);
     res.json({ logs });
-  });
+  }));
 
   // --- Admin Backend Console & Dynamic CMS Routes ---
-  app.get('/api/admin/status', asyncHandler(async (_req, res) => {
-    const db = await refreshDbFromD1().catch(() => getDb());
-    const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
-    const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
-    const envLocked = envPass.length > 0;
-    const configured = envLocked || db.adminCredential !== null;
-    const rawEmail = envLocked ? envEmail || null : db.adminCredential?.email ?? null;
-    let claimedEmailHint: string | null = null;
-    if (rawEmail) {
-      const [localPart, domainPart] = rawEmail.split('@');
-      claimedEmailHint =
-        localPart && domainPart
-          ? `${localPart.slice(0, 2)}***@${domainPart}`
-          : '***';
-    }
-    res.json({ configured, envLocked, claimedEmailHint });
-  }));
-
-  app.post('/api/admin/claim', asyncHandler(async (req, res) => {
-    const db = await refreshDbFromD1(true).catch(() => getDb());
-    const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
-    if (envPass.length > 0) {
-      res.status(403).json({
-        error: 'Admin passcode is managed by environment secrets. Use Login.',
-      });
-      return;
-    }
-    if (db.adminCredential !== null) {
-      res.status(403).json({
-        error: 'Admin workspace has already been claimed. Please sign in.',
-      });
-      return;
-    }
-
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    if (!isValidEmail(email)) {
-      res.status(400).json({ error: 'Please enter a valid admin email address.' });
-      return;
-    }
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({ error: 'Admin password must be 8 to 128 characters.' });
-      return;
-    }
-
-    const passwordHash = hashPassword(password);
-    const claimedAt = new Date().toISOString();
-
-    await saveDb((draft) => {
-      if (!draft.adminCredential) {
-        draft.adminCredential = { email, passwordHash, claimedAt };
-      }
-    });
-
-    const adminUser = await ensureAdminWorkspaceUser(email);
-    const adminToken = signAdminToken(email);
-    const token = signSessionToken(adminUser);
-    res.status(201).json({ adminToken, email, token, user: toPublicUser(adminUser) });
-  }));
-
-  app.post('/api/admin/login', asyncHandler(async (req, res) => {
+  app.post('/api/admin/login', requireD1, asyncHandler(async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -1329,16 +1291,22 @@ async function startServer() {
       return;
     }
 
-    const db = await refreshDbFromD1(true).catch(() => getDb());
-    if (!db.adminCredential) {
-      res.status(404).json({ error: 'No admin account claimed yet. Set initial admin access.' });
-      return;
-    }
+    const db = await refreshDbFromD1();
+    const matchedAdminCred =
+      db.adminCredential !== null &&
+      db.adminCredential.email === email &&
+      verifyPassword(password, db.adminCredential.passwordHash);
 
-    if (
-      db.adminCredential.email !== email ||
-      !verifyPassword(password, db.adminCredential.passwordHash)
-    ) {
+    const matchedAdminUser = db.users.find(
+      (u) =>
+        u.email === email &&
+        u.role === 'admin' &&
+        u.approvalStatus === 'approved' &&
+        Boolean(u.passwordHash) &&
+        verifyPassword(password, u.passwordHash!)
+    );
+
+    if (!matchedAdminCred && !matchedAdminUser) {
       res.status(401).json({ error: 'Invalid admin email or password.' });
       return;
     }
@@ -1352,8 +1320,7 @@ async function startServer() {
     });
   }));
 
-  app.put('/api/admin/site-config', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
-    await refreshDbFromD1().catch(() => {});
+  app.put('/api/admin/site-config', requireD1, requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
     if (req.body?.reset === true) {
       const defaults = createDefaultSiteConfig();
       await saveDb((draft) => {
@@ -1567,14 +1534,13 @@ async function startServer() {
     res.json({ siteConfig: updatedConfig });
   }));
 
-  app.post('/api/admin/workspace-session', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
+  app.post('/api/admin/workspace-session', requireD1, requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
     const adminEmail = (req.adminEmail ?? '').trim().toLowerCase();
     if (!adminEmail) {
       res.status(400).json({ error: 'Admin email is unavailable in session.' });
       return;
     }
 
-    await refreshDbFromD1().catch(() => {});
     try {
       const adminUser = await ensureAdminWorkspaceUser(adminEmail);
       const token = signSessionToken(adminUser);
@@ -1586,8 +1552,7 @@ async function startServer() {
     }
   }));
 
-  app.patch('/api/admin/users/:id/approval', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
-    await refreshDbFromD1().catch(() => {});
+  app.patch('/api/admin/users/:id/approval', requireD1, requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
     const targetUserId = req.params.id;
     const statusInput = req.body?.approvalStatus as UserApprovalStatus;
     if (!['pending', 'approved', 'rejected'].includes(statusInput)) {
@@ -1612,7 +1577,7 @@ async function startServer() {
     res.json({ user: toPublicUser(updatedUser) });
   }));
 
-  app.post('/api/admin/users/:id/reset-password', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
+  app.post('/api/admin/users/:id/reset-password', requireD1, requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
     const targetUserId = req.params.id;
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
@@ -1621,7 +1586,7 @@ async function startServer() {
       return;
     }
 
-    const db = await refreshDbFromD1().catch(() => getDb());
+    const db = await refreshDbFromD1();
     const existing = db.users.find((u) => u.id === targetUserId);
     if (!existing) {
       res.status(404).json({ error: 'User not found.' });
@@ -1629,7 +1594,7 @@ async function startServer() {
     }
     if (existing.role === 'admin') {
       res.status(403).json({
-        error: 'Administrator credentials are managed via environment secrets or admin setup.',
+        error: 'Administrator credentials are managed via environment secrets or database configuration.',
       });
       return;
     }
@@ -1697,7 +1662,7 @@ async function startServer() {
         configured: false,
         ok: false,
         latencyMs: 0,
-        message: 'Cloudflare D1 secrets not configured (running in memory fallback).',
+        message: 'Cloudflare D1 secrets not configured.',
         checkedAt,
       });
     }
@@ -1828,8 +1793,8 @@ async function startServer() {
     res.json({ items, checkedAt });
   }));
 
-  app.get('/api/admin/overview', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
-    const db = await refreshDbFromD1(true).catch(() => getDb());
+  app.get('/api/admin/overview', requireD1, requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
+    const db = await refreshDbFromD1();
     const geminiSlots = getConfiguredGeminiKeys().length;
     const pendingUsers = db.users.filter((u) => u.approvalStatus === 'pending').length;
 
@@ -1849,7 +1814,7 @@ async function startServer() {
           encryptionKeyMode: process.env.ENCRYPTION_KEY?.trim() ? 'env' : 'ephemeral-memory',
           sessionSecretMode: process.env.SESSION_SECRET?.trim() ? 'env' : 'ephemeral-memory',
           cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
-          adminPasscodeMode: process.env.ADMIN_PASSCODE?.trim() ? 'env' : 'claimed-scrypt',
+          adminPasscodeMode: process.env.ADMIN_PASSCODE?.trim() ? 'env' : 'database',
         },
       },
       counts: {
@@ -1966,10 +1931,13 @@ async function startServer() {
     });
 
     app.get('/', asyncHandler(async (req, res) => {
-      const db = await refreshDbFromD1().catch(() => getDb());
-      const { origin, canonicalUrl } = resolveSiteOrigin(req, db.siteConfig);
+      const siteConfig = await loadSiteConfigLive().catch((err) => {
+        console.error('Failed to load site config from D1 for HTML SSR:', err);
+        return createDefaultSiteConfig();
+      });
+      const { origin, canonicalUrl } = resolveSiteOrigin(req, siteConfig);
       const rawHtml = await fs.readFile(path.resolve(process.cwd(), 'index.html'), 'utf8');
-      const withSeo = injectSeoIntoHtml(rawHtml, db.siteConfig, origin, canonicalUrl);
+      const withSeo = injectSeoIntoHtml(rawHtml, siteConfig, origin, canonicalUrl);
       const transformed = await vite.transformIndexHtml(req.originalUrl, withSeo);
       res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(transformed);
     }));
@@ -1980,9 +1948,12 @@ async function startServer() {
     const distIndexHtml = await fs.readFile(path.join(distDir, 'index.html'), 'utf8');
     app.use(express.static(distDir, { index: false }));
     app.get('/{*path}', asyncHandler(async (req, res) => {
-      const db = await refreshDbFromD1().catch(() => getDb());
-      const { origin, canonicalUrl } = resolveSiteOrigin(req, db.siteConfig);
-      const withSeo = injectSeoIntoHtml(distIndexHtml, db.siteConfig, origin, canonicalUrl);
+      const siteConfig = await loadSiteConfigLive().catch((err) => {
+        console.error('Failed to load site config from D1 for HTML SSR:', err);
+        return createDefaultSiteConfig();
+      });
+      const { origin, canonicalUrl } = resolveSiteOrigin(req, siteConfig);
+      const withSeo = injectSeoIntoHtml(distIndexHtml, siteConfig, origin, canonicalUrl);
       res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(withSeo);
     }));
   }

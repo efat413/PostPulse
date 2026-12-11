@@ -176,6 +176,7 @@ export function renderDynamicSeoHead(
   const structuredJson = JSON.stringify(
     buildStructuredDataObject(siteConfig, origin, canonicalUrl)
   ).replace(/</g, '\\u003c');
+  const siteConfigJson = JSON.stringify(siteConfig).replace(/</g, '\\u003c');
 
   const lines: string[] = [
     `<title>${escapeHtml(title)}</title>`,
@@ -217,6 +218,7 @@ export function renderDynamicSeoHead(
     `<meta name="twitter:image" content="${escapeHtml(ogImageUrl)}" />`,
     `<meta name="twitter:image:alt" content="${escapeHtml(title)}" />`,
     `<script id="app-jsonld" type="application/ld+json">${structuredJson}</script>`,
+    `<script id="d1-site-config" type="application/json">${siteConfigJson}</script>`,
   ];
 
   return `<!-- SEO_META_START -->\n    ${lines.join('\n    ')}\n    <!-- SEO_META_END -->`;

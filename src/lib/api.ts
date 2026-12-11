@@ -1,7 +1,6 @@
 import type {
   ActivityLog,
   AdminBackendOverview,
-  AdminStatus,
   AutomationSchedule,
   ConnectionPingResult,
   ConnectionSummary,
@@ -37,7 +36,7 @@ async function requestJson<T>(
     reqHeaders.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(url, { ...rest, headers: reqHeaders });
+  const res = await fetch(url, { cache: 'no-store', ...rest, headers: reqHeaders });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const message = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
@@ -235,20 +234,6 @@ export const api = {
   },
   getLogs(token: string) {
     return requestJson<{ logs: ActivityLog[] }>('/api/logs', { token });
-  },
-  getAdminStatus() {
-    return requestJson<AdminStatus>('/api/admin/status');
-  },
-  claimAdmin(payload: { email: string; password: string }) {
-    return requestJson<{
-      adminToken: string;
-      email: string;
-      token?: string;
-      user?: UserProfile;
-    }>('/api/admin/claim', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
   },
   loginAdmin(payload: { email: string; password: string }) {
     return requestJson<{

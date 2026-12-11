@@ -1,7 +1,7 @@
 export interface D1StatusSnapshot {
   configured: boolean;
   connected: boolean;
-  mode: 'cloudflare-d1' | 'memory-fallback';
+  mode: 'cloudflare-d1' | 'unconfigured';
   databaseName: string | null;
   databaseIdHint: string | null;
   lastSyncedAt: string | null;
@@ -59,7 +59,7 @@ export function getD1StatusSnapshot(): D1StatusSnapshot {
   return {
     configured,
     connected: configured && Boolean(activeId) && lastError === null,
-    mode: configured ? 'cloudflare-d1' : 'memory-fallback',
+    mode: configured ? 'cloudflare-d1' : 'unconfigured',
     databaseName: cfg.databaseName,
     databaseIdHint: maskId(activeId),
     lastSyncedAt,

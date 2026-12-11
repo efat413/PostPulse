@@ -321,7 +321,7 @@ export function AdminOverviewSection({
                 ) : (
                   <>
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>Memory Fallback (Set D1 Secrets)</span>
+                    <span>D1 Not Configured (Set D1 Secrets)</span>
                   </>
                 )}
               </dd>
@@ -381,7 +381,7 @@ export function AdminOverviewSection({
               <dd className="font-mono text-slate-900">
                 {overview.runtime.envStatus.adminPasscodeMode === 'env'
                   ? 'Environment Secret'
-                  : 'Claimed Admin Hash'}
+                  : 'Cloudflare D1'}
               </dd>
             </div>
           </dl>

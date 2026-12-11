@@ -12,7 +12,8 @@ import {
   publishWithFailover,
   sortPlatformsBlogFirst,
 } from './publishers.ts';
-import { appendLog, getDb, refreshDbFromD1, saveDb } from './store.ts';
+import { isD1Configured } from './d1.ts';
+import { appendLog, refreshDbFromD1, saveDb } from './store.ts';
 
 const runningScheduleIds = new Set<string>();
 
@@ -27,13 +28,14 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
   runningScheduleIds.add(schedule.id);
 
   try {
-    const db = getDb();
+    const db = await refreshDbFromD1();
+    const freshSchedule = db.schedules.find((s) => s.id === schedule.id) ?? schedule;
     const result = await researchAndGenerateBundle({
-      niche: schedule.niche,
-      topic: schedule.customKeywords || undefined,
-      customInstruction: schedule.customInstruction || undefined,
-      autoAttachFreeImage: schedule.autoAttachFreeImage !== false,
-      avoidTopics: schedule.recentTopics,
+      niche: freshSchedule.niche,
+      topic: freshSchedule.customKeywords || undefined,
+      customInstruction: freshSchedule.customInstruction || undefined,
+      autoAttachFreeImage: freshSchedule.autoAttachFreeImage !== false,
+      avoidTopics: freshSchedule.recentTopics,
     });
 
     if (result.failoverNotes.length > 0) {
@@ -51,12 +53,12 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       });
     }
 
-    const userConnections = db.connections.filter((c) => c.userId === schedule.userId);
+    const userConnections = db.connections.filter((c) => c.userId === freshSchedule.userId);
     const publishResults: PlatformPublishResult[] = [];
-    const useBlogFirst = schedule.publishBlogFirst !== false;
+    const useBlogFirst = freshSchedule.publishBlogFirst !== false;
     const orderedPlatforms = useBlogFirst
-      ? sortPlatformsBlogFirst(schedule.targetPlatforms)
-      : schedule.targetPlatforms;
+      ? sortPlatformsBlogFirst(freshSchedule.targetPlatforms)
+      : freshSchedule.targetPlatforms;
 
     let liveBlogUrl = result.content.blogPostUrl || '';
 
@@ -192,7 +194,10 @@ export async function runDueSchedules(userIdFilter?: string): Promise<{
   succeeded: number;
   failed: number;
 }> {
-  const db = await refreshDbFromD1().catch(() => getDb());
+  if (!isD1Configured()) {
+    return { processed: 0, succeeded: 0, failed: 0 };
+  }
+  const db = await refreshDbFromD1();
   const nowMs = Date.now();
   const due = db.schedules.filter((s) => {
     if (!s.active) return false;

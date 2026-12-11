@@ -567,7 +567,7 @@ export function AdminSystemSection({ overview, adminToken }: AdminSystemSectionP
                 ) : (
                   <>
                     <AlertCircle className="w-3.5 h-3.5" />
-                    <span>Memory Fallback (D1 Secrets Unset)</span>
+                    <span>D1 Not Configured (Set D1 Secrets)</span>
                   </>
                 )}
               </span>
@@ -591,7 +591,7 @@ export function AdminSystemSection({ overview, adminToken }: AdminSystemSectionP
                 <dd className="font-mono text-slate-900">
                   {db?.mode === 'cloudflare-d1'
                     ? 'cloudflare-d1 (HTTP SQL API)'
-                    : 'memory-fallback (ephemeral)'}
+                    : 'unconfigured (D1 secrets required)'}
                 </dd>
               </div>
               <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">

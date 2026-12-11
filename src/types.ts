@@ -227,12 +227,6 @@ export interface SystemKeyPingItem {
   checkedAt: string;
 }
 
-export interface AdminStatus {
-  configured: boolean;
-  envLocked: boolean;
-  claimedEmailHint: string | null;
-}
-
 export interface AdminBackendOverview {
   adminEmail: string;
   runtime: {
@@ -245,7 +239,7 @@ export interface AdminBackendOverview {
     database: {
       configured: boolean;
       connected: boolean;
-      mode: 'cloudflare-d1' | 'memory-fallback';
+      mode: 'cloudflare-d1' | 'unconfigured';
       databaseName: string | null;
       databaseIdHint: string | null;
       lastSyncedAt: string | null;
@@ -257,7 +251,7 @@ export interface AdminBackendOverview {
       encryptionKeyMode: 'env' | 'ephemeral-memory';
       sessionSecretMode: 'env' | 'ephemeral-memory';
       cronSecretConfigured: boolean;
-      adminPasscodeMode: 'env' | 'claimed-scrypt';
+      adminPasscodeMode: 'env' | 'database';
     };
   };
   counts: {

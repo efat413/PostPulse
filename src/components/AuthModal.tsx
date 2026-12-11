@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, KeyRound, Shield, UserPlus, X } from 'lucide-react';
+import { CheckCircle2, KeyRound, UserPlus, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { AdminStatus, UserProfile } from '../types';
+import type { UserProfile } from '../types';
 import { BrandLogo } from './BrandLogo';
 
 export type AuthModalTab = 'login' | 'register';
@@ -24,28 +24,21 @@ export function AuthModal({
   onAuthenticated,
 }: AuthModalProps) {
   const [tab, setTab] = useState<AuthModalTab>(initialTab);
-  const [setupMode, setSetupMode] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [adminStatus, setAdminStatus] = useState<AdminStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
-    setSetupMode(false);
     setError(null);
     setPendingNotice(null);
   }, [initialTab, open]);
 
   useEffect(() => {
     if (!open) return;
-    void api
-      .getAdminStatus()
-      .then((res) => setAdminStatus(res))
-      .catch(() => {});
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -56,26 +49,12 @@ export function AuthModal({
 
   if (!open) return null;
 
-  const canClaimInitialAdmin =
-    Boolean(adminStatus) && !adminStatus!.configured && !adminStatus!.envLocked;
-
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setPendingNotice(null);
     setLoading(true);
     try {
-      if (setupMode && canClaimInitialAdmin) {
-        const res = await api.claimAdmin({ email, password });
-        if (res.token && res.user) {
-          onAuthenticated(res.token, res.user, res.adminToken);
-          return;
-        }
-        const ws = await api.openAdminWorkspace(res.adminToken);
-        onAuthenticated(ws.token, ws.user, res.adminToken);
-        return;
-      }
-
       if (tab === 'register') {
         const res = await api.register({ email, password, displayName });
         if (res.pendingApproval || !res.token) {
@@ -118,11 +97,7 @@ export function AuthModal({
               id="auth-modal-title"
               className="text-base font-semibold text-slate-900 break-words"
             >
-              {setupMode
-                ? 'Initial Admin Setup'
-                : tab === 'register'
-                  ? `Register on ${appName}`
-                  : `Login to ${appName}`}
+              {tab === 'register' ? `Register on ${appName}` : `Login to ${appName}`}
             </h2>
           </div>
           <button
@@ -136,40 +111,38 @@ export function AuthModal({
         </div>
 
         {/* Clean 2-Tab Login / Register Switcher */}
-        {!setupMode && (
-          <div className="mt-5 grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
-            <button
-              type="button"
-              onClick={() => {
-                setTab('login');
-                setError(null);
-                setPendingNotice(null);
-              }}
-              className={`py-2 px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                tab === 'login'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Login
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('register');
-                setError(null);
-                setPendingNotice(null);
-              }}
-              className={`py-2 px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                tab === 'register'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Register
-            </button>
-          </div>
-        )}
+        <div className="mt-5 grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('login');
+              setError(null);
+              setPendingNotice(null);
+            }}
+            className={`py-2 px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              tab === 'login'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Login
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('register');
+              setError(null);
+              setPendingNotice(null);
+            }}
+            className={`py-2 px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              tab === 'register'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Register
+          </button>
+        </div>
 
         {pendingNotice ? (
           <div className="mt-6 space-y-4">
@@ -193,13 +166,7 @@ export function AuthModal({
           </div>
         ) : (
           <>
-            {setupMode ? (
-              <p className="mt-4 text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-3">
-                First-run preview setup: enter the initial administrator email and password. In
-                production on Cloudflare, set <span className="font-mono">ADMIN_EMAIL</span> and{' '}
-                <span className="font-mono">ADMIN_PASSCODE</span> in Secrets.
-              </p>
-            ) : tab === 'register' ? (
+            {tab === 'register' ? (
               <p className="mt-3 text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-3">
                 New member accounts require administrator approval before workspace access is
                 unlocked.
@@ -212,7 +179,7 @@ export function AuthModal({
             )}
 
             <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-              {!setupMode && tab === 'register' && (
+              {tab === 'register' && (
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
                     Full Name
@@ -267,9 +234,7 @@ export function AuthModal({
                 disabled={loading}
                 className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                {setupMode ? (
-                  <Shield className="w-4 h-4" />
-                ) : tab === 'register' ? (
+                {tab === 'register' ? (
                   <UserPlus className="w-4 h-4" />
                 ) : (
                   <KeyRound className="w-4 h-4" />
@@ -277,30 +242,11 @@ export function AuthModal({
                 <span>
                   {loading
                     ? 'Please wait...'
-                    : setupMode
-                      ? 'Set Admin Credentials & Sign In'
-                      : tab === 'register'
-                        ? 'Submit Registration'
-                        : 'Login'}
+                    : tab === 'register'
+                      ? 'Submit Registration'
+                      : 'Login'}
                 </span>
               </button>
-
-              {tab === 'login' && canClaimInitialAdmin && (
-                <div className="pt-2 border-t border-slate-200 text-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSetupMode((prev) => !prev);
-                      setError(null);
-                    }}
-                    className="text-xs font-medium text-slate-500 hover:text-blue-600 transition-colors"
-                  >
-                    {setupMode
-                      ? 'Back to standard login'
-                      : 'First-run preview? Claim initial admin access'}
-                  </button>
-                </div>
-              )}
             </form>
           </>
         )}

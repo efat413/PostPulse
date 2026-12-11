@@ -223,8 +223,23 @@ function upsertMetaTag(attrName: 'name' | 'property', key: string, content: stri
   el.setAttribute('content', content);
 }
 
+function getInitialSiteConfig(): SiteConfig {
+  try {
+    const el = document.getElementById('d1-site-config');
+    if (el?.textContent) {
+      const parsed = JSON.parse(el.textContent) as Partial<SiteConfig>;
+      if (parsed && typeof parsed === 'object') {
+        return { ...INITIAL_SITE_CONFIG, ...parsed };
+      }
+    }
+  } catch {
+    // Ignore malformed script tag and fall back to live API fetch
+  }
+  return INITIAL_SITE_CONFIG;
+}
+
 export default function App() {
-  const [siteConfig, setSiteConfig] = useState<SiteConfig>(INITIAL_SITE_CONFIG);
+  const [siteConfig, setSiteConfig] = useState<SiteConfig>(getInitialSiteConfig);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -400,16 +415,20 @@ export default function App() {
   }, [siteConfig.siteIconDataUrl, siteConfig.updatedAt]);
 
   const refreshAll = useCallback(async (activeToken: string) => {
-    const [connRes, postRes, schedRes, logRes] = await Promise.all([
+    const [connRes, postRes, schedRes, logRes, cfgRes] = await Promise.all([
       api.getConnections(activeToken),
       api.getPosts(activeToken),
       api.getSchedules(activeToken),
       api.getLogs(activeToken),
+      api.getSiteConfig().catch(() => null),
     ]);
     setConnections(connRes.connections);
     setPosts(postRes.posts);
     setSchedules(schedRes.schedules);
     setLogs(logRes.logs);
+    if (cfgRes?.siteConfig) {
+      setSiteConfig(cfgRes.siteConfig);
+    }
     setWorkspaceError(null);
     setActivePost((prev) => {
       if (!prev) return postRes.posts[0] ?? null;
@@ -447,7 +466,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [token, refreshAll, handleSignOut]);
+  }, [token, section, refreshAll, handleSignOut]);
 
   function handleAuthenticated(newToken: string, newUser: UserProfile, newAdminToken?: string) {
     setAuthModalOpen(false);

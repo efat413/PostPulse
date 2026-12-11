@@ -13,7 +13,6 @@ import {
 import { api, ApiError } from '../lib/api';
 import type {
   AdminBackendOverview,
-  AdminStatus,
   SiteConfig,
   UserApprovalStatus,
   UserProfile,
@@ -37,7 +36,6 @@ export function BackendAdminView({
   onSiteConfigUpdated,
   onOpenWorkspace,
 }: BackendAdminViewProps) {
-  const [status, setStatus] = useState<AdminStatus | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(initialAdminToken);
   const [overview, setOverview] = useState<AdminBackendOverview | null>(null);
 
@@ -84,10 +82,6 @@ export function BackendAdminView({
   }
 
   useEffect(() => {
-    void api
-      .getAdminStatus()
-      .then((res) => setStatus(res))
-      .catch(() => setError('Unable to check admin status.'));
     if (initialAdminToken) {
       setAdminToken(initialAdminToken);
       void loadOverview(initialAdminToken);
@@ -96,14 +90,10 @@ export function BackendAdminView({
 
   async function handleAdminSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!status) return;
     setError(null);
     setBusy(true);
     try {
-      const shouldClaim = !status.configured && !status.envLocked;
-      const res = shouldClaim
-        ? await api.claimAdmin({ email, password })
-        : await api.loginAdmin({ email, password });
+      const res = await api.loginAdmin({ email, password });
       setAdminToken(res.adminToken);
       setPassword('');
       await loadOverview(res.adminToken);
@@ -258,8 +248,6 @@ export function BackendAdminView({
   }
 
   if (!adminToken || !overview) {
-    const isFirstRunClaim = status ? !status.configured && !status.envLocked : false;
-
     return (
       <div className="max-w-lg mx-auto py-4 sm:py-8">
         <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-8 space-y-6">
@@ -270,23 +258,14 @@ export function BackendAdminView({
               </div>
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-900 break-words">
-                  {isFirstRunClaim ? 'Claim Admin Backend Access' : 'Admin Console Login'}
+                  Admin Console Login
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5 break-words">
-                  {isFirstRunClaim
-                    ? 'First-run setup: set your admin email and password to manage member approvals, edit site copy, and open your publishing studio.'
-                    : 'Sign in with your admin email and password to manage members, site text, and your publishing workspace.'}
+                  Sign in with your admin email and password to manage members, site text, and your publishing workspace.
                 </p>
               </div>
             </div>
           </div>
-
-          {status?.claimedEmailHint && (
-            <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
-              <span>Configured admin account</span>
-              <span className="font-mono text-slate-900 break-all">{status.claimedEmailHint}</span>
-            </div>
-          )}
 
           <form onSubmit={handleAdminSubmit} className="space-y-4">
             <div>
@@ -313,7 +292,7 @@ export function BackendAdminView({
                 minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={isFirstRunClaim ? 'Choose a password (min 8 chars)' : 'Enter admin password'}
+                placeholder="Enter admin password"
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
@@ -327,17 +306,11 @@ export function BackendAdminView({
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="submit"
-                disabled={busy || !status}
+                disabled={busy}
                 className="flex-1 min-w-[200px] py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
               >
                 <KeyRound className="w-4 h-4 shrink-0" />
-                <span>
-                  {busy
-                    ? 'Verifying...'
-                    : isFirstRunClaim
-                      ? 'Set Admin Password & Open'
-                      : 'Sign In to Admin Console'}
-                </span>
+                <span>{busy ? 'Verifying...' : 'Sign In to Admin Console'}</span>
               </button>
               {onBack && (
                 <button

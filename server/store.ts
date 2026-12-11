@@ -216,26 +216,15 @@ Workspace administrators reserve the right to approve, suspend, or manage member
   };
 }
 
-const emptyDb = (): DatabaseSchema => ({
-  users: [],
-  connections: [],
-  posts: [],
-  schedules: [],
-  logs: [],
-  adminCredential: null,
-  siteConfig: createDefaultSiteConfig(),
-});
-
-let cachedDb: DatabaseSchema | null = null;
 let writeChain: Promise<void> = Promise.resolve();
-let lastHydratedAtMs = 0;
-let inflightHydration: Promise<void> | null = null;
+let inflightHydration: Promise<DatabaseSchema> | null = null;
 
-function ensureMemoryInitialized(): DatabaseSchema {
-  if (!cachedDb) {
-    cachedDb = emptyDb();
+function requireD1ConfiguredOrThrow(): void {
+  if (!isD1Configured()) {
+    throw new Error(
+      'Cloudflare D1 database is not configured. Set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID or CLOUDFLARE_D1_DATABASE_NAME.'
+    );
   }
-  return cachedDb;
 }
 
 function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteConfig {
@@ -256,10 +245,8 @@ function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined):
     }
   }
 
-  if (Array.isArray(loadedSiteConfig.niches) && loadedSiteConfig.niches.length <= 8) {
-    loadedSiteConfig.niches = Array.from(
-      new Set([...loadedSiteConfig.niches, ...PREDEFINED_NICHES])
-    );
+  if (!Array.isArray(loadedSiteConfig.niches) || loadedSiteConfig.niches.length === 0) {
+    loadedSiteConfig.niches = [...PREDEFINED_NICHES];
   }
 
   if (Array.isArray(loadedSiteConfig.featureCards)) {
@@ -311,6 +298,7 @@ function safeParseJson<T>(raw: unknown, fallback: T): T {
 }
 
 async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
+  requireD1ConfiguredOrThrow();
   await ensureD1Schema();
 
   const [usersRes, adminRes, connRes, postsRes, schedRes, logsRes, cfgRes] = await Promise.all([
@@ -516,8 +504,18 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
   }));
 
   const cfgRow = cfgRes.results[0];
-  const parsedCfg = cfgRow ? safeParseJson<Partial<SiteConfig>>(cfgRow.config_json, {}) : null;
-  const siteConfig = normalizeLoadedSiteConfig(parsedCfg);
+  let siteConfig: SiteConfig;
+  if (cfgRow) {
+    const parsedCfg = safeParseJson<Partial<SiteConfig>>(cfgRow.config_json, {});
+    siteConfig = normalizeLoadedSiteConfig(parsedCfg);
+  } else {
+    siteConfig = createDefaultSiteConfig();
+    await d1Query(
+      `INSERT OR IGNORE INTO site_config (id, config_json, updated_at)
+       VALUES (?, ?, ?)`,
+      ['default', JSON.stringify(siteConfig), siteConfig.updatedAt]
+    );
+  }
 
   const hydrated: DatabaseSchema = {
     users,
@@ -529,15 +527,15 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     siteConfig,
   };
 
-  cachedDb = hydrated;
-  lastHydratedAtMs = Date.now();
   markD1SyncSuccess();
   return hydrated;
 }
 
 export async function initDb(): Promise<void> {
   if (!isD1Configured()) {
-    ensureMemoryInitialized();
+    console.warn(
+      'Cloudflare D1 is not configured. Configure CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID or CLOUDFLARE_D1_DATABASE_NAME.'
+    );
     return;
   }
 
@@ -545,32 +543,23 @@ export async function initDb(): Promise<void> {
     await hydrateFromCloudflareD1();
   } catch (err) {
     markD1SyncError(err);
-    ensureMemoryInitialized();
     console.error('Cloudflare D1 initialization warning:', err);
   }
 }
 
-export async function refreshDbFromD1(force = false): Promise<DatabaseSchema> {
-  if (!isD1Configured()) {
-    return ensureMemoryInitialized();
-  }
+export async function refreshDbFromD1(): Promise<DatabaseSchema> {
+  requireD1ConfiguredOrThrow();
 
   // Wait for any queued writes before reading from D1
   await writeChain.catch(() => {});
 
-  const ageMs = Date.now() - lastHydratedAtMs;
-  if (!force && cachedDb && ageMs < 2500) {
-    return cachedDb;
-  }
-
   if (inflightHydration) {
-    await inflightHydration;
-    return ensureMemoryInitialized();
+    return inflightHydration;
   }
 
   inflightHydration = (async () => {
     try {
-      await hydrateFromCloudflareD1();
+      return await hydrateFromCloudflareD1();
     } catch (err) {
       markD1SyncError(err);
       throw err;
@@ -579,12 +568,7 @@ export async function refreshDbFromD1(force = false): Promise<DatabaseSchema> {
     }
   })();
 
-  await inflightHydration;
-  return ensureMemoryInitialized();
-}
-
-export function getDb(): DatabaseSchema {
-  return ensureMemoryInitialized();
+  return inflightHydration;
 }
 
 export function getDatabaseStatus(): D1StatusSnapshot {
@@ -787,21 +771,23 @@ async function persistDiffToD1(
     );
   }
 
-  lastHydratedAtMs = Date.now();
   markD1SyncSuccess();
 }
 
 export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<DatabaseSchema> {
+  requireD1ConfiguredOrThrow();
+
   const op = writeChain
     .catch(() => {})
     .then(async () => {
-      if (isD1Configured() && !cachedDb) {
-        await hydrateFromCloudflareD1().catch((err) => {
-          markD1SyncError(err);
-        });
+      let currentDb: DatabaseSchema;
+      try {
+        currentDb = await hydrateFromCloudflareD1();
+      } catch (err) {
+        markD1SyncError(err);
+        throw err;
       }
 
-      const currentDb = ensureMemoryInitialized();
       const before = buildRowMaps(currentDb);
       const nextDb = structuredClone(currentDb);
 
@@ -809,16 +795,13 @@ export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<Da
         mutator(nextDb);
       }
 
-      if (isD1Configured()) {
-        try {
-          await persistDiffToD1(before, nextDb);
-        } catch (err) {
-          markD1SyncError(err);
-          throw err;
-        }
+      try {
+        await persistDiffToD1(before, nextDb);
+      } catch (err) {
+        markD1SyncError(err);
+        throw err;
       }
 
-      cachedDb = nextDb;
       return nextDb;
     });
 

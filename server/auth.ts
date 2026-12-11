@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { getDb, refreshDbFromD1, type StoredUser } from './store.ts';
+import { isD1Configured } from './d1.ts';
+import { refreshDbFromD1, type StoredUser } from './store.ts';
 
 const fallbackSessionSecret = crypto.randomBytes(32);
 
@@ -79,8 +80,15 @@ export async function requireAuth(
       return;
     }
 
-    await refreshDbFromD1().catch(() => {});
-    const db = getDb();
+    if (!isD1Configured()) {
+      res.status(503).json({
+        error:
+          'Cloudflare D1 database is not configured. Set Cloudflare D1 secrets to authenticate.',
+      });
+      return;
+    }
+
+    const db = await refreshDbFromD1();
     const user = db.users.find((u) => u.id === payload.uid);
     if (!user) {
       res.status(401).json({ error: 'User account not found.' });
