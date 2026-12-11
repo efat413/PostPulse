@@ -599,8 +599,10 @@ export function AdminSystemSection({
                 <dt className="text-slate-500">Storage Mode</dt>
                 <dd className="font-mono text-slate-900">
                   {db?.mode === 'cloudflare-d1'
-                    ? 'cloudflare-d1 (HTTP SQL API)'
-                    : 'unconfigured (D1 secrets required)'}
+                    ? db?.transport === 'binding'
+                      ? 'cloudflare-d1 (Native Worker D1 Binding)'
+                      : 'cloudflare-d1 (HTTP SQL API)'
+                    : 'unconfigured (D1 binding or secrets required)'}
                 </dd>
               </div>
               <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">

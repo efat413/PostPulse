@@ -1,4 +1,4 @@
-import type { Request } from 'express';
+import type { Request as ExpressRequest } from 'express';
 import type { SiteConfig } from '../src/types.ts';
 import { decodeSiteIconForResponse } from './icon.ts';
 
@@ -33,7 +33,50 @@ function normalizeHttpUrl(raw: string | undefined | null): string | null {
   }
 }
 
-export function resolveSiteOrigin(req: Request, siteConfig: SiteConfig): {
+export function resolveSiteOriginFromRequest(
+  request: Request,
+  siteConfig: SiteConfig
+): {
+  origin: string;
+  canonicalUrl: string;
+} {
+  const configuredCanonical = normalizeHttpUrl(siteConfig.canonicalUrl);
+  if (configuredCanonical) {
+    const u = new URL(configuredCanonical);
+    return {
+      origin: u.origin,
+      canonicalUrl: `${configuredCanonical}/`,
+    };
+  }
+
+  const envAppUrl = normalizeHttpUrl(process.env.APP_URL);
+  if (envAppUrl) {
+    const u = new URL(envAppUrl);
+    return {
+      origin: u.origin,
+      canonicalUrl: `${envAppUrl}/`,
+    };
+  }
+
+  const url = new URL(request.url);
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const proto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? forwardedProto
+      : url.protocol.replace(':', '') || 'https';
+  const host =
+    request.headers.get('x-forwarded-host')?.split(',')[0]?.trim() ||
+    request.headers.get('host') ||
+    url.host ||
+    'localhost:3000';
+  const origin = `${proto}://${host}`;
+  return {
+    origin,
+    canonicalUrl: `${origin}/`,
+  };
+}
+
+export function resolveSiteOrigin(req: ExpressRequest, siteConfig: SiteConfig): {
   origin: string;
   canonicalUrl: string;
 } {

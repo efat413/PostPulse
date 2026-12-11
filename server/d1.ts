@@ -2,10 +2,31 @@ export interface D1StatusSnapshot {
   configured: boolean;
   connected: boolean;
   mode: 'cloudflare-d1' | 'unconfigured';
+  transport: 'binding' | 'http-api' | 'none';
   databaseName: string | null;
   databaseIdHint: string | null;
   lastSyncedAt: string | null;
   lastError: string | null;
+}
+
+export interface D1PreparedStatementBinding {
+  bind(...values: Array<string | number | null>): {
+    all<T = Record<string, unknown>>(): Promise<{
+      results?: T[];
+      success?: boolean;
+      error?: string;
+    }>;
+    run?(): Promise<{ success?: boolean; error?: string }>;
+  };
+  all<T = Record<string, unknown>>(): Promise<{
+    results?: T[];
+    success?: boolean;
+    error?: string;
+  }>;
+}
+
+export interface D1DatabaseBinding {
+  prepare(query: string): D1PreparedStatementBinding;
 }
 
 export interface D1Config {
@@ -20,14 +41,31 @@ export interface D1QueryResult<T = Record<string, unknown>> {
   success: boolean;
 }
 
+let activeD1Binding: D1DatabaseBinding | null = null;
+let activeBindingName = 'DB';
 let resolvedDatabaseId: string | null = null;
 let resolvedDatabaseKey: string | null = null;
 let lastSyncedAt: string | null = null;
 let lastError: string | null = null;
 let schemaInitializedForDbId: string | null = null;
 
+export function setD1Binding(db: D1DatabaseBinding | null, bindingName = 'DB'): void {
+  activeD1Binding = db;
+  activeBindingName = bindingName || 'DB';
+}
+
+export function syncWorkerEnv(env: Record<string, unknown>): void {
+  if (typeof process === 'undefined' || !process.env) return;
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === 'string') {
+      process.env[key] = value;
+    }
+  }
+}
+
 function maskId(id: string | null): string | null {
   if (!id) return null;
+  if (id.startsWith('binding:')) return id;
   if (id.length <= 8) return '••••';
   return `${id.slice(0, 6)}••••${id.slice(-4)}`;
 }
@@ -47,21 +85,28 @@ export function getD1ConfigFromEnv(): D1Config {
 }
 
 export function isD1Configured(): boolean {
+  if (activeD1Binding) {
+    return true;
+  }
   const cfg = getD1ConfigFromEnv();
   return Boolean(cfg.accountId && cfg.apiToken && (cfg.databaseId || cfg.databaseName));
 }
 
 export function getD1StatusSnapshot(): D1StatusSnapshot {
   const cfg = getD1ConfigFromEnv();
+  const hasBinding = Boolean(activeD1Binding);
   const configured = isD1Configured();
-  const activeId = cfg.databaseId || resolvedDatabaseId;
+  const activeId = hasBinding
+    ? `binding:${activeBindingName}`
+    : cfg.databaseId || resolvedDatabaseId;
 
   return {
     configured,
     connected: configured && Boolean(activeId) && lastError === null,
     mode: configured ? 'cloudflare-d1' : 'unconfigured',
-    databaseName: cfg.databaseName,
-    databaseIdHint: maskId(activeId),
+    transport: hasBinding ? 'binding' : configured ? 'http-api' : 'none',
+    databaseName: cfg.databaseName || (hasBinding ? `D1 Binding (${activeBindingName})` : null),
+    databaseIdHint: hasBinding ? `Worker Binding (${activeBindingName})` : maskId(activeId),
     lastSyncedAt,
     lastError,
   };
@@ -106,9 +151,15 @@ async function cloudflareFetch<T>(
 }
 
 export async function resolveD1DatabaseId(): Promise<string> {
+  if (activeD1Binding) {
+    return `binding:${activeBindingName}`;
+  }
+
   const cfg = getD1ConfigFromEnv();
   if (!cfg.accountId || !cfg.apiToken) {
-    throw new Error('CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required for Cloudflare D1.');
+    throw new Error(
+      'Cloudflare D1 is not configured. Attach D1 Binding "DB" in Cloudflare Settings or set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.'
+    );
   }
 
   if (cfg.databaseId) {
@@ -170,6 +221,19 @@ export async function d1Query<T = Record<string, unknown>>(
   sql: string,
   params: Array<string | number | null> = []
 ): Promise<D1QueryResult<T>> {
+  if (activeD1Binding) {
+    const prepared = activeD1Binding.prepare(sql);
+    const statement = params.length > 0 ? prepared.bind(...params) : prepared;
+    const outcome = await statement.all<T>();
+    if (outcome?.success === false || outcome?.error) {
+      throw new Error(outcome.error || 'Cloudflare D1 binding query failed.');
+    }
+    return {
+      results: Array.isArray(outcome?.results) ? outcome.results : [],
+      success: true,
+    };
+  }
+
   const cfg = getD1ConfigFromEnv();
   const databaseId = await resolveD1DatabaseId();
 

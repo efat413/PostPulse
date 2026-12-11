@@ -1,0 +1,118 @@
+import {
+  setD1Binding,
+  syncWorkerEnv,
+  type D1DatabaseBinding,
+} from './server/d1.ts';
+import { handleAppRequest, loadSiteConfigLive } from './server/router.ts';
+import { runDueSchedules } from './server/scheduler.ts';
+import { injectSeoIntoHtml, resolveSiteOriginFromRequest } from './server/seo.ts';
+import { createDefaultSiteConfig } from './server/store.ts';
+
+interface AssetsFetcher {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException?(): void;
+}
+
+interface WorkerScheduledController {
+  cron: string;
+  scheduledTime: number;
+  noRetry?(): void;
+}
+
+export interface WorkerEnv {
+  DB?: D1DatabaseBinding;
+  ASSETS?: AssetsFetcher;
+  [key: string]: unknown;
+}
+
+function isD1Binding(value: unknown): value is D1DatabaseBinding {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { prepare?: unknown }).prepare === 'function'
+  );
+}
+
+function detectAndBindEnvironment(env: WorkerEnv): void {
+  syncWorkerEnv(env);
+
+  if (isD1Binding(env.DB)) {
+    setD1Binding(env.DB, 'DB');
+    return;
+  }
+
+  for (const [key, value] of Object.entries(env)) {
+    if (isD1Binding(value)) {
+      setD1Binding(value, key);
+      return;
+    }
+  }
+
+  setD1Binding(null);
+}
+
+export default {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    _ctx: WorkerExecutionContext
+  ): Promise<Response> {
+    detectAndBindEnvironment(env);
+
+    const apiOrSeoResponse = await handleAppRequest(request);
+    if (apiOrSeoResponse) {
+      return apiOrSeoResponse;
+    }
+
+    if (!env.ASSETS) {
+      return new Response('Static assets binding (ASSETS) is not configured.', { status: 500 });
+    }
+
+    const url = new URL(request.url);
+    let assetResponse = await env.ASSETS.fetch(request);
+
+    if (
+      assetResponse.status === 404 &&
+      request.method.toUpperCase() === 'GET' &&
+      !url.pathname.includes('.')
+    ) {
+      const indexUrl = new URL('/index.html', url.origin);
+      assetResponse = await env.ASSETS.fetch(new Request(indexUrl.toString(), { method: 'GET' }));
+    }
+
+    const contentType = assetResponse.headers.get('content-type') || '';
+    if (request.method.toUpperCase() === 'GET' && contentType.includes('text/html')) {
+      const rawHtml = await assetResponse.text();
+      const siteConfig = await loadSiteConfigLive().catch(() => createDefaultSiteConfig());
+      const { origin, canonicalUrl } = resolveSiteOriginFromRequest(request, siteConfig);
+      const withSeo = injectSeoIntoHtml(rawHtml, siteConfig, origin, canonicalUrl);
+
+      return new Response(withSeo, {
+        status: assetResponse.status,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+
+    return assetResponse;
+  },
+
+  async scheduled(
+    _controller: WorkerScheduledController,
+    env: WorkerEnv,
+    ctx: WorkerExecutionContext
+  ): Promise<void> {
+    detectAndBindEnvironment(env);
+    ctx.waitUntil(
+      runDueSchedules().catch((err) => {
+        console.error('Cloudflare Worker cron runDueSchedules failed:', err);
+      })
+    );
+  },
+};

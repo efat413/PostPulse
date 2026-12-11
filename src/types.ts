@@ -241,6 +241,7 @@ export interface AdminBackendOverview {
       configured: boolean;
       connected: boolean;
       mode: 'cloudflare-d1' | 'unconfigured';
+      transport?: 'binding' | 'http-api' | 'none';
       databaseName: string | null;
       databaseIdHint: string | null;
       lastSyncedAt: string | null;

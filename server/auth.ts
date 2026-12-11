@@ -62,50 +62,67 @@ export interface AuthenticatedRequest extends Request {
   user?: StoredUser;
 }
 
+export async function authenticateUserHeader(
+  authHeader: string | null | undefined
+): Promise<
+  | { ok: true; user: StoredUser }
+  | { ok: false; status: number; error: string; approvalStatus?: string }
+> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Authentication required. Please sign in.' };
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  const payload = verifySessionToken(token);
+  if (!payload) {
+    return { ok: false, status: 401, error: 'Session expired or invalid. Please sign in again.' };
+  }
+
+  if (!isD1Configured()) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        'Cloudflare D1 database is not configured. Attach D1 Binding "DB" or set Cloudflare D1 secrets.',
+    };
+  }
+
+  const db = await refreshDbFromD1();
+  const user = db.users.find((u) => u.id === payload.uid);
+  if (!user) {
+    return { ok: false, status: 401, error: 'User account not found.' };
+  }
+  if (user.approvalStatus !== 'approved') {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        user.approvalStatus === 'rejected'
+          ? 'Your account access was declined by an administrator.'
+          : 'Your account is awaiting administrator approval.',
+      approvalStatus: user.approvalStatus,
+    };
+  }
+
+  return { ok: true, user };
+}
+
 export async function requireAuth(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Authentication required. Please sign in.' });
-      return;
-    }
-    const token = authHeader.slice('Bearer '.length).trim();
-    const payload = verifySessionToken(token);
-    if (!payload) {
-      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
-      return;
-    }
-
-    if (!isD1Configured()) {
-      res.status(503).json({
-        error:
-          'Cloudflare D1 database is not configured. Set Cloudflare D1 secrets to authenticate.',
-      });
+    const auth = await authenticateUserHeader(req.headers.authorization);
+    if (auth.ok === false) {
+      res.status(auth.status).json(
+        auth.approvalStatus
+          ? { error: auth.error, approvalStatus: auth.approvalStatus }
+          : { error: auth.error }
+      );
       return;
     }
 
-    const db = await refreshDbFromD1();
-    const user = db.users.find((u) => u.id === payload.uid);
-    if (!user) {
-      res.status(401).json({ error: 'User account not found.' });
-      return;
-    }
-    if (user.approvalStatus !== 'approved') {
-      res.status(403).json({
-        error:
-          user.approvalStatus === 'rejected'
-            ? 'Your account access was declined by an administrator.'
-            : 'Your account is awaiting administrator approval.',
-        approvalStatus: user.approvalStatus,
-      });
-      return;
-    }
-
-    req.user = user;
+    req.user = auth.user;
     next();
   } catch (err) {
     next(err);
@@ -161,19 +178,27 @@ export interface AdminRequest extends Request {
   adminEmail?: string;
 }
 
-export function requireAdmin(req: AdminRequest, res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization;
+export function authenticateAdminHeader(
+  authHeader: string | null | undefined
+): { ok: true; email: string } | { ok: false; status: number; error: string } {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Admin authentication required.' });
-    return;
+    return { ok: false, status: 401, error: 'Admin authentication required.' };
   }
   const token = authHeader.slice('Bearer '.length).trim();
   const payload = verifyAdminToken(token);
   if (!payload) {
-    res.status(401).json({ error: 'Admin session expired or invalid.' });
+    return { ok: false, status: 401, error: 'Admin session expired or invalid.' };
+  }
+  return { ok: true, email: payload.email };
+}
+
+export function requireAdmin(req: AdminRequest, res: Response, next: NextFunction): void {
+  const auth = authenticateAdminHeader(req.headers.authorization);
+  if (auth.ok === false) {
+    res.status(auth.status).json({ error: auth.error });
     return;
   }
-  req.adminEmail = payload.email;
+  req.adminEmail = auth.email;
   next();
 }
 

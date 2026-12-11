@@ -222,7 +222,7 @@ let inflightHydration: Promise<DatabaseSchema> | null = null;
 function requireD1ConfiguredOrThrow(): void {
   if (!isD1Configured()) {
     throw new Error(
-      'Cloudflare D1 database is not configured. Set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID or CLOUDFLARE_D1_DATABASE_NAME.'
+      'Cloudflare D1 database is not configured. Bind a D1 database as "DB" in Cloudflare Workers or set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID or CLOUDFLARE_D1_DATABASE_NAME.'
     );
   }
 }
