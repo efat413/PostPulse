@@ -3,12 +3,15 @@ import type { Request, Response, NextFunction } from 'express';
 import { isD1Configured } from './d1.ts';
 import { refreshDbFromD1, type StoredUser } from './store.ts';
 
-const fallbackSessionSecret = crypto.randomBytes(32);
+let fallbackSessionSecret: Buffer | null = null;
 
 function getSessionSecret(): Buffer {
   const envSecret = process.env.SESSION_SECRET?.trim();
   if (envSecret && envSecret.length > 0) {
     return crypto.createHash('sha256').update(envSecret).digest();
+  }
+  if (!fallbackSessionSecret) {
+    fallbackSessionSecret = crypto.randomBytes(32);
   }
   return fallbackSessionSecret;
 }

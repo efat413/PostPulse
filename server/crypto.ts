@@ -3,12 +3,15 @@ import crypto from 'node:crypto';
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
 
-const fallbackEncryptionSecret = crypto.randomBytes(32);
+let fallbackEncryptionSecret: Buffer | null = null;
 
 function getAesKey(): Buffer {
   const envKey = process.env.ENCRYPTION_KEY?.trim();
   if (envKey && envKey.length > 0) {
     return crypto.createHash('sha256').update(envKey).digest();
+  }
+  if (!fallbackEncryptionSecret) {
+    fallbackEncryptionSecret = crypto.randomBytes(32);
   }
   return fallbackEncryptionSecret;
 }
