@@ -1,16 +1,17 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import type { GeneratedContentBundle, GroundingSource } from '../src/types.ts';
+import { getEnv, getEnvEntries } from './env.ts';
 import { findBestFreeImageForTopic } from './images.ts';
 
 export function getConfiguredGeminiKeys(): string[] {
   const candidates: string[] = [];
 
-  const primary = process.env.GEMINI_API_KEY?.trim();
+  const primary = getEnv('GEMINI_API_KEY')?.trim();
   if (primary && primary !== 'MY_GEMINI_API_KEY') {
     candidates.push(primary);
   }
 
-  const numberedEntries = Object.entries(process.env)
+  const numberedEntries = getEnvEntries()
     .map(([key, val]) => {
       const match = /^GEMINI_API_KEY_(\d+)$/.exec(key);
       if (!match || !val) return null;
@@ -25,7 +26,7 @@ export function getConfiguredGeminiKeys(): string[] {
     }
   }
 
-  const poolEnv = process.env.GEMINI_API_KEYS?.trim();
+  const poolEnv = getEnv('GEMINI_API_KEYS')?.trim();
   if (poolEnv) {
     for (const part of poolEnv.split(/[\s,]+/)) {
       const trimmed = part.trim();

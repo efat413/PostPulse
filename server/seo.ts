@@ -1,5 +1,6 @@
 import type { Request as ExpressRequest } from 'express';
 import type { SiteConfig } from '../src/types.ts';
+import { getEnv } from './env.ts';
 import { decodeSiteIconForResponse } from './icon.ts';
 
 function escapeHtml(value: string): string {
@@ -49,7 +50,7 @@ export function resolveSiteOriginFromRequest(
     };
   }
 
-  const envAppUrl = normalizeHttpUrl(process.env.APP_URL);
+  const envAppUrl = normalizeHttpUrl(getEnv('APP_URL'));
   if (envAppUrl) {
     const u = new URL(envAppUrl);
     return {
@@ -89,7 +90,7 @@ export function resolveSiteOrigin(req: ExpressRequest, siteConfig: SiteConfig): 
     };
   }
 
-  const envAppUrl = normalizeHttpUrl(process.env.APP_URL);
+  const envAppUrl = normalizeHttpUrl(getEnv('APP_URL'));
   if (envAppUrl) {
     const u = new URL(envAppUrl);
     return {

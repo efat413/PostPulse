@@ -215,10 +215,10 @@ export function AuthModal({
                 <input
                   type="password"
                   required
-                  minLength={8}
+                  minLength={tab === 'register' ? 8 : 1}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
+                  placeholder={tab === 'register' ? 'Minimum 8 characters' : 'Enter password'}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>

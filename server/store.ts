@@ -8,6 +8,7 @@ import {
   type UserApprovalStatus,
 } from '../src/types.ts';
 import type { EncryptedPayload } from './crypto.ts';
+import { isCloudflareWorkerRuntime } from './env.ts';
 import {
   d1Query,
   ensureD1Schema,
@@ -552,6 +553,15 @@ export async function initDb(): Promise<void> {
 export async function refreshDbFromD1(): Promise<DatabaseSchema> {
   requireD1ConfiguredOrThrow();
 
+  if (isCloudflareWorkerRuntime()) {
+    try {
+      return await hydrateFromCloudflareD1();
+    } catch (err) {
+      markD1SyncError(err);
+      throw err;
+    }
+  }
+
   // Wait for any queued writes before reading from D1
   await writeChain.catch(() => {});
 
@@ -780,33 +790,37 @@ async function persistDiffToD1(
 export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<DatabaseSchema> {
   requireD1ConfiguredOrThrow();
 
-  const op = writeChain
-    .catch(() => {})
-    .then(async () => {
-      let currentDb: DatabaseSchema;
-      try {
-        currentDb = await hydrateFromCloudflareD1();
-      } catch (err) {
-        markD1SyncError(err);
-        throw err;
-      }
+  const executeSave = async (): Promise<DatabaseSchema> => {
+    let currentDb: DatabaseSchema;
+    try {
+      currentDb = await hydrateFromCloudflareD1();
+    } catch (err) {
+      markD1SyncError(err);
+      throw err;
+    }
 
-      const before = buildRowMaps(currentDb);
-      const nextDb = structuredClone(currentDb);
+    const before = buildRowMaps(currentDb);
+    const nextDb = structuredClone(currentDb);
 
-      if (mutator) {
-        mutator(nextDb);
-      }
+    if (mutator) {
+      mutator(nextDb);
+    }
 
-      try {
-        await persistDiffToD1(before, nextDb);
-      } catch (err) {
-        markD1SyncError(err);
-        throw err;
-      }
+    try {
+      await persistDiffToD1(before, nextDb);
+    } catch (err) {
+      markD1SyncError(err);
+      throw err;
+    }
 
-      return nextDb;
-    });
+    return nextDb;
+  };
+
+  if (isCloudflareWorkerRuntime()) {
+    return executeSave();
+  }
+
+  const op = writeChain.catch(() => {}).then(executeSave);
 
   writeChain = op.then(
     () => undefined,

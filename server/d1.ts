@@ -1,3 +1,5 @@
+import { getEnv, syncRuntimeEnv } from './env.ts';
+
 export interface D1StatusSnapshot {
   configured: boolean;
   connected: boolean;
@@ -55,12 +57,7 @@ export function setD1Binding(db: D1DatabaseBinding | null, bindingName = 'DB'): 
 }
 
 export function syncWorkerEnv(env: Record<string, unknown>): void {
-  if (typeof process === 'undefined' || !process.env) return;
-  for (const [key, value] of Object.entries(env)) {
-    if (typeof value === 'string') {
-      process.env[key] = value;
-    }
-  }
+  syncRuntimeEnv(env);
 }
 
 function maskId(id: string | null): string | null {
@@ -71,10 +68,10 @@ function maskId(id: string | null): string | null {
 }
 
 export function getD1ConfigFromEnv(): D1Config {
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? '';
-  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim() ?? '';
-  const databaseId = process.env.CLOUDFLARE_D1_DATABASE_ID?.trim() || null;
-  const databaseName = process.env.CLOUDFLARE_D1_DATABASE_NAME?.trim() || null;
+  const accountId = getEnv('CLOUDFLARE_ACCOUNT_ID')?.trim() ?? '';
+  const apiToken = getEnv('CLOUDFLARE_API_TOKEN')?.trim() ?? '';
+  const databaseId = getEnv('CLOUDFLARE_D1_DATABASE_ID')?.trim() || null;
+  const databaseName = getEnv('CLOUDFLARE_D1_DATABASE_NAME')?.trim() || null;
 
   return {
     accountId,
@@ -221,9 +218,11 @@ export async function d1Query<T = Record<string, unknown>>(
   sql: string,
   params: Array<string | number | null> = []
 ): Promise<D1QueryResult<T>> {
+  const safeParams = params.map((p) => (p === undefined ? null : p));
+
   if (activeD1Binding) {
     const prepared = activeD1Binding.prepare(sql);
-    const statement = params.length > 0 ? prepared.bind(...params) : prepared;
+    const statement = safeParams.length > 0 ? prepared.bind(...safeParams) : prepared;
     const outcome = await statement.all<T>();
     if (outcome?.success === false || outcome?.error) {
       throw new Error(outcome.error || 'Cloudflare D1 binding query failed.');

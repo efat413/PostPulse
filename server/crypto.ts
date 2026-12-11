@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { getEnv } from './env.ts';
 
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
@@ -6,7 +7,7 @@ const IV_LENGTH = 12;
 let fallbackEncryptionSecret: Buffer | null = null;
 
 function getAesKey(): Buffer {
-  const envKey = process.env.ENCRYPTION_KEY?.trim();
+  const envKey = getEnv('ENCRYPTION_KEY')?.trim();
   if (envKey && envKey.length > 0) {
     return crypto.createHash('sha256').update(envKey).digest();
   }

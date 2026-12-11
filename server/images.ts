@@ -1,4 +1,5 @@
 import type { FreeImageCandidate } from '../src/types.ts';
+import { getEnv } from './env.ts';
 import { validatePublicHttpsUrl } from './publishers.ts';
 
 const USER_AGENT = 'DispatchPulse/1.0 (https://dispatchpulse.app)';
@@ -33,7 +34,7 @@ async function fetchJsonWithTimeout<T>(
 }
 
 async function searchPexelsImages(query: string, limit: number): Promise<FreeImageCandidate[]> {
-  const apiKey = process.env.PEXELS_API_KEY?.trim();
+  const apiKey = getEnv('PEXELS_API_KEY')?.trim();
   if (!apiKey) return [];
 
   const url = `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${Math.min(
@@ -69,7 +70,7 @@ async function searchPexelsImages(query: string, limit: number): Promise<FreeIma
 }
 
 async function searchPixabayImages(query: string, limit: number): Promise<FreeImageCandidate[]> {
-  const apiKey = process.env.PIXABAY_API_KEY?.trim();
+  const apiKey = getEnv('PIXABAY_API_KEY')?.trim();
   if (!apiKey) return [];
 
   const url = `https://pixabay.com/api/?key=${encodeURIComponent(

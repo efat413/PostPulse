@@ -3,6 +3,7 @@ import {
   syncWorkerEnv,
   type D1DatabaseBinding,
 } from './server/d1.ts';
+import { setCloudflareWorkerRuntime } from './server/env.ts';
 import { handleAppRequest, loadSiteConfigLive } from './server/router.ts';
 import { runDueSchedules } from './server/scheduler.ts';
 import { injectSeoIntoHtml, resolveSiteOriginFromRequest } from './server/seo.ts';
@@ -29,24 +30,35 @@ export interface WorkerEnv {
   [key: string]: unknown;
 }
 
-function isD1Binding(value: unknown): value is D1DatabaseBinding {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { prepare?: unknown }).prepare === 'function'
-  );
+function isLikelyD1Binding(value: unknown): value is D1DatabaseBinding {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  // Cloudflare Fetcher / RpcStub proxies (such as env.ASSETS) return a function Proxy
+  // for every arbitrary property lookup. A genuine D1Database returns undefined here.
+  if (typeof record.__postpulseRpcProbe__ === 'function') {
+    return false;
+  }
+  return typeof record.prepare === 'function';
 }
 
 function detectAndBindEnvironment(env: WorkerEnv): void {
+  setCloudflareWorkerRuntime(true);
   syncWorkerEnv(env);
 
-  if (isD1Binding(env.DB)) {
+  // Primary standard binding name: DB
+  if (
+    typeof env.DB === 'object' &&
+    env.DB !== null &&
+    typeof (env.DB as { prepare?: unknown }).prepare === 'function'
+  ) {
     setD1Binding(env.DB, 'DB');
     return;
   }
 
+  // Fallback for custom D1 binding names, explicitly excluding ASSETS & RPC stubs
   for (const [key, value] of Object.entries(env)) {
-    if (isD1Binding(value)) {
+    if (key === 'ASSETS') continue;
+    if (isLikelyD1Binding(value)) {
       setD1Binding(value, key);
       return;
     }

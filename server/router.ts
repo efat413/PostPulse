@@ -27,6 +27,7 @@ import {
   verifyPassword,
 } from './crypto.ts';
 import { d1Query, isD1Configured } from './d1.ts';
+import { getEnv } from './env.ts';
 import {
   getConfiguredGeminiKeys,
   pingConfiguredGeminiKeys,
@@ -240,10 +241,21 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
   try {
     // --- Health & Dynamic Site Config / SEO ---
     if (method === 'GET' && pathname === '/api/health') {
+      const geminiSlots = getConfiguredGeminiKeys().length;
       return jsonResponse({
         ok: true,
         timestamp: new Date().toISOString(),
         database: getDatabaseStatus(),
+        secrets: {
+          adminEmailConfigured: Boolean(getEnv('ADMIN_EMAIL')?.trim()),
+          adminPasscodeConfigured: Boolean(getEnv('ADMIN_PASSCODE')?.trim()),
+          geminiKeySlots: geminiSlots,
+          pixabayConfigured: Boolean(getEnv('PIXABAY_API_KEY')?.trim()),
+          pexelsConfigured: Boolean(getEnv('PEXELS_API_KEY')?.trim()),
+          encryptionKeyConfigured: Boolean(getEnv('ENCRYPTION_KEY')?.trim()),
+          sessionSecretConfigured: Boolean(getEnv('SESSION_SECRET')?.trim()),
+          cronSecretConfigured: Boolean(getEnv('CRON_SECRET')?.trim()),
+        },
       });
     }
 
@@ -334,7 +346,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       const db = await refreshDbFromD1();
-      const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
+      const envEmail = getEnv('ADMIN_EMAIL')?.trim().toLowerCase() ?? '';
       if (
         (envEmail && email === envEmail) ||
         (db.adminCredential && db.adminCredential.email === email)
@@ -382,9 +394,21 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         return jsonResponse({ error: 'Email and password are required.' }, 400);
       }
 
-      const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
-      const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
+      const envPass = getEnv('ADMIN_PASSCODE')?.trim() ?? '';
+      const envEmail = getEnv('ADMIN_EMAIL')?.trim().toLowerCase() ?? '';
       const db = await refreshDbFromD1();
+
+      const isEnvAdminMatch =
+        envPass.length > 0 &&
+        (envEmail.length > 0 ? email === envEmail : !db.adminCredential || email === db.adminCredential.email) &&
+        verifyEnvPasscode(password, envPass);
+
+      if (isEnvAdminMatch) {
+        const adminUser = await ensureAdminWorkspaceUser(email);
+        const token = signSessionToken(adminUser);
+        const adminToken = signAdminToken(email);
+        return jsonResponse({ token, user: toPublicUser(adminUser), adminToken });
+      }
 
       const isEnvAdminEmail = envEmail.length > 0 && email === envEmail;
       const isClaimedAdminEmail =
@@ -1339,7 +1363,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     // --- Cron Job Endpoint ---
     if (method === 'POST' && pathname === '/api/cron/run') {
       if (!isD1Configured()) return d1RequiredErrorResponse();
-      const cronSecret = process.env.CRON_SECRET?.trim();
+      const cronSecret = getEnv('CRON_SECRET')?.trim();
       const authHeader = request.headers.get('authorization') ?? '';
 
       if (cronSecret && authHeader.startsWith('Bearer ')) {
@@ -1378,8 +1402,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         return jsonResponse({ error: 'Admin email and password are required.' }, 400);
       }
 
-      const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
-      const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
+      const envPass = getEnv('ADMIN_PASSCODE')?.trim() ?? '';
+      const envEmail = getEnv('ADMIN_EMAIL')?.trim().toLowerCase() ?? '';
 
       if (envPass.length > 0) {
         const passOk = verifyEnvPasscode(password, envPass);
@@ -1817,7 +1841,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       // 3. Pexels Stock Photo API Key Ping (Optional)
-      const pexelsKey = process.env.PEXELS_API_KEY?.trim();
+      const pexelsKey = getEnv('PEXELS_API_KEY')?.trim();
       if (pexelsKey) {
         const started = Date.now();
         try {
@@ -1864,7 +1888,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       // 4. Pixabay Stock Photo API Key Ping (Optional)
-      const pixabayKey = process.env.PIXABAY_API_KEY?.trim();
+      const pixabayKey = getEnv('PIXABAY_API_KEY')?.trim();
       if (pixabayKey) {
         const started = Date.now();
         try {
@@ -1941,12 +1965,12 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           envStatus: {
             geminiApiKey: geminiSlots > 0,
             geminiKeySlots: geminiSlots,
-            pixabayApiKeyConfigured: Boolean(process.env.PIXABAY_API_KEY?.trim()),
-            pexelsApiKeyConfigured: Boolean(process.env.PEXELS_API_KEY?.trim()),
-            encryptionKeyMode: process.env.ENCRYPTION_KEY?.trim() ? 'env' : 'ephemeral-memory',
-            sessionSecretMode: process.env.SESSION_SECRET?.trim() ? 'env' : 'ephemeral-memory',
-            cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
-            adminPasscodeMode: process.env.ADMIN_PASSCODE?.trim() ? 'env' : 'database',
+            pixabayApiKeyConfigured: Boolean(getEnv('PIXABAY_API_KEY')?.trim()),
+            pexelsApiKeyConfigured: Boolean(getEnv('PEXELS_API_KEY')?.trim()),
+            encryptionKeyMode: getEnv('ENCRYPTION_KEY')?.trim() ? 'env' : 'ephemeral-memory',
+            sessionSecretMode: getEnv('SESSION_SECRET')?.trim() ? 'env' : 'ephemeral-memory',
+            cronSecretConfigured: Boolean(getEnv('CRON_SECRET')?.trim()),
+            adminPasscodeMode: getEnv('ADMIN_PASSCODE')?.trim() ? 'env' : 'database',
           },
         },
         counts: {
