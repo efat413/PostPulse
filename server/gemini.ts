@@ -96,6 +96,18 @@ export function getConfiguredGeminiKeys(): string[] {
   return Array.from(new Set(candidates));
 }
 
+const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+
+function formatFriendlyGeminiError(err: unknown, slot: number): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return `Gemini API key slot #${slot} quota exhausted (HTTP 429 RESOURCE_EXHAUSTED). If you created a new key in the same Google Cloud project, all keys in that project share the same quota—create the key in a separate project or enable billing.`;
+  }
+  return raw;
+}
+
 export async function pingConfiguredGeminiKeys(): Promise<
   Array<{
     slot: number;
@@ -122,19 +134,41 @@ export async function pingConfiguredGeminiKeys(): Promise<
     const startedAt = Date.now();
     try {
       const ai = createGeminiClient(key);
-      const pager = await Promise.race([
-        ai.models.list({ config: { pageSize: 1 } }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Gemini API ping timed out after 12s.')), 12000)
-        ),
-      ]);
-      const firstModel = pager.page?.[0]?.name || 'gemini';
+      let activeModel = PRIMARY_GEMINI_MODEL;
+      let lastModelErr: unknown = null;
+
+      for (const candidateModel of FALLBACK_GEMINI_MODELS) {
+        try {
+          await Promise.race([
+            ai.models.generateContent({
+              model: candidateModel,
+              contents: 'Reply with OK.',
+              config: { maxOutputTokens: 4 },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Gemini API ping timed out after 12s.')), 12000)
+            ),
+          ]);
+          activeModel = candidateModel;
+          lastModelErr = null;
+          break;
+        } catch (err) {
+          lastModelErr = err;
+          const { failover } = classifyKeyError(err);
+          if (!failover) throw err;
+        }
+      }
+
+      if (lastModelErr) {
+        throw lastModelErr;
+      }
+
       geminiState.keyCooldownUntil.delete(key);
       results.push({
         slot,
         ok: true,
         latencyMs: Math.max(1, Date.now() - startedAt),
-        message: `Ping OK — Gemini API key slot #${slot} responded (${firstModel}).`,
+        message: `Ping OK — Gemini API key slot #${slot} generation verified (${activeModel}).`,
         checkedAt,
       });
     } catch (err) {
@@ -142,7 +176,7 @@ export async function pingConfiguredGeminiKeys(): Promise<
         slot,
         ok: false,
         latencyMs: Math.max(1, Date.now() - startedAt),
-        message: err instanceof Error ? err.message : `Gemini API key slot #${slot} failed.`,
+        message: formatFriendlyGeminiError(err, slot),
         checkedAt,
       });
     }
@@ -217,14 +251,18 @@ function buildOrderedSlotQueue(keys: string[]): Array<{ slot: number; key: strin
 
 async function runPacedGeminiStep<T>(
   stepLabel: string,
-  task: (ai: GoogleGenAI, slotNumber: number) => Promise<T>
-): Promise<{ result: T; activeSlot: number; failoverNotes: string[] }> {
+  task: (ai: GoogleGenAI, slotNumber: number, modelName: string) => Promise<T>,
+  options?: { models?: readonly string[]; skipCooldownOnFail?: boolean }
+): Promise<{ result: T; activeSlot: number; modelUsed: string; failoverNotes: string[] }> {
   const keys = getConfiguredGeminiKeys();
   if (keys.length === 0) {
     throw new Error(
       'GEMINI_API_KEY is not configured. Please add your key in Settings > Secrets.'
     );
   }
+
+  const candidateModels =
+    options?.models && options.models.length > 0 ? options.models : FALLBACK_GEMINI_MODELS;
 
   // Enforce global inter-step breathing room so requests never burst into Gemini
   const sinceGlobalLast = Date.now() - geminiState.lastCallFinishedAt;
@@ -244,57 +282,70 @@ async function runPacedGeminiStep<T>(
 
   const failoverNotes: string[] = [];
   let lastError: unknown = null;
+  let lastSlotUsed = ordered[0].slot;
 
-  for (let i = 0; i < ordered.length; i += 1) {
-    const { slot, key } = ordered[i];
-    const lastKeyCall = geminiState.lastCallPerKeyAt.get(key) ?? 0;
-    const sinceKeyLast = Date.now() - lastKeyCall;
-    if (lastKeyCall > 0 && sinceKeyLast < GEMINI_INTER_STEP_GAP_MS) {
-      await sleep(GEMINI_INTER_STEP_GAP_MS - sinceKeyLast);
-    }
+  for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
+    const modelName = candidateModels[mIdx];
 
-    const ai = createGeminiClient(key);
-    try {
-      const result = await withStepTimeout(task(ai, slot), stepLabel);
-      const finishedAt = Date.now();
-      geminiState.lastCallFinishedAt = finishedAt;
-      geminiState.lastCallPerKeyAt.set(key, finishedAt);
-      geminiState.keyCooldownUntil.delete(key);
-      if (keys.length > 1) {
-        geminiState.nextSlotCursor = slot % keys.length;
-      }
-      return { result, activeSlot: slot, failoverNotes };
-    } catch (err) {
-      lastError = err;
-      const finishedAt = Date.now();
-      geminiState.lastCallFinishedAt = finishedAt;
-      geminiState.lastCallPerKeyAt.set(key, finishedAt);
-
-      const errMsg = err instanceof Error ? err.message : String(err);
-      const { failover, cooldownMs } = classifyKeyError(err);
-
-      if (cooldownMs > 0) {
-        geminiState.keyCooldownUntil.set(key, finishedAt + cooldownMs);
+    for (let i = 0; i < ordered.length; i += 1) {
+      const { slot, key } = ordered[i];
+      lastSlotUsed = slot;
+      const lastKeyCall = geminiState.lastCallPerKeyAt.get(key) ?? 0;
+      const sinceKeyLast = Date.now() - lastKeyCall;
+      if (lastKeyCall > 0 && sinceKeyLast < GEMINI_INTER_STEP_GAP_MS) {
+        await sleep(GEMINI_INTER_STEP_GAP_MS - sinceKeyLast);
       }
 
-      if (failover && i < ordered.length - 1) {
-        const nextSlot = ordered[i + 1].slot;
-        failoverNotes.push(
-          `${stepLabel}: Gemini API slot #${slot} hit pressure/error (${errMsg.slice(0, 110)}); cooling down ${Math.round(
-            cooldownMs / 1000
-          )}s and switching to slot #${nextSlot}.`
-        );
-        await sleep(800);
-        continue;
-      }
+      const ai = createGeminiClient(key);
+      try {
+        const result = await withStepTimeout(task(ai, slot, modelName), stepLabel);
+        const finishedAt = Date.now();
+        geminiState.lastCallFinishedAt = finishedAt;
+        geminiState.lastCallPerKeyAt.set(key, finishedAt);
+        geminiState.keyCooldownUntil.delete(key);
+        if (keys.length > 1) {
+          geminiState.nextSlotCursor = slot % keys.length;
+        }
+        return { result, activeSlot: slot, modelUsed: modelName, failoverNotes };
+      } catch (err) {
+        lastError = err;
+        const finishedAt = Date.now();
+        geminiState.lastCallFinishedAt = finishedAt;
+        geminiState.lastCallPerKeyAt.set(key, finishedAt);
 
-      throw err;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const { failover, cooldownMs } = classifyKeyError(err);
+
+        if (cooldownMs > 0 && !options?.skipCooldownOnFail) {
+          geminiState.keyCooldownUntil.set(key, finishedAt + cooldownMs);
+        }
+
+        const hasMoreKeys = i < ordered.length - 1;
+        const hasMoreModels = mIdx < candidateModels.length - 1;
+
+        if (failover && hasMoreKeys) {
+          const nextSlot = ordered[i + 1].slot;
+          failoverNotes.push(
+            `${stepLabel}: Gemini API slot #${slot} (${modelName}) hit quota/error (${errMsg.slice(0, 100)}); switching to slot #${nextSlot}.`
+          );
+          await sleep(800);
+          continue;
+        }
+
+        if (failover && hasMoreModels) {
+          failoverNotes.push(
+            `${stepLabel}: ${modelName} hit quota limit; falling back to ${candidateModels[mIdx + 1]}.`
+          );
+          await sleep(800);
+          break;
+        }
+
+        throw new Error(formatFriendlyGeminiError(err, slot));
+      }
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('All configured Gemini API keys failed.');
+  throw new Error(formatFriendlyGeminiError(lastError, lastSlotUsed));
 }
 
 function extractGroundingSources(response: unknown): GroundingSource[] {
@@ -398,23 +449,63 @@ export async function researchAndGenerateBundle(params: {
 
     const allFailoverNotes: string[] = [];
 
-    // Workflow Step 1: Real-Time Google Search Grounding (light factual briefing)
-    const step1 = await runPacedGeminiStep('Step 1/3 (News Research)', async (ai) => {
-      const res = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: researchPrompt,
-        config: {
-          systemInstruction:
-            'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
-          tools: [{ googleSearch: {} }],
+    // Workflow Step 1: Real-Time Google Search Grounding (auto-falls back without search tool on Free Tier if blocked)
+    let step1: {
+      result: { text: string; sources: GroundingSource[] };
+      activeSlot: number;
+      modelUsed: string;
+      failoverNotes: string[];
+    };
+
+    try {
+      step1 = await runPacedGeminiStep(
+        'Step 1/3 (News Research + Search Grounding)',
+        async (ai, _slot, modelName) => {
+          const res = await ai.models.generateContent({
+            model: modelName,
+            contents: researchPrompt,
+            config: {
+              systemInstruction:
+                'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
+              tools: [{ googleSearch: {} }],
+            },
+          });
+          const text = (res.text ?? '').trim();
+          if (!text) {
+            throw new Error('Gemini Search Grounding returned an empty research briefing.');
+          }
+          return { text, sources: extractGroundingSources(res) };
         },
-      });
-      const text = (res.text ?? '').trim();
-      if (!text) {
-        throw new Error('Gemini Search Grounding returned an empty research briefing.');
-      }
-      return { text, sources: extractGroundingSources(res) };
-    });
+        { models: [PRIMARY_GEMINI_MODEL], skipCooldownOnFail: true }
+      );
+    } catch (groundingErr) {
+      const { failover } = classifyKeyError(groundingErr);
+      if (!failover) throw groundingErr;
+
+      allFailoverNotes.push(
+        'Step 1/3: Google Search Grounding is restricted or out of free-tier quota on this API key; continuing with standard AI briefing without live web search.'
+      );
+      await sleep(900);
+
+      step1 = await runPacedGeminiStep(
+        'Step 1/3 (Standard Research Briefing)',
+        async (ai, _slot, modelName) => {
+          const res = await ai.models.generateContent({
+            model: modelName,
+            contents: researchPrompt,
+            config: {
+              systemInstruction:
+                'You are a knowledgeable editorial researcher. Write a well-structured, accurate, concrete briefing on the topic.',
+            },
+          });
+          const text = (res.text ?? '').trim();
+          if (!text) {
+            throw new Error('Gemini returned an empty research briefing.');
+          }
+          return { text, sources: [] };
+        }
+      );
+    }
 
     allFailoverNotes.push(...step1.failoverNotes);
     const { text: researchText, sources } = step1.result;
@@ -439,9 +530,9 @@ Output requirements:
 8. imagePrompt: Detailed visual description (20-35 words) for an editorial cover image without overlaid text.
 9. imageSearchQuery: 2-4 concise English photography keywords (no punctuation or quotes, e.g. "solar panel farm sunset") for finding a real copyright-free photo.`;
 
-    const step2 = await runPacedGeminiStep('Step 2/3 (Article & SEO)', async (ai) => {
+    const step2 = await runPacedGeminiStep('Step 2/3 (Article & SEO)', async (ai, _slot, modelName) => {
       return ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: modelName,
         contents: articlePrompt,
         config: {
           systemInstruction:
@@ -515,9 +606,9 @@ Output requirements:
 7. threadsPost: Conversational Meta Threads update strictly <= 460 characters.
 8. socialTeaser: 1-2 engaging sentences (110-180 characters) highlighting the main hook to drive clicks to the full blog article.`;
 
-    const step3 = await runPacedGeminiStep('Step 3/3 (Social Pack)', async (ai) => {
+    const step3 = await runPacedGeminiStep('Step 3/3 (Social Pack)', async (ai, _slot, modelName) => {
       return ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: modelName,
         contents: socialPrompt,
         config: {
           systemInstruction:
