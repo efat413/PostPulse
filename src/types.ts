@@ -249,6 +249,8 @@ export interface AdminBackendOverview {
     envStatus: {
       geminiApiKey: boolean;
       geminiKeySlots: number;
+      pixabayApiKeyConfigured?: boolean;
+      pexelsApiKeyConfigured?: boolean;
       encryptionKeyMode: 'env' | 'ephemeral-memory';
       sessionSecretMode: 'env' | 'ephemeral-memory';
       cronSecretConfigured: boolean;

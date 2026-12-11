@@ -3,16 +3,25 @@ import { Activity, AlertCircle, CheckCircle2, Database, Search } from 'lucide-re
 import { api, ApiError, formatShortTime } from '../../lib/api';
 import type { AdminBackendOverview, SystemKeyPingItem } from '../../types';
 
-type SystemSubView = 'database' | 'runtime' | 'routes';
+export type SystemSubView = 'database' | 'runtime' | 'routes';
 type TableName = 'posts' | 'users' | 'connections' | 'schedules' | 'logs';
 
 interface AdminSystemSectionProps {
   overview: AdminBackendOverview;
   adminToken: string | null;
+  subView?: SystemSubView;
+  onSubViewChange?: (subView: SystemSubView) => void;
 }
 
-export function AdminSystemSection({ overview, adminToken }: AdminSystemSectionProps) {
-  const [subView, setSubView] = useState<SystemSubView>('database');
+export function AdminSystemSection({
+  overview,
+  adminToken,
+  subView: controlledSubView,
+  onSubViewChange,
+}: AdminSystemSectionProps) {
+  const [internalSubView, setInternalSubView] = useState<SystemSubView>('database');
+  const subView = controlledSubView ?? internalSubView;
+  const setSubView = onSubViewChange ?? setInternalSubView;
   const [selectedTable, setSelectedTable] = useState<TableName>('posts');
   const [tableSearch, setTableSearch] = useState('');
   const [pingBusy, setPingBusy] = useState(false);
@@ -668,6 +677,34 @@ export function AdminSystemSection({ overview, adminToken }: AdminSystemSectionP
                 <dt className="text-slate-500">CRON_SECRET</dt>
                 <dd className="font-mono text-slate-900">
                   {overview.runtime.envStatus.cronSecretConfigured
+                    ? 'configured'
+                    : 'unset (optional)'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                <dt className="text-slate-500">PIXABAY_API_KEY</dt>
+                <dd
+                  className={`font-mono ${
+                    overview.runtime.envStatus.pixabayApiKeyConfigured
+                      ? 'text-emerald-700 font-medium'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  {overview.runtime.envStatus.pixabayApiKeyConfigured
+                    ? 'configured'
+                    : 'unset (optional)'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                <dt className="text-slate-500">PEXELS_API_KEY</dt>
+                <dd
+                  className={`font-mono ${
+                    overview.runtime.envStatus.pexelsApiKeyConfigured
+                      ? 'text-emerald-700 font-medium'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  {overview.runtime.envStatus.pexelsApiKeyConfigured
                     ? 'configured'
                     : 'unset (optional)'}
                 </dd>

@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertCircle,
   ArrowRight,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { formatShortTime } from '../../lib/api';
 import type { AdminBackendOverview, UserApprovalStatus } from '../../types';
+import type { SystemSubView } from './AdminSystemSection';
 
 export type AdminSectionTab = 'overview' | 'members' | 'cms' | 'system' | 'deploy';
 
@@ -22,7 +24,7 @@ interface AdminOverviewSectionProps {
   launchingWorkspace: boolean;
   hasWorkspaceLauncher: boolean;
   onApprovalChange: (userId: string, nextStatus: UserApprovalStatus) => void;
-  onNavigateTab: (tab: AdminSectionTab) => void;
+  onNavigateTab: (tab: AdminSectionTab, systemSubView?: SystemSubView) => void;
   onOpenWorkspace: () => void;
 }
 
@@ -256,6 +258,25 @@ export function AdminOverviewSection({
 
               <button
                 type="button"
+                onClick={() => onNavigateTab('system', 'runtime')}
+                className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
+              >
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <Activity className="w-4 h-4 text-blue-600 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 break-words">
+                      Ping Test API Keys (Gemini, Pixabay &amp; D1)
+                    </div>
+                    <div className="text-xs text-slate-500 break-words">
+                      Verify live connectivity for Google Gemini, Pixabay stock images, and Cloudflare D1
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => onNavigateTab('members')}
                 className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
               >
@@ -340,6 +361,24 @@ export function AdminOverviewSection({
                 {overview.runtime.geminiKeySlotsConfigured > 0
                   ? `${overview.runtime.geminiKeySlotsConfigured} key slot(s) active`
                   : 'Missing API Key'}
+              </dd>
+            </div>
+
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
+              <dt className="text-slate-600 flex items-center gap-2 shrink-0">
+                <Activity className="w-3.5 h-3.5 text-slate-400" />
+                <span>Pixabay Stock Photo Key</span>
+              </dt>
+              <dd
+                className={`font-medium font-mono ${
+                  overview.runtime.envStatus.pixabayApiKeyConfigured
+                    ? 'text-emerald-700'
+                    : 'text-slate-600'
+                }`}
+              >
+                {overview.runtime.envStatus.pixabayApiKeyConfigured
+                  ? 'Configured (Run Ping Test in System)'
+                  : 'Unset (Wikimedia & Openverse active)'}
               </dd>
             </div>
 

@@ -21,7 +21,7 @@ import { AdminCmsSection } from './admin/AdminCmsSection';
 import { AdminDeploySection } from './admin/AdminDeploySection';
 import { AdminMembersSection } from './admin/AdminMembersSection';
 import { AdminOverviewSection, type AdminSectionTab } from './admin/AdminOverviewSection';
-import { AdminSystemSection } from './admin/AdminSystemSection';
+import { AdminSystemSection, type SystemSubView } from './admin/AdminSystemSection';
 
 interface BackendAdminViewProps {
   initialAdminToken?: string | null;
@@ -49,6 +49,7 @@ export function BackendAdminView({
   const [error, setError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<AdminSectionTab>('overview');
+  const [systemSubView, setSystemSubView] = useState<SystemSubView>('database');
 
   const [cmsForm, setCmsForm] = useState<SiteConfig | null>(null);
   const [highlightsText, setHighlightsText] = useState('');
@@ -441,8 +442,11 @@ export function BackendAdminView({
           launchingWorkspace={launchingWorkspace}
           hasWorkspaceLauncher={Boolean(onOpenWorkspace)}
           onApprovalChange={handleApprovalChange}
-          onNavigateTab={(nextTab) => {
+          onNavigateTab={(nextTab, nextSubView) => {
             setTab(nextTab);
+            if (nextSubView) {
+              setSystemSubView(nextSubView);
+            }
             setError(null);
           }}
           onOpenWorkspace={handleLaunchWorkspace}
@@ -477,7 +481,14 @@ export function BackendAdminView({
         />
       )}
 
-      {tab === 'system' && <AdminSystemSection overview={overview} adminToken={adminToken} />}
+      {tab === 'system' && (
+        <AdminSystemSection
+          overview={overview}
+          adminToken={adminToken}
+          subView={systemSubView}
+          onSubViewChange={setSystemSubView}
+        />
+      )}
 
       {tab === 'deploy' && <AdminDeploySection />}
     </div>

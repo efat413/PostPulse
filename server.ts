@@ -1845,6 +1845,8 @@ async function startServer() {
         envStatus: {
           geminiApiKey: geminiSlots > 0,
           geminiKeySlots: geminiSlots,
+          pixabayApiKeyConfigured: Boolean(process.env.PIXABAY_API_KEY?.trim()),
+          pexelsApiKeyConfigured: Boolean(process.env.PEXELS_API_KEY?.trim()),
           encryptionKeyMode: process.env.ENCRYPTION_KEY?.trim() ? 'env' : 'ephemeral-memory',
           sessionSecretMode: process.env.SESSION_SECRET?.trim() ? 'env' : 'ephemeral-memory',
           cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
