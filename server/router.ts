@@ -2217,52 +2217,57 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const admin = requireAdminFromRequest(request);
       if ('response' in admin) return admin.response;
 
+      const body = await readJsonBody(request).catch((): Record<string, unknown> => ({}));
+      const scope = body.scope === 'gemini' ? 'gemini' : 'all';
+
       const items: SystemKeyPingItem[] = [];
       const checkedAt = new Date().toISOString();
 
-      // 1. Cloudflare D1 Database Ping
-      if (isD1Configured()) {
-        const started = Date.now();
-        try {
-          await d1Query('SELECT 1 AS ok');
-          const d1Snap = getDatabaseStatus();
+      if (scope === 'all') {
+        // 1. Cloudflare D1 Database Ping
+        if (isD1Configured()) {
+          const started = Date.now();
+          try {
+            await d1Query('SELECT 1 AS ok');
+            const d1Snap = getDatabaseStatus();
+            items.push({
+              id: 'cloudflare-d1',
+              service: 'd1',
+              label: 'Cloudflare D1 Database',
+              configured: true,
+              ok: true,
+              httpStatus: 200,
+              latencyMs: Math.max(1, Date.now() - started),
+              message:
+                d1Snap.transport === 'binding'
+                  ? 'Ping OK — Cloudflare Worker D1 Binding responded to SELECT 1.'
+                  : 'Ping OK — Cloudflare D1 HTTP SQL API responded to SELECT 1.',
+              checkedAt,
+            });
+          } catch (err) {
+            items.push({
+              id: 'cloudflare-d1',
+              service: 'd1',
+              label: 'Cloudflare D1 Database',
+              configured: true,
+              ok: false,
+              latencyMs: Math.max(1, Date.now() - started),
+              message: err instanceof Error ? err.message : 'Cloudflare D1 ping failed.',
+              checkedAt,
+            });
+          }
+        } else {
           items.push({
             id: 'cloudflare-d1',
             service: 'd1',
             label: 'Cloudflare D1 Database',
-            configured: true,
-            ok: true,
-            httpStatus: 200,
-            latencyMs: Math.max(1, Date.now() - started),
-            message:
-              d1Snap.transport === 'binding'
-                ? 'Ping OK — Cloudflare Worker D1 Binding responded to SELECT 1.'
-                : 'Ping OK — Cloudflare D1 HTTP SQL API responded to SELECT 1.',
-            checkedAt,
-          });
-        } catch (err) {
-          items.push({
-            id: 'cloudflare-d1',
-            service: 'd1',
-            label: 'Cloudflare D1 Database',
-            configured: true,
+            configured: false,
             ok: false,
-            latencyMs: Math.max(1, Date.now() - started),
-            message: err instanceof Error ? err.message : 'Cloudflare D1 ping failed.',
+            latencyMs: 0,
+            message: 'Cloudflare D1 binding (DB) or HTTP secrets not configured.',
             checkedAt,
           });
         }
-      } else {
-        items.push({
-          id: 'cloudflare-d1',
-          service: 'd1',
-          label: 'Cloudflare D1 Database',
-          configured: false,
-          ok: false,
-          latencyMs: 0,
-          message: 'Cloudflare D1 binding (DB) or HTTP secrets not configured.',
-          checkedAt,
-        });
       }
 
       // 2. Gemini API Keys Pool Ping
@@ -2292,6 +2297,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             checkedAt: gp.checkedAt,
           });
         }
+      }
+
+      if (scope === 'gemini') {
+        return jsonResponse({ items, checkedAt });
       }
 
       // 3. Pexels Stock Photo API Key Ping (Optional)

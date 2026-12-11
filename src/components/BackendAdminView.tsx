@@ -16,6 +16,7 @@ import { api, ApiError } from '../lib/api';
 import type {
   AdminBackendOverview,
   SiteConfig,
+  SystemKeyPingItem,
   UserApprovalStatus,
   UserProfile,
 } from '../types';
@@ -96,6 +97,30 @@ export function BackendAdminView({
   const [cmsSaving, setCmsSaving] = useState(false);
   const [cmsNotice, setCmsNotice] = useState<string | null>(null);
   const [cmsError, setCmsError] = useState<string | null>(null);
+
+  const [pingScope, setPingScope] = useState<'all' | 'gemini' | null>(null);
+  const [pingItems, setPingItems] = useState<SystemKeyPingItem[] | null>(null);
+  const [pingCheckedAt, setPingCheckedAt] = useState<string | null>(null);
+  const [pingError, setPingError] = useState<string | null>(null);
+
+  async function handlePingKeys(scope: 'all' | 'gemini' = 'all') {
+    if (!adminToken) return;
+    setPingScope(scope);
+    setPingError(null);
+    try {
+      const res = await api.pingAdminKeys(adminToken, scope);
+      setPingItems((prev) => {
+        if (scope === 'all' || !prev) return res.items;
+        const nonGemini = prev.filter((item) => item.service !== 'gemini');
+        return [...res.items, ...nonGemini];
+      });
+      setPingCheckedAt(res.checkedAt);
+    } catch (err) {
+      setPingError(err instanceof ApiError ? err.message : 'Unable to run API key ping test.');
+    } finally {
+      setPingScope(null);
+    }
+  }
 
   function syncCmsDraft(cfg: SiteConfig) {
     setCmsForm(cfg);
@@ -429,6 +454,9 @@ export function BackendAdminView({
               setUserActionNotice(null);
               setCmsNotice(null);
               setCmsError(null);
+              setPingItems(null);
+              setPingCheckedAt(null);
+              setPingError(null);
               try {
                 window.localStorage.removeItem('postpulse_admin_tab_v1');
                 window.localStorage.removeItem('postpulse_admin_subview_v1');
@@ -497,6 +525,11 @@ export function BackendAdminView({
           approvalBusyId={approvalBusyId}
           launchingWorkspace={launchingWorkspace}
           hasWorkspaceLauncher={Boolean(onOpenWorkspace)}
+          pingScope={pingScope}
+          pingItems={pingItems}
+          pingCheckedAt={pingCheckedAt}
+          pingError={pingError}
+          onPingKeys={handlePingKeys}
           onApprovalChange={handleApprovalChange}
           onNavigateTab={(nextTab, nextSubView) => {
             setTab(nextTab);
@@ -543,6 +576,11 @@ export function BackendAdminView({
           adminToken={adminToken}
           subView={systemSubView}
           onSubViewChange={setSystemSubView}
+          pingScope={pingScope}
+          pingItems={pingItems}
+          pingCheckedAt={pingCheckedAt}
+          pingError={pingError}
+          onPingKeys={handlePingKeys}
         />
       )}
 

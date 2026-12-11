@@ -108,7 +108,7 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                 {siteConfig.heroKicker}
               </p>
 
-              <h1 className="mt-3 pb-1 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.15] text-balance break-words bg-gradient-to-r from-blue-700 via-violet-600 to-teal-600 bg-clip-text text-transparent">
+              <h1 className="mt-3 pb-1 text-3xl sm:text-4xl lg:text-[3.25rem] font-black tracking-tight leading-[1.12] text-balance break-words hero-headline-gradient">
                 {siteConfig.heroHeadline}
               </h1>
 

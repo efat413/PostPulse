@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @theme {
+  --font-hero: "Outfit", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
@@ -16,6 +17,42 @@
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
+  }
+}
+
+@keyframes headline-gradient-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.hero-headline-gradient {
+  font-family: var(--font-hero);
+  font-weight: 900;
+  background-image: linear-gradient(
+    95deg,
+    #1d4ed8 0%,
+    #4f46e5 25%,
+    #7c3aed 50%,
+    #0d9488 75%,
+    #1d4ed8 100%
+  );
+  background-size: 240% 240%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: headline-gradient-flow 6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-headline-gradient {
+    animation: none;
   }
 }
 

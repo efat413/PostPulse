@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Activity, AlertCircle, CheckCircle2, Database, Search } from 'lucide-react';
-import { api, ApiError, formatShortTime } from '../../lib/api';
+import { Activity, AlertCircle, CheckCircle2, Database, KeyRound, Search } from 'lucide-react';
+import { formatShortTime } from '../../lib/api';
 import type { AdminBackendOverview, SystemKeyPingItem } from '../../types';
 
 export type SystemSubView = 'database' | 'runtime' | 'routes';
@@ -11,6 +11,11 @@ interface AdminSystemSectionProps {
   adminToken: string | null;
   subView?: SystemSubView;
   onSubViewChange?: (subView: SystemSubView) => void;
+  pingScope: 'all' | 'gemini' | null;
+  pingItems: SystemKeyPingItem[] | null;
+  pingCheckedAt: string | null;
+  pingError: string | null;
+  onPingKeys: (scope: 'all' | 'gemini') => void;
 }
 
 export function AdminSystemSection({
@@ -18,31 +23,17 @@ export function AdminSystemSection({
   adminToken,
   subView: controlledSubView,
   onSubViewChange,
+  pingScope,
+  pingItems,
+  pingCheckedAt,
+  pingError,
+  onPingKeys,
 }: AdminSystemSectionProps) {
   const [internalSubView, setInternalSubView] = useState<SystemSubView>('database');
   const subView = controlledSubView ?? internalSubView;
   const setSubView = onSubViewChange ?? setInternalSubView;
   const [selectedTable, setSelectedTable] = useState<TableName>('posts');
   const [tableSearch, setTableSearch] = useState('');
-  const [pingBusy, setPingBusy] = useState(false);
-  const [pingItems, setPingItems] = useState<SystemKeyPingItem[] | null>(null);
-  const [pingCheckedAt, setPingCheckedAt] = useState<string | null>(null);
-  const [pingError, setPingError] = useState<string | null>(null);
-
-  async function handlePingSystemKeys() {
-    if (!adminToken) return;
-    setPingBusy(true);
-    setPingError(null);
-    try {
-      const res = await api.pingAdminKeys(adminToken);
-      setPingItems(res.items);
-      setPingCheckedAt(res.checkedAt);
-    } catch (err) {
-      setPingError(err instanceof ApiError ? err.message : 'Unable to run API key ping test.');
-    } finally {
-      setPingBusy(false);
-    }
-  }
 
   const q = tableSearch.trim().toLowerCase();
   const db = overview.runtime.database;
@@ -489,15 +480,26 @@ export function AdminSystemSection({
                   and stock photo APIs.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={pingBusy || !adminToken}
-                onClick={handlePingSystemKeys}
-                className="px-4 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Activity className={`w-3.5 h-3.5 ${pingBusy ? 'animate-pulse' : ''}`} />
-                <span>{pingBusy ? 'Pinging Keys...' : 'Run Ping Test'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={pingScope !== null || !adminToken}
+                  onClick={() => onPingKeys('gemini')}
+                  className="px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <KeyRound className={`w-3.5 h-3.5 ${pingScope === 'gemini' ? 'animate-pulse' : ''}`} />
+                  <span>{pingScope === 'gemini' ? 'Testing Gemini...' : 'Ping Gemini API'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={pingScope !== null || !adminToken}
+                  onClick={() => onPingKeys('all')}
+                  className="px-4 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Activity className={`w-3.5 h-3.5 ${pingScope === 'all' ? 'animate-pulse' : ''}`} />
+                  <span>{pingScope === 'all' ? 'Pinging Keys...' : 'Run Full Ping Test'}</span>
+                </button>
+              </div>
             </div>
 
             {pingError && (

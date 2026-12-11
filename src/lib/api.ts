@@ -321,10 +321,11 @@ export const api = {
       }
     );
   },
-  pingAdminKeys(adminToken: string) {
+  pingAdminKeys(adminToken: string, scope: 'all' | 'gemini' = 'all') {
     return requestJson<{ items: SystemKeyPingItem[]; checkedAt: string }>('/api/admin/ping-keys', {
       method: 'POST',
       token: adminToken,
+      body: JSON.stringify({ scope }),
     });
   },
 };

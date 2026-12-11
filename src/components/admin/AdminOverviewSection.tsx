@@ -13,7 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatShortTime } from '../../lib/api';
-import type { AdminBackendOverview, UserApprovalStatus } from '../../types';
+import type { AdminBackendOverview, SystemKeyPingItem, UserApprovalStatus } from '../../types';
 import type { SystemSubView } from './AdminSystemSection';
 
 export type AdminSectionTab = 'overview' | 'members' | 'cms' | 'system' | 'deploy';
@@ -23,6 +23,11 @@ interface AdminOverviewSectionProps {
   approvalBusyId: string | null;
   launchingWorkspace: boolean;
   hasWorkspaceLauncher: boolean;
+  pingScope: 'all' | 'gemini' | null;
+  pingItems: SystemKeyPingItem[] | null;
+  pingCheckedAt: string | null;
+  pingError: string | null;
+  onPingKeys: (scope: 'all' | 'gemini') => void;
   onApprovalChange: (userId: string, nextStatus: UserApprovalStatus) => void;
   onNavigateTab: (tab: AdminSectionTab, systemSubView?: SystemSubView) => void;
   onOpenWorkspace: () => void;
@@ -33,6 +38,11 @@ export function AdminOverviewSection({
   approvalBusyId,
   launchingWorkspace,
   hasWorkspaceLauncher,
+  pingScope,
+  pingItems,
+  pingCheckedAt,
+  pingError,
+  onPingKeys,
   onApprovalChange,
   onNavigateTab,
   onOpenWorkspace,
@@ -103,7 +113,7 @@ export function AdminOverviewSection({
 
         <button
           type="button"
-          onClick={() => onNavigateTab('system')}
+          onClick={() => onNavigateTab('system', 'runtime')}
           className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
         >
           <div className="text-xs font-medium text-slate-500">AI Failover Keys</div>
@@ -348,19 +358,30 @@ export function AdminOverviewSection({
               </dd>
             </div>
 
-            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
               <dt className="text-slate-600 flex items-center gap-2 shrink-0">
                 <KeyRound className="w-3.5 h-3.5 text-slate-400" />
                 <span>Gemini Failover Key Pool</span>
               </dt>
-              <dd
-                className={`font-medium font-mono tabular-nums ${
-                  overview.runtime.envStatus.geminiApiKey ? 'text-emerald-700' : 'text-red-700'
-                }`}
-              >
-                {overview.runtime.geminiKeySlotsConfigured > 0
-                  ? `${overview.runtime.geminiKeySlotsConfigured} key slot(s) active`
-                  : 'Missing API Key'}
+              <dd className="flex flex-wrap items-center gap-2 sm:justify-end">
+                <span
+                  className={`font-medium font-mono tabular-nums ${
+                    overview.runtime.envStatus.geminiApiKey ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {overview.runtime.geminiKeySlotsConfigured > 0
+                    ? `${overview.runtime.geminiKeySlotsConfigured} key slot(s) active`
+                    : 'Missing API Key'}
+                </span>
+                <button
+                  type="button"
+                  disabled={pingScope !== null}
+                  onClick={() => onPingKeys('gemini')}
+                  className="px-2.5 py-1 text-[11px] font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-md transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Activity className={`w-3 h-3 ${pingScope === 'gemini' ? 'animate-pulse' : ''}`} />
+                  <span>{pingScope === 'gemini' ? 'Pinging...' : 'Ping Gemini'}</span>
+                </button>
               </dd>
             </div>
 
@@ -425,6 +446,86 @@ export function AdminOverviewSection({
             </div>
           </dl>
         </div>
+      </div>
+
+      {/* Live Gemini & System Key Ping Test Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Activity className="w-4 h-4 text-blue-600 shrink-0" />
+              <span>Gemini API &amp; System Key Ping Test</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5 break-words">
+              Test live connectivity and response latency for your backend Gemini API keys,
+              Cloudflare D1, and stock photo APIs directly from here.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={pingScope !== null}
+              onClick={() => onPingKeys('gemini')}
+              className="px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <KeyRound className={`w-3.5 h-3.5 ${pingScope === 'gemini' ? 'animate-pulse' : ''}`} />
+              <span>{pingScope === 'gemini' ? 'Testing Gemini...' : 'Ping Gemini API'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={pingScope !== null}
+              onClick={() => onPingKeys('all')}
+              className="px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Activity className={`w-3.5 h-3.5 ${pingScope === 'all' ? 'animate-pulse' : ''}`} />
+              <span>{pingScope === 'all' ? 'Pinging All...' : 'Run Full Ping Test'}</span>
+            </button>
+          </div>
+        </div>
+
+        {pingError && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 break-words">
+            {pingError}
+          </div>
+        )}
+
+        {pingItems && (
+          <div className="space-y-2.5 pt-2 border-t border-slate-200">
+            {pingCheckedAt && (
+              <div className="text-[11px] font-mono text-slate-500">
+                Last checked: {formatShortTime(pingCheckedAt)}
+              </div>
+            )}
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              {pingItems.map((item) => (
+                <div
+                  key={item.id}
+                  className={`p-3 rounded-lg border text-xs space-y-1 min-w-0 ${
+                    item.ok
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                      : item.configured
+                        ? 'bg-red-50/70 border-red-200 text-red-900'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold break-words">{item.label}</span>
+                    <span className="font-mono text-[11px] shrink-0 tabular-nums">
+                      {item.ok
+                        ? `OK · ${item.latencyMs}ms`
+                        : item.configured
+                          ? `FAIL${item.httpStatus ? ` · HTTP ${item.httpStatus}` : ''}`
+                          : 'Unset'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed break-words opacity-90">
+                    {item.message}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
