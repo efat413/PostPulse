@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   ALL_PLATFORMS,
   PLATFORM_META,
+  type ActivityLog,
   type ConnectionPingResult,
   type ConnectionSummary,
   type PlatformId,
@@ -15,6 +16,7 @@ import {
 } from '../src/types.ts';
 import {
   authenticateAdminHeader,
+  authenticateSignedSessionHeader,
   authenticateUserHeader,
   signAdminToken,
   signSessionToken,
@@ -1436,6 +1438,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       const newResults: PlatformPublishResult[] = [];
+      const pendingLogs: Array<Omit<ActivityLog, 'id' | 'createdAt'>> = [];
       const orderedPlatforms = linkSocialToBlog
         ? sortPlatformsBlogFirst(targetPlatforms)
         : targetPlatforms;
@@ -1475,40 +1478,41 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           activeBlogUrl = outcome.result.remoteUrl;
         }
 
-        await saveDb((draft) => {
-          if (outcome.failoverNotes && outcome.failoverNotes.length > 0) {
-            for (const note of outcome.failoverNotes) {
-              appendLog(draft, {
-                userId,
-                type: 'failover',
-                platform,
-                postId: post.id,
-                status: 'warning',
-                message: note,
-              });
-            }
+        if (outcome.failoverNotes && outcome.failoverNotes.length > 0) {
+          for (const note of outcome.failoverNotes) {
+            pendingLogs.push({
+              userId,
+              type: 'failover',
+              platform,
+              postId: post.id,
+              status: 'warning',
+              message: note,
+            });
           }
-          appendLog(draft, {
-            userId,
-            type: outcome.result.status === 'rate_limited' ? 'rate_limit' : 'publish',
-            platform,
-            postId: post.id,
-            status:
-              outcome.result.status === 'success'
-                ? 'success'
-                : outcome.result.status === 'skipped' || outcome.result.status === 'rate_limited'
-                  ? 'warning'
-                  : 'error',
-            message: outcome.result.message,
-            httpStatus: outcome.result.httpStatus,
-            rateLimitRemaining: outcome.rateLimitRemaining,
-            rateLimitResetAt: outcome.rateLimitResetAt,
-          });
+        }
+        pendingLogs.push({
+          userId,
+          type: outcome.result.status === 'rate_limited' ? 'rate_limit' : 'publish',
+          platform,
+          postId: post.id,
+          status:
+            outcome.result.status === 'success'
+              ? 'success'
+              : outcome.result.status === 'skipped' || outcome.result.status === 'rate_limited'
+                ? 'warning'
+                : 'error',
+          message: outcome.result.message,
+          httpStatus: outcome.result.httpStatus,
+          rateLimitRemaining: outcome.rateLimitRemaining,
+          rateLimitResetAt: outcome.rateLimitResetAt,
         });
       }
 
       let updatedPost: PostRecord | null = null;
       await saveDb((draft) => {
+        for (const entry of pendingLogs) {
+          appendLog(draft, entry);
+        }
         const target = draft.posts.find((p) => p.id === postId && p.userId === userId);
         if (!target) return;
 
@@ -1684,9 +1688,11 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     }
 
     if (method === 'GET' && pathname === '/api/schedules/progress') {
-      const auth = await requireUserFromRequest(request);
-      if ('response' in auth) return auth.response;
-      const progress = getUserScheduleProgress(auth.user.id);
+      const auth = authenticateSignedSessionHeader(request.headers.get('authorization'));
+      if (auth.ok === false) {
+        return jsonResponse({ error: auth.error }, auth.status);
+      }
+      const progress = getUserScheduleProgress(auth.uid);
       return jsonResponse({ progress });
     }
 

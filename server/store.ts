@@ -10,12 +10,14 @@ import {
 import type { EncryptedPayload } from './crypto.ts';
 import { isCloudflareWorkerRuntime } from './env.ts';
 import {
+  d1Batch,
   d1Query,
   ensureD1Schema,
   getD1StatusSnapshot,
   isD1Configured,
   markD1SyncError,
   markD1SyncSuccess,
+  type D1StatementInput,
   type D1StatusSnapshot,
 } from './d1.ts';
 
@@ -220,6 +222,8 @@ Workspace administrators reserve the right to approve, suspend, or manage member
 let writeChain: Promise<void> = Promise.resolve();
 let inflightHydration: Promise<DatabaseSchema> | null = null;
 let memoryDb: DatabaseSchema | null = null;
+let recentReadSnapshot: { db: DatabaseSchema; hydratedAt: number } | null = null;
+const RECENT_READ_TTL_MS = 1500;
 
 function getMemoryDb(): DatabaseSchema {
   if (!memoryDb) {
@@ -547,6 +551,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
   };
 
   markD1SyncSuccess();
+  recentReadSnapshot = { db: structuredClone(hydrated), hydratedAt: Date.now() };
   return hydrated;
 }
 
@@ -571,6 +576,13 @@ export async function refreshDbFromD1(): Promise<DatabaseSchema> {
   if (!isD1Configured()) {
     await writeChain.catch(() => {});
     return structuredClone(getMemoryDb());
+  }
+
+  if (
+    recentReadSnapshot &&
+    Date.now() - recentReadSnapshot.hydratedAt <= RECENT_READ_TTL_MS
+  ) {
+    return structuredClone(recentReadSnapshot.db);
   }
 
   if (isCloudflareWorkerRuntime()) {
@@ -624,20 +636,21 @@ async function persistDiffToD1(
   db: DatabaseSchema
 ): Promise<void> {
   await ensureD1Schema();
+  const statements: D1StatementInput[] = [];
 
   // Users diff
   const afterUsers = new Map(db.users.map((u) => [u.id, u]));
   for (const [id] of before.users) {
     if (!afterUsers.has(id)) {
-      await d1Query('DELETE FROM users WHERE id = ?', [id]);
+      statements.push({ sql: 'DELETE FROM users WHERE id = ?', params: [id] });
     }
   }
   for (const u of db.users) {
     if (before.users.get(u.id) !== JSON.stringify(u)) {
-      await d1Query(
-        `INSERT OR REPLACE INTO users (id, email, display_name, password_hash, role, approval_status, is_guest, created_at)
+      statements.push({
+        sql: `INSERT OR REPLACE INTO users (id, email, display_name, password_hash, role, approval_status, is_guest, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+        params: [
           u.id,
           u.email,
           u.displayName,
@@ -646,8 +659,8 @@ async function persistDiffToD1(
           u.approvalStatus,
           u.isGuest ? 1 : 0,
           u.createdAt,
-        ]
-      );
+        ],
+      });
     }
   }
 
@@ -655,18 +668,18 @@ async function persistDiffToD1(
   const afterAdmin = db.adminCredential ? JSON.stringify(db.adminCredential) : null;
   if (afterAdmin !== before.adminCredential) {
     if (db.adminCredential) {
-      await d1Query(
-        `INSERT OR REPLACE INTO admin_credentials (id, email, password_hash, claimed_at)
+      statements.push({
+        sql: `INSERT OR REPLACE INTO admin_credentials (id, email, password_hash, claimed_at)
          VALUES (?, ?, ?, ?)`,
-        [
+        params: [
           'primary',
           db.adminCredential.email,
           db.adminCredential.passwordHash,
           db.adminCredential.claimedAt,
-        ]
-      );
+        ],
+      });
     } else {
-      await d1Query('DELETE FROM admin_credentials WHERE id = ?', ['primary']);
+      statements.push({ sql: 'DELETE FROM admin_credentials WHERE id = ?', params: ['primary'] });
     }
   }
 
@@ -674,15 +687,15 @@ async function persistDiffToD1(
   const afterConns = new Map(db.connections.map((c) => [c.id, c]));
   for (const [id] of before.connections) {
     if (!afterConns.has(id)) {
-      await d1Query('DELETE FROM connections WHERE id = ?', [id]);
+      statements.push({ sql: 'DELETE FROM connections WHERE id = ?', params: [id] });
     }
   }
   for (const c of db.connections) {
     if (before.connections.get(c.id) !== JSON.stringify(c)) {
-      await d1Query(
-        `INSERT OR REPLACE INTO connections (id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at)
+      statements.push({
+        sql: `INSERT OR REPLACE INTO connections (id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+        params: [
           c.id,
           c.userId,
           c.platform,
@@ -693,8 +706,8 @@ async function persistDiffToD1(
           c.maskedHint,
           JSON.stringify(c.metadata ?? {}),
           c.updatedAt,
-        ]
-      );
+        ],
+      });
     }
   }
 
@@ -702,15 +715,15 @@ async function persistDiffToD1(
   const afterPosts = new Map(db.posts.map((p) => [p.id, p]));
   for (const [id] of before.posts) {
     if (!afterPosts.has(id)) {
-      await d1Query('DELETE FROM posts WHERE id = ?', [id]);
+      statements.push({ sql: 'DELETE FROM posts WHERE id = ?', params: [id] });
     }
   }
   for (const p of db.posts) {
     if (before.posts.get(p.id) !== JSON.stringify(p)) {
-      await d1Query(
-        `INSERT OR REPLACE INTO posts (id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at)
+      statements.push({
+        sql: `INSERT OR REPLACE INTO posts (id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+        params: [
           p.id,
           p.userId,
           p.topic,
@@ -724,8 +737,8 @@ async function persistDiffToD1(
           JSON.stringify(p.publishResults),
           p.createdAt,
           p.updatedAt,
-        ]
-      );
+        ],
+      });
     }
   }
 
@@ -733,15 +746,15 @@ async function persistDiffToD1(
   const afterSchedules = new Map(db.schedules.map((s) => [s.id, s]));
   for (const [id] of before.schedules) {
     if (!afterSchedules.has(id)) {
-      await d1Query('DELETE FROM schedules WHERE id = ?', [id]);
+      statements.push({ sql: 'DELETE FROM schedules WHERE id = ?', params: [id] });
     }
   }
   for (const s of db.schedules) {
     if (before.schedules.get(s.id) !== JSON.stringify(s)) {
-      await d1Query(
-        `INSERT OR REPLACE INTO schedules (id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, auto_attach_free_image, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at)
+      statements.push({
+        sql: `INSERT OR REPLACE INTO schedules (id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, auto_attach_free_image, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+        params: [
           s.id,
           s.userId,
           s.name,
@@ -759,8 +772,8 @@ async function persistDiffToD1(
           JSON.stringify(s.recentTopics),
           s.totalRuns,
           s.createdAt,
-        ]
-      );
+        ],
+      });
     }
   }
 
@@ -768,15 +781,15 @@ async function persistDiffToD1(
   const afterLogs = new Map(db.logs.map((l) => [l.id, l]));
   for (const [id] of before.logs) {
     if (!afterLogs.has(id)) {
-      await d1Query('DELETE FROM logs WHERE id = ?', [id]);
+      statements.push({ sql: 'DELETE FROM logs WHERE id = ?', params: [id] });
     }
   }
   for (const l of db.logs) {
     if (before.logs.get(l.id) !== JSON.stringify(l)) {
-      await d1Query(
-        `INSERT OR REPLACE INTO logs (id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at)
+      statements.push({
+        sql: `INSERT OR REPLACE INTO logs (id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+        params: [
           l.id,
           l.userId,
           l.type,
@@ -789,26 +802,29 @@ async function persistDiffToD1(
           l.rateLimitRemaining ?? null,
           l.rateLimitResetAt ?? null,
           l.createdAt,
-        ]
-      );
+        ],
+      });
     }
   }
 
   // Site config diff
   const afterConfig = JSON.stringify(db.siteConfig);
   if (afterConfig !== before.siteConfig) {
-    await d1Query(
-      `INSERT OR REPLACE INTO site_config (id, config_json, updated_at)
+    statements.push({
+      sql: `INSERT OR REPLACE INTO site_config (id, config_json, updated_at)
        VALUES (?, ?, ?)`,
-      ['default', afterConfig, db.siteConfig.updatedAt || new Date().toISOString()]
-    );
+      params: ['default', afterConfig, db.siteConfig.updatedAt || new Date().toISOString()],
+    });
   }
 
+  await d1Batch(statements);
   markD1SyncSuccess();
 }
 
 export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<DatabaseSchema> {
   const executeSave = async (): Promise<DatabaseSchema> => {
+    recentReadSnapshot = null;
+
     if (!isD1Configured()) {
       const nextDb = structuredClone(getMemoryDb());
       if (mutator) {
@@ -835,7 +851,9 @@ export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<Da
 
     try {
       await persistDiffToD1(before, nextDb);
+      recentReadSnapshot = { db: structuredClone(nextDb), hydratedAt: Date.now() };
     } catch (err) {
+      recentReadSnapshot = null;
       markD1SyncError(err);
       throw err;
     }

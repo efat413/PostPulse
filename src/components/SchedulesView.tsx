@@ -157,7 +157,7 @@ export function SchedulesView({
     void pollOnce();
     const timer = setInterval(() => {
       void pollOnce();
-    }, 1000);
+    }, 1500);
 
     return () => {
       cancelled = true;

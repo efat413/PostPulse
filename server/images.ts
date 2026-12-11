@@ -260,17 +260,39 @@ export async function findBestFreeImageForTopic(params: {
     new Set(
       [
         params.imageSearchQuery?.trim(),
-        params.topic.split(/\s+/).slice(0, 4).join(' ').trim(),
-        params.niche.replace(/&/g, ' ').trim(),
-      ].filter((q): q is string => Boolean(q && q.length >= 2))
+        params.topic.split(/\s+/).slice(0, 4).join(' ').trim() || params.niche.replace(/&/g, ' ').trim(),
+      ]
+        .filter((q): q is string => Boolean(q && q.length >= 2))
     )
-  );
+  ).slice(0, 2);
+
+  const hasPexels = Boolean(getEnv('PEXELS_API_KEY')?.trim());
+  const hasPixabay = Boolean(getEnv('PIXABAY_API_KEY')?.trim());
 
   for (const q of queries) {
-    const matches = await searchCopyrightFreeImages(q, 4);
-    if (matches.length > 0) {
-      return matches[0];
+    const cleanQ = q
+      .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100);
+    if (!cleanQ) continue;
+
+    // Try keyed stock providers first (1-2 fetches) before falling back to Openverse + Wikimedia (2 fetches)
+    if (hasPexels || hasPixabay) {
+      const keyedResults = await Promise.all([
+        hasPexels ? searchPexelsImages(cleanQ, 3) : Promise.resolve([]),
+        hasPixabay ? searchPixabayImages(cleanQ, 3) : Promise.resolve([]),
+      ]);
+      const mergedKeyed = [...keyedResults[0], ...keyedResults[1]];
+      if (mergedKeyed.length > 0) return mergedKeyed[0];
     }
+
+    const freeResults = await Promise.all([
+      searchOpenverseImages(cleanQ, 3),
+      searchWikimediaCommonsImages(cleanQ, 3),
+    ]);
+    const mergedFree = [...freeResults[0], ...freeResults[1]];
+    if (mergedFree.length > 0) return mergedFree[0];
   }
 
   return null;

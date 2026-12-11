@@ -72,12 +72,11 @@ export interface AuthenticatedRequest extends Request {
   user?: StoredUser;
 }
 
-export async function authenticateUserHeader(
+export function authenticateSignedSessionHeader(
   authHeader: string | null | undefined
-): Promise<
-  | { ok: true; user: StoredUser }
-  | { ok: false; status: number; error: string; approvalStatus?: string }
-> {
+):
+  | { ok: true; uid: string; email: string }
+  | { ok: false; status: number; error: string } {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return { ok: false, status: 401, error: 'Authentication required. Please sign in.' };
   }
@@ -86,6 +85,20 @@ export async function authenticateUserHeader(
   if (!payload) {
     return { ok: false, status: 401, error: 'Session expired or invalid. Please sign in again.' };
   }
+  return { ok: true, uid: payload.uid, email: payload.email };
+}
+
+export async function authenticateUserHeader(
+  authHeader: string | null | undefined
+): Promise<
+  | { ok: true; user: StoredUser }
+  | { ok: false; status: number; error: string; approvalStatus?: string }
+> {
+  const signed = authenticateSignedSessionHeader(authHeader);
+  if (signed.ok === false) {
+    return signed;
+  }
+  const payload = { uid: signed.uid };
 
   const db = await refreshDbFromD1();
   const user = db.users.find((u) => u.id === payload.uid);

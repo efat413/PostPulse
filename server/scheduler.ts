@@ -1,6 +1,7 @@
 import {
   ALL_PLATFORMS,
   PLATFORM_META,
+  type ActivityLog,
   type AutomationSchedule,
   type PlatformId,
   type PlatformPublishResult,
@@ -8,13 +9,13 @@ import {
   type PostStatus,
   type ScheduleRunProgress,
 } from '../src/types.ts';
+import { isCloudflareWorkerRuntime } from './env.ts';
 import { researchAndGenerateBundle } from './gemini.ts';
 import {
   buildBlogLinkedSocialContent,
   publishWithFailover,
   sortPlatformsBlogFirst,
 } from './publishers.ts';
-import { isD1Configured } from './d1.ts';
 import { appendLog, refreshDbFromD1, saveDb } from './store.ts';
 
 const FINISHED_PROGRESS_TTL_MS = 90_000;
@@ -117,19 +118,19 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       },
     });
 
+    const pendingLogs: Array<Omit<ActivityLog, 'id' | 'createdAt'>> = [];
+
     if (result.failoverNotes.length > 0) {
-      await saveDb((draft) => {
-        for (const note of result.failoverNotes) {
-          appendLog(draft, {
-            userId: schedule.userId,
-            type: 'failover',
-            platform: 'gemini',
-            scheduleId: schedule.id,
-            status: 'warning',
-            message: note,
-          });
-        }
-      });
+      for (const note of result.failoverNotes) {
+        pendingLogs.push({
+          userId: schedule.userId,
+          type: 'failover',
+          platform: 'gemini',
+          scheduleId: schedule.id,
+          status: 'warning',
+          message: note,
+        });
+      }
     }
 
     const userConnections = db.connections.filter((c) => c.userId === freshSchedule.userId);
@@ -158,16 +159,14 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
         detail: undefined,
         topic: result.chosenTopic,
       });
-      await saveDb((draft) => {
-        appendLog(draft, {
-          userId: schedule.userId,
-          type: 'scheduler',
-          platform: 'system',
-          scheduleId: schedule.id,
-          status: 'warning',
-          message:
-            'Draft generated, but no connected & enabled apps matched this rule. Add or enable accounts in Connections.',
-        });
+      pendingLogs.push({
+        userId: schedule.userId,
+        type: 'scheduler',
+        platform: 'system',
+        scheduleId: schedule.id,
+        status: 'warning',
+        message:
+          'Draft generated, but no connected & enabled apps matched this rule. Add or enable accounts in Connections.',
       });
     }
 
@@ -204,35 +203,33 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
         result.content.blogPostUrl = liveBlogUrl;
       }
 
-      await saveDb((draft) => {
-        if (outcome.failoverNotes && outcome.failoverNotes.length > 0) {
-          for (const note of outcome.failoverNotes) {
-            appendLog(draft, {
-              userId: schedule.userId,
-              type: 'failover',
-              platform,
-              scheduleId: schedule.id,
-              status: 'warning',
-              message: note,
-            });
-          }
+      if (outcome.failoverNotes && outcome.failoverNotes.length > 0) {
+        for (const note of outcome.failoverNotes) {
+          pendingLogs.push({
+            userId: schedule.userId,
+            type: 'failover',
+            platform,
+            scheduleId: schedule.id,
+            status: 'warning',
+            message: note,
+          });
         }
-        appendLog(draft, {
-          userId: schedule.userId,
-          type: outcome.result.status === 'rate_limited' ? 'rate_limit' : 'publish',
-          platform,
-          scheduleId: schedule.id,
-          status:
-            outcome.result.status === 'success'
-              ? 'success'
-              : outcome.result.status === 'skipped' || outcome.result.status === 'rate_limited'
-                ? 'warning'
-                : 'error',
-          message: outcome.result.message,
-          httpStatus: outcome.result.httpStatus,
-          rateLimitRemaining: outcome.rateLimitRemaining,
-          rateLimitResetAt: outcome.rateLimitResetAt,
-        });
+      }
+      pendingLogs.push({
+        userId: schedule.userId,
+        type: outcome.result.status === 'rate_limited' ? 'rate_limit' : 'publish',
+        platform,
+        scheduleId: schedule.id,
+        status:
+          outcome.result.status === 'success'
+            ? 'success'
+            : outcome.result.status === 'skipped' || outcome.result.status === 'rate_limited'
+              ? 'warning'
+              : 'error',
+        message: outcome.result.message,
+        httpStatus: outcome.result.httpStatus,
+        rateLimitRemaining: outcome.rateLimitRemaining,
+        rateLimitResetAt: outcome.rateLimitResetAt,
       });
     }
 
@@ -266,6 +263,16 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       updatedAt: nowIso,
     };
 
+    updateScheduleProgress(freshSchedule, {
+      status: 'running',
+      percent: 98,
+      stepIndex: 5,
+      totalSteps: 5,
+      stageLabel: 'Step 5/5 · Saving post & activity logs to D1...',
+      detail: undefined,
+      topic: result.chosenTopic,
+    });
+
     await saveDb((draft) => {
       draft.posts.unshift(post);
       const target = draft.schedules.find((s) => s.id === schedule.id);
@@ -274,6 +281,9 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
         target.nextRunAt = nextRunIso;
         target.totalRuns += 1;
         target.recentTopics = [result.chosenTopic, ...target.recentTopics].slice(0, 30);
+      }
+      for (const entry of pendingLogs) {
+        appendLog(draft, entry);
       }
       appendLog(draft, {
         userId: schedule.userId,
@@ -351,27 +361,33 @@ export async function runDueSchedules(userIdFilter?: string): Promise<{
   activeDueSweep = (async () => {
     const db = await refreshDbFromD1();
     const nowMs = Date.now();
-    const due = db.schedules.filter((s) => {
-      if (!s.active) return false;
-      if (userIdFilter && s.userId !== userIdFilter) return false;
-      const dueMs = new Date(s.nextRunAt).getTime();
-      return Number.isFinite(dueMs) && dueMs <= nowMs;
-    });
+    const due = db.schedules
+      .filter((s) => {
+        if (!s.active) return false;
+        if (userIdFilter && s.userId !== userIdFilter) return false;
+        const dueMs = new Date(s.nextRunAt).getTime();
+        return Number.isFinite(dueMs) && dueMs <= nowMs;
+      })
+      .sort((a, b) => new Date(a.nextRunAt).getTime() - new Date(b.nextRunAt).getTime());
+
+    // On Cloudflare Workers Free Plan, process at most 1 due rule per 5-minute cron tick
+    // so external subrequests remain safely below the 50-subrequest per-invocation cap.
+    const batch = isCloudflareWorkerRuntime() && !userIdFilter ? due.slice(0, 1) : due;
 
     let succeeded = 0;
     let failed = 0;
 
-    for (let i = 0; i < due.length; i += 1) {
-      const outcome = await runScheduleNow(due[i]);
+    for (let i = 0; i < batch.length; i += 1) {
+      const outcome = await runScheduleNow(batch[i]);
       if (outcome.post) succeeded += 1;
       else failed += 1;
 
-      if (i < due.length - 1) {
+      if (i < batch.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, INTER_SCHEDULE_GAP_MS));
       }
     }
 
-    return { processed: due.length, succeeded, failed };
+    return { processed: batch.length, succeeded, failed };
   })().finally(() => {
     activeDueSweep = null;
   });

@@ -6,6 +6,8 @@ import { findBestFreeImageForTopic } from './images.ts';
 const GEMINI_STEP_TIMEOUT_MS = 60_000;
 const GEMINI_INTER_STEP_GAP_MS = 1_500;
 const RATE_LIMIT_COOLDOWN_MS = 65_000;
+const MODEL_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
+const SEARCH_GROUNDING_COOLDOWN_MS = 10 * 60_000;
 const AUTH_ERROR_COOLDOWN_MS = 5 * 60_000;
 const MAX_WAIT_ALL_COOLDOWN_MS = 12_000;
 
@@ -15,6 +17,8 @@ interface GeminiSchedulerState {
   lastCallFinishedAt: number;
   lastCallPerKeyAt: Map<string, number>;
   keyCooldownUntil: Map<string, number>;
+  modelCooldownUntil: Map<string, number>;
+  searchGroundingCooldownUntil: number;
   nextSlotCursor: number;
 }
 
@@ -28,6 +32,8 @@ const geminiState: GeminiSchedulerState = (globalGeminiCache.__postpulseGeminiSc
   lastCallFinishedAt: 0,
   lastCallPerKeyAt: new Map(),
   keyCooldownUntil: new Map(),
+  modelCooldownUntil: new Map(),
+  searchGroundingCooldownUntil: 0,
   nextSlotCursor: 0,
 });
 
@@ -182,6 +188,7 @@ export async function pingConfiguredGeminiKeys(): Promise<
       }
 
       geminiState.keyCooldownUntil.delete(key);
+      geminiState.modelCooldownUntil.delete(`${key}:${activeModel}`);
       results.push({
         slot,
         ok: true,
@@ -270,7 +277,11 @@ function buildOrderedSlotQueue(keys: string[]): Array<{ slot: number; key: strin
 async function runPacedGeminiStep<T>(
   stepLabel: string,
   task: (ai: GoogleGenAI, slotNumber: number, modelName: string) => Promise<T>,
-  options?: { models?: readonly string[]; skipCooldownOnFail?: boolean }
+  options?: {
+    models?: readonly string[];
+    preferredModel?: string;
+    skipCooldownOnFail?: boolean;
+  }
 ): Promise<{ result: T; activeSlot: number; modelUsed: string; failoverNotes: string[] }> {
   const keys = getConfiguredGeminiKeys();
   if (keys.length === 0) {
@@ -279,8 +290,12 @@ async function runPacedGeminiStep<T>(
     );
   }
 
+  const baseModels =
+    options?.models && options.models.length > 0 ? [...options.models] : [...FALLBACK_GEMINI_MODELS];
   const candidateModels =
-    options?.models && options.models.length > 0 ? options.models : FALLBACK_GEMINI_MODELS;
+    options?.preferredModel && baseModels.includes(options.preferredModel)
+      ? [options.preferredModel, ...baseModels.filter((m) => m !== options.preferredModel)]
+      : baseModels;
 
   // Enforce global inter-step breathing room so requests never burst into Gemini
   const sinceGlobalLast = Date.now() - geminiState.lastCallFinishedAt;
@@ -298,68 +313,80 @@ async function runPacedGeminiStep<T>(
     }
   }
 
+  // Filter out (key, model) pairs currently in model-level cooldown unless none remain healthy
+  const pairs: Array<{ slot: number; key: string; modelName: string }> = [];
+  for (const modelName of candidateModels) {
+    for (const entry of ordered) {
+      pairs.push({ slot: entry.slot, key: entry.key, modelName });
+    }
+  }
+  const nowCheck = Date.now();
+  const healthyPairs = pairs.filter(
+    (p) => (geminiState.modelCooldownUntil?.get(`${p.key}:${p.modelName}`) ?? 0) <= nowCheck
+  );
+  const attemptPairs = healthyPairs.length > 0 ? healthyPairs : pairs;
+
   const failoverNotes: string[] = [];
   let lastError: unknown = null;
-  let lastSlotUsed = ordered[0].slot;
+  let lastSlotUsed = attemptPairs[0].slot;
 
-  for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
-    const modelName = candidateModels[mIdx];
+  for (let idx = 0; idx < attemptPairs.length; idx += 1) {
+    const { slot, key, modelName } = attemptPairs[idx];
+    lastSlotUsed = slot;
+    const lastKeyCall = geminiState.lastCallPerKeyAt.get(key) ?? 0;
+    const sinceKeyLast = Date.now() - lastKeyCall;
+    if (lastKeyCall > 0 && sinceKeyLast < GEMINI_INTER_STEP_GAP_MS) {
+      await sleep(GEMINI_INTER_STEP_GAP_MS - sinceKeyLast);
+    }
 
-    for (let i = 0; i < ordered.length; i += 1) {
-      const { slot, key } = ordered[i];
-      lastSlotUsed = slot;
-      const lastKeyCall = geminiState.lastCallPerKeyAt.get(key) ?? 0;
-      const sinceKeyLast = Date.now() - lastKeyCall;
-      if (lastKeyCall > 0 && sinceKeyLast < GEMINI_INTER_STEP_GAP_MS) {
-        await sleep(GEMINI_INTER_STEP_GAP_MS - sinceKeyLast);
+    const ai = createGeminiClient(key);
+    try {
+      const result = await withStepTimeout(task(ai, slot, modelName), stepLabel);
+      const finishedAt = Date.now();
+      geminiState.lastCallFinishedAt = finishedAt;
+      geminiState.lastCallPerKeyAt.set(key, finishedAt);
+      geminiState.keyCooldownUntil.delete(key);
+      geminiState.modelCooldownUntil?.delete(`${key}:${modelName}`);
+      if (keys.length > 1) {
+        geminiState.nextSlotCursor = slot % keys.length;
       }
+      return { result, activeSlot: slot, modelUsed: modelName, failoverNotes };
+    } catch (err) {
+      lastError = err;
+      const finishedAt = Date.now();
+      geminiState.lastCallFinishedAt = finishedAt;
+      geminiState.lastCallPerKeyAt.set(key, finishedAt);
 
-      const ai = createGeminiClient(key);
-      try {
-        const result = await withStepTimeout(task(ai, slot, modelName), stepLabel);
-        const finishedAt = Date.now();
-        geminiState.lastCallFinishedAt = finishedAt;
-        geminiState.lastCallPerKeyAt.set(key, finishedAt);
-        geminiState.keyCooldownUntil.delete(key);
-        if (keys.length > 1) {
-          geminiState.nextSlotCursor = slot % keys.length;
-        }
-        return { result, activeSlot: slot, modelUsed: modelName, failoverNotes };
-      } catch (err) {
-        lastError = err;
-        const finishedAt = Date.now();
-        geminiState.lastCallFinishedAt = finishedAt;
-        geminiState.lastCallPerKeyAt.set(key, finishedAt);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const { failover, cooldownMs } = classifyKeyError(err);
 
-        const errMsg = err instanceof Error ? err.message : String(err);
-        const { failover, cooldownMs } = classifyKeyError(err);
-
-        if (cooldownMs > 0 && !options?.skipCooldownOnFail) {
+      if (cooldownMs > 0 && !options?.skipCooldownOnFail) {
+        geminiState.modelCooldownUntil?.set(
+          `${key}:${modelName}`,
+          finishedAt + MODEL_RATE_LIMIT_COOLDOWN_MS
+        );
+        // Only mark entire key cooled down if fallback models are exhausted for this key
+        if (idx === attemptPairs.length - 1 || attemptPairs[idx + 1]?.key !== key) {
           geminiState.keyCooldownUntil.set(key, finishedAt + cooldownMs);
         }
-
-        const hasMoreKeys = i < ordered.length - 1;
-        const hasMoreModels = mIdx < candidateModels.length - 1;
-
-        if (failover && hasMoreKeys) {
-          const nextSlot = ordered[i + 1].slot;
-          failoverNotes.push(
-            `${stepLabel}: Gemini API slot #${slot} (${modelName}) hit quota/error (${errMsg.slice(0, 100)}); switching to slot #${nextSlot}.`
-          );
-          await sleep(800);
-          continue;
-        }
-
-        if (failover && hasMoreModels) {
-          failoverNotes.push(
-            `${stepLabel}: ${modelName} hit quota limit; falling back to ${candidateModels[mIdx + 1]}.`
-          );
-          await sleep(800);
-          break;
-        }
-
-        throw new Error(formatFriendlyGeminiError(err, slot));
       }
+
+      if (failover && idx < attemptPairs.length - 1) {
+        const nextPair = attemptPairs[idx + 1];
+        if (nextPair.slot !== slot) {
+          failoverNotes.push(
+            `${stepLabel}: Gemini API slot #${slot} (${modelName}) hit quota/error (${errMsg.slice(0, 100)}); switching to slot #${nextPair.slot}.`
+          );
+        } else {
+          failoverNotes.push(
+            `${stepLabel}: ${modelName} hit quota limit; falling back to ${nextPair.modelName}.`
+          );
+        }
+        await sleep(600);
+        continue;
+      }
+
+      throw new Error(formatFriendlyGeminiError(err, slot));
     }
   }
 
@@ -414,7 +441,7 @@ export interface ResearchAndGenerateResult {
   failoverNotes: string[];
 }
 
-interface ArticleSeoDraft {
+interface CombinedContentDraft {
   chosenTopic: string;
   seoTitle: string;
   seoSlug: string;
@@ -424,9 +451,6 @@ interface ArticleSeoDraft {
   researchSummary: string;
   imagePrompt: string;
   imageSearchQuery: string;
-}
-
-interface SocialPackDraft {
   blueskyPost: string;
   facebookPost: string;
   instagramCaption: string;
@@ -494,7 +518,7 @@ export async function researchAndGenerateBundle(params: {
       label: 'Step 1/5 · Researching topic & live news...',
     });
 
-    // Workflow Step 1: Real-Time Google Search Grounding (auto-falls back without search tool on Free Tier if blocked)
+    // Workflow Step 1: Real-Time Google Search Grounding (skips directly to standard briefing if Search Grounding recently hit Free-Tier limits)
     let step1: {
       result: { text: string; sources: GroundingSource[] };
       activeSlot: number;
@@ -502,45 +526,21 @@ export async function researchAndGenerateBundle(params: {
       failoverNotes: string[];
     };
 
-    try {
-      step1 = await runPacedGeminiStep(
-        'Step 1/3 (News Research + Search Grounding)',
-        async (ai, _slot, modelName) => {
-          const res = await ai.models.generateContent({
-            model: modelName,
-            contents: researchPrompt,
-            config: {
-              systemInstruction:
-                'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
-              tools: [{ googleSearch: {} }],
-            },
-          });
-          const text = (res.text ?? '').trim();
-          if (!text) {
-            throw new Error('Gemini Search Grounding returned an empty research briefing.');
-          }
-          return { text, sources: extractGroundingSources(res) };
-        },
-        { models: [PRIMARY_GEMINI_MODEL], skipCooldownOnFail: true }
-      );
-    } catch (groundingErr) {
-      const { failover } = classifyKeyError(groundingErr);
-      if (!failover) throw groundingErr;
+    const searchOnCooldown = Date.now() < (geminiState.searchGroundingCooldownUntil ?? 0);
 
+    if (searchOnCooldown) {
       allFailoverNotes.push(
-        'Step 1/3: Google Search Grounding is restricted or out of free-tier quota on this API key; continuing with standard AI briefing without live web search.'
+        'Step 1/2: Search Grounding on temporary Free-Tier cooldown; using standard AI briefing to conserve API quota & Worker subrequests.'
       );
       params.onProgress?.({
         stage: 'research',
         stepIndex: 1,
         percent: 28,
-        label: 'Step 1/5 · Running standard AI briefing...',
-        detail: 'Google Search Grounding rate-limited; using Free-Tier standard briefing.',
+        label: 'Step 1/5 · Running Free-Tier AI briefing...',
+        detail: 'Conserving quota & Worker subrequests by skipping rate-limited Search Grounding.',
       });
-      await sleep(900);
-
       step1 = await runPacedGeminiStep(
-        'Step 1/3 (Standard Research Briefing)',
+        'Step 1/2 (Standard Research Briefing)',
         async (ai, _slot, modelName) => {
           const res = await ai.models.generateContent({
             model: modelName,
@@ -557,20 +557,78 @@ export async function researchAndGenerateBundle(params: {
           return { text, sources: [] };
         }
       );
+    } else {
+      try {
+        step1 = await runPacedGeminiStep(
+          'Step 1/2 (News Research + Search Grounding)',
+          async (ai, _slot, modelName) => {
+            const res = await ai.models.generateContent({
+              model: modelName,
+              contents: researchPrompt,
+              config: {
+                systemInstruction:
+                  'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
+                tools: [{ googleSearch: {} }],
+              },
+            });
+            const text = (res.text ?? '').trim();
+            if (!text) {
+              throw new Error('Gemini Search Grounding returned an empty research briefing.');
+            }
+            return { text, sources: extractGroundingSources(res) };
+          },
+          { models: [PRIMARY_GEMINI_MODEL], skipCooldownOnFail: true }
+        );
+      } catch (groundingErr) {
+        const { failover } = classifyKeyError(groundingErr);
+        if (!failover) throw groundingErr;
+
+        geminiState.searchGroundingCooldownUntil = Date.now() + SEARCH_GROUNDING_COOLDOWN_MS;
+        allFailoverNotes.push(
+          'Step 1/2: Google Search Grounding is restricted or out of free-tier quota on this API key; continuing with standard AI briefing without live web search.'
+        );
+        params.onProgress?.({
+          stage: 'research',
+          stepIndex: 1,
+          percent: 28,
+          label: 'Step 1/5 · Running Free-Tier AI briefing...',
+          detail: 'Google Search Grounding rate-limited; switched to standard briefing.',
+        });
+        await sleep(600);
+
+        step1 = await runPacedGeminiStep(
+          'Step 1/2 (Standard Research Briefing)',
+          async (ai, _slot, modelName) => {
+            const res = await ai.models.generateContent({
+              model: modelName,
+              contents: researchPrompt,
+              config: {
+                systemInstruction:
+                  'You are a knowledgeable editorial researcher. Write a well-structured, accurate, concrete briefing on the topic.',
+              },
+            });
+            const text = (res.text ?? '').trim();
+            if (!text) {
+              throw new Error('Gemini returned an empty research briefing.');
+            }
+            return { text, sources: [] };
+          }
+        );
+      }
     }
 
     allFailoverNotes.push(...step1.failoverNotes);
     const { text: researchText, sources } = step1.result;
 
-    // Workflow Step 2: Core Long-Form Blog Article, SEO Metadata & Image Keywords
+    // Workflow Step 2: Unified Long-Form Blog Article, SEO Metadata & Social Adaptations (1 API call saves Free-Tier quota & Worker subrequests)
     params.onProgress?.({
       stage: 'article',
       stepIndex: 2,
-      percent: 45,
-      label: 'Step 2/5 · Writing SEO article & metadata...',
+      percent: 52,
+      label: 'Step 2/5 · Writing SEO article, metadata & social pack...',
     });
 
-    const articlePrompt = `Based strictly on the verified live research briefing below, write the core SEO blog article and metadata.
+    const combinedPrompt = `Based strictly on the verified research briefing below, write BOTH the core SEO blog article/metadata AND tailored social media posts for every channel in one JSON payload.
 
 Niche: ${niche}
 Requested Topic: ${customTopic || 'Trending story discovered in briefing'}
@@ -587,142 +645,95 @@ Output requirements:
 6. bloggerTags: 4-6 concise topical tags without commas.
 7. researchSummary: 2-3 sentence executive summary of what changed and why it matters.
 8. imagePrompt: Detailed visual description (20-35 words) for an editorial cover image without overlaid text.
-9. imageSearchQuery: 2-4 concise English photography keywords (no punctuation or quotes, e.g. "solar panel farm sunset") for finding a real copyright-free photo.`;
+9. imageSearchQuery: 2-4 concise English photography keywords (no punctuation or quotes, e.g. "solar panel farm sunset") for finding a real copyright-free photo.
+10. blueskyPost: Engaging post strictly <= 290 characters including 2 relevant hashtags.
+11. facebookPost: Conversational, high-engagement Facebook Page post (110-200 words) with a clear takeaway and discussion question.
+12. instagramCaption: Engaging visual-storytelling Instagram caption (85-160 words) with a strong hook and 5-8 relevant hashtags at the bottom.
+13. xPost: Punchy single X (Twitter) post strictly <= 270 characters with 1-2 hashtags.
+14. xThread: Array of 3 connected thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3.
+15. linkedinPost: Thoughtful professional LinkedIn post (110-180 words) highlighting key industry takeaways.
+16. threadsPost: Conversational Meta Threads update strictly <= 460 characters.
+17. socialTeaser: 1-2 engaging sentences (110-180 characters) highlighting the main hook to drive clicks to the full blog article.`;
 
-    const step2 = await runPacedGeminiStep('Step 2/3 (Article & SEO)', async (ai, _slot, modelName) => {
-      return ai.models.generateContent({
-        model: modelName,
-        contents: articlePrompt,
-        config: {
-          systemInstruction:
-            'You are a senior digital editor and SEO writer. Follow character limits strictly, obey any custom user instructions for tone/language, and stay faithful to the research briefing.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              chosenTopic: { type: Type.STRING },
-              seoTitle: { type: Type.STRING },
-              seoSlug: { type: Type.STRING },
-              metaDescription: { type: Type.STRING },
-              bloggerArticleText: { type: Type.STRING },
-              bloggerTags: { type: Type.ARRAY, items: { type: Type.STRING } },
-              researchSummary: { type: Type.STRING },
-              imagePrompt: { type: Type.STRING },
-              imageSearchQuery: { type: Type.STRING },
+    const step2 = await runPacedGeminiStep(
+      'Step 2/2 (Article, SEO & Social Pack)',
+      async (ai, _slot, modelName) => {
+        return ai.models.generateContent({
+          model: modelName,
+          contents: combinedPrompt,
+          config: {
+            systemInstruction:
+              'You are a senior digital editor, SEO writer, and social media strategist. Follow character limits strictly, obey any custom user instructions for tone/language, and stay faithful to the research briefing.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                chosenTopic: { type: Type.STRING },
+                seoTitle: { type: Type.STRING },
+                seoSlug: { type: Type.STRING },
+                metaDescription: { type: Type.STRING },
+                bloggerArticleText: { type: Type.STRING },
+                bloggerTags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                researchSummary: { type: Type.STRING },
+                imagePrompt: { type: Type.STRING },
+                imageSearchQuery: { type: Type.STRING },
+                blueskyPost: { type: Type.STRING },
+                facebookPost: { type: Type.STRING },
+                instagramCaption: { type: Type.STRING },
+                xPost: { type: Type.STRING },
+                xThread: { type: Type.ARRAY, items: { type: Type.STRING } },
+                linkedinPost: { type: Type.STRING },
+                threadsPost: { type: Type.STRING },
+                socialTeaser: { type: Type.STRING },
+              },
+              required: [
+                'chosenTopic',
+                'seoTitle',
+                'seoSlug',
+                'metaDescription',
+                'bloggerArticleText',
+                'bloggerTags',
+                'researchSummary',
+                'imagePrompt',
+                'imageSearchQuery',
+                'blueskyPost',
+                'facebookPost',
+                'instagramCaption',
+                'xPost',
+                'xThread',
+                'linkedinPost',
+                'threadsPost',
+                'socialTeaser',
+              ],
             },
-            required: [
-              'chosenTopic',
-              'seoTitle',
-              'seoSlug',
-              'metaDescription',
-              'bloggerArticleText',
-              'bloggerTags',
-              'researchSummary',
-              'imagePrompt',
-              'imageSearchQuery',
-            ],
           },
-        },
-      });
-    });
+        });
+      },
+      { preferredModel: step1.modelUsed }
+    );
 
     allFailoverNotes.push(...step2.failoverNotes);
 
-    const rawArticleJson = cleanJsonResponseText(step2.result.text);
-    if (!rawArticleJson) {
-      throw new Error('Gemini returned an empty article & SEO payload.');
+    const rawCombinedJson = cleanJsonResponseText(step2.result.text);
+    if (!rawCombinedJson) {
+      throw new Error('Gemini returned an empty article & social payload.');
     }
-    let articleDraft: ArticleSeoDraft;
+    let draft: CombinedContentDraft;
     try {
-      articleDraft = JSON.parse(rawArticleJson) as ArticleSeoDraft;
+      draft = JSON.parse(rawCombinedJson) as CombinedContentDraft;
     } catch {
-      throw new Error('Gemini returned malformed JSON during article synthesis. Please try again.');
+      throw new Error('Gemini returned malformed JSON during content synthesis. Please try again.');
     }
 
     const chosenTopic = (
       customTopic ||
-      articleDraft.chosenTopic ||
-      articleDraft.seoTitle ||
+      draft.chosenTopic ||
+      draft.seoTitle ||
       niche
     ).slice(0, 140);
 
-    // Workflow Step 3: Lightweight Social Media Adaptations (builds cleanly from Step 2 summary)
-    params.onProgress?.({
-      stage: 'social',
-      stepIndex: 3,
-      percent: 68,
-      label: 'Step 3/5 · Preparing social channel posts...',
-      topic: chosenTopic,
-    });
-
-    const socialPrompt = `Convert the finalized article summary below into tailored social media posts for each platform.
-
-Topic: ${chosenTopic}
-Niche: ${niche}
-SEO Title: ${articleDraft.seoTitle || chosenTopic}
-Executive Summary: ${articleDraft.researchSummary || researchText.slice(0, 600)}
-${customInstruction ? `\nCustom User AI Instructions (Follow carefully for tone, language, style, or CTA):\n${customInstruction}\n` : ''}
-
-Output requirements:
-1. blueskyPost: Engaging post strictly <= 290 characters including 2 relevant hashtags.
-2. facebookPost: Conversational, high-engagement Facebook Page post (110-200 words) with a clear takeaway and discussion question.
-3. instagramCaption: Engaging visual-storytelling Instagram caption (85-160 words) with a strong hook and 5-8 relevant hashtags at the bottom.
-4. xPost: Punchy single X (Twitter) post strictly <= 270 characters with 1-2 hashtags.
-5. xThread: Array of 3 connected thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3.
-6. linkedinPost: Thoughtful professional LinkedIn post (110-180 words) highlighting key industry takeaways.
-7. threadsPost: Conversational Meta Threads update strictly <= 460 characters.
-8. socialTeaser: 1-2 engaging sentences (110-180 characters) highlighting the main hook to drive clicks to the full blog article.`;
-
-    const step3 = await runPacedGeminiStep('Step 3/3 (Social Pack)', async (ai, _slot, modelName) => {
-      return ai.models.generateContent({
-        model: modelName,
-        contents: socialPrompt,
-        config: {
-          systemInstruction:
-            'You are a social media strategist. Follow every platform character limit strictly and match any custom user language or tone directive.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              blueskyPost: { type: Type.STRING },
-              facebookPost: { type: Type.STRING },
-              instagramCaption: { type: Type.STRING },
-              xPost: { type: Type.STRING },
-              xThread: { type: Type.ARRAY, items: { type: Type.STRING } },
-              linkedinPost: { type: Type.STRING },
-              threadsPost: { type: Type.STRING },
-              socialTeaser: { type: Type.STRING },
-            },
-            required: [
-              'blueskyPost',
-              'facebookPost',
-              'instagramCaption',
-              'xPost',
-              'xThread',
-              'linkedinPost',
-              'threadsPost',
-              'socialTeaser',
-            ],
-          },
-        },
-      });
-    });
-
-    allFailoverNotes.push(...step3.failoverNotes);
-
-    const rawSocialJson = cleanJsonResponseText(step3.result.text);
-    if (!rawSocialJson) {
-      throw new Error('Gemini returned an empty social adaptations payload.');
-    }
-    let socialDraft: SocialPackDraft;
-    try {
-      socialDraft = JSON.parse(rawSocialJson) as SocialPackDraft;
-    } catch {
-      throw new Error('Gemini returned malformed JSON during social synthesis. Please try again.');
-    }
-
-    // Workflow Step 4: Non-Gemini Free Stock Photo Lookup
-    const cleanSearchQuery = (articleDraft.imageSearchQuery || chosenTopic).trim().slice(0, 100);
+    // Workflow Step 3: Lightweight Non-Gemini Free Stock Photo Lookup
+    const cleanSearchQuery = (draft.imageSearchQuery || chosenTopic).trim().slice(0, 100);
 
     let resolvedImageUrl = params.imageUrl?.trim() || undefined;
     let imageSource: string | undefined;
@@ -733,7 +744,7 @@ Output requirements:
       params.onProgress?.({
         stage: 'image',
         stepIndex: 4,
-        percent: 80,
+        percent: 78,
         label: 'Step 4/5 · Attaching copyright-free cover image...',
         topic: chosenTopic,
       });
@@ -761,47 +772,41 @@ Output requirements:
     return {
       chosenTopic,
       sources,
-      keySlotUsed: step3.activeSlot,
+      keySlotUsed: step2.activeSlot,
       failoverNotes: allFailoverNotes,
       content: {
-        seoTitle: (articleDraft.seoTitle || chosenTopic).slice(0, 140),
-        seoSlug: (articleDraft.seoSlug || 'trending-update')
+        seoTitle: (draft.seoTitle || chosenTopic).slice(0, 140),
+        seoSlug: (draft.seoSlug || 'trending-update')
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-')
           .replace(/^-|-$/g, '')
           .slice(0, 90),
-        metaDescription: (articleDraft.metaDescription || '').slice(0, 200),
-        bloggerArticleText: articleDraft.bloggerArticleText || researchText,
-        bloggerTags: Array.isArray(articleDraft.bloggerTags)
-          ? articleDraft.bloggerTags.slice(0, 8)
+        metaDescription: (draft.metaDescription || '').slice(0, 200),
+        bloggerArticleText: draft.bloggerArticleText || researchText,
+        bloggerTags: Array.isArray(draft.bloggerTags)
+          ? draft.bloggerTags.slice(0, 8)
           : [niche],
-        blueskyPost: (socialDraft.blueskyPost || chosenTopic).slice(0, 300),
-        facebookPost: socialDraft.facebookPost || chosenTopic,
+        blueskyPost: (draft.blueskyPost || chosenTopic).slice(0, 300),
+        facebookPost: draft.facebookPost || chosenTopic,
         instagramCaption: (
-          socialDraft.instagramCaption ||
-          socialDraft.facebookPost ||
+          draft.instagramCaption ||
+          draft.facebookPost ||
           chosenTopic
         ).slice(0, 2200),
-        xPost: (socialDraft.xPost || chosenTopic).slice(0, 280),
-        xThread: Array.isArray(socialDraft.xThread)
-          ? socialDraft.xThread.slice(0, 5).map((t) => String(t).slice(0, 280))
+        xPost: (draft.xPost || chosenTopic).slice(0, 280),
+        xThread: Array.isArray(draft.xThread)
+          ? draft.xThread.slice(0, 5).map((t) => String(t).slice(0, 280))
           : [],
-        linkedinPost: (socialDraft.linkedinPost || socialDraft.facebookPost || chosenTopic).slice(
-          0,
-          3000
-        ),
-        threadsPost: (socialDraft.threadsPost || socialDraft.blueskyPost || chosenTopic).slice(
-          0,
-          500
-        ),
+        linkedinPost: (draft.linkedinPost || draft.facebookPost || chosenTopic).slice(0, 3000),
+        threadsPost: (draft.threadsPost || draft.blueskyPost || chosenTopic).slice(0, 500),
         socialTeaser: (
-          socialDraft.socialTeaser ||
-          articleDraft.researchSummary ||
+          draft.socialTeaser ||
+          draft.researchSummary ||
           chosenTopic
         ).slice(0, 320),
-        researchSummary: articleDraft.researchSummary || '',
+        researchSummary: draft.researchSummary || '',
         imagePrompt: (
-          articleDraft.imagePrompt || `Editorial photograph illustrating ${chosenTopic}`
+          draft.imagePrompt || `Editorial photograph illustrating ${chosenTopic}`
         ).slice(0, 500),
         imageSearchQuery: cleanSearchQuery,
         imageUrl: resolvedImageUrl,

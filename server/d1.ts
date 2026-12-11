@@ -29,6 +29,7 @@ export interface D1PreparedStatementBinding {
 
 export interface D1DatabaseBinding {
   prepare(query: string): D1PreparedStatementBinding;
+  batch?(statements: unknown[]): Promise<Array<{ success?: boolean; error?: string }>>;
 }
 
 export interface D1Config {
@@ -259,6 +260,34 @@ export async function d1Query<T = Record<string, unknown>>(
   };
 }
 
+export interface D1StatementInput {
+  sql: string;
+  params?: Array<string | number | null>;
+}
+
+export async function d1Batch(statements: D1StatementInput[]): Promise<void> {
+  if (statements.length === 0) return;
+
+  if (activeD1Binding && typeof activeD1Binding.batch === 'function') {
+    const preparedStatements = statements.map((stmt) => {
+      const prepared = activeD1Binding!.prepare(stmt.sql);
+      const safeParams = (stmt.params ?? []).map((p) => (p === undefined ? null : p));
+      return safeParams.length > 0 ? prepared.bind(...safeParams) : prepared;
+    });
+    const outcomes = await activeD1Binding.batch(preparedStatements);
+    for (const outcome of outcomes) {
+      if (outcome?.success === false || outcome?.error) {
+        throw new Error(outcome.error || 'Cloudflare D1 batch execution failed.');
+      }
+    }
+    return;
+  }
+
+  for (const stmt of statements) {
+    await d1Query(stmt.sql, stmt.params ?? []);
+  }
+}
+
 const SCHEMA_STATEMENTS: string[] = [
   `CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
@@ -353,9 +382,22 @@ export async function ensureD1Schema(): Promise<void> {
     return;
   }
 
-  for (const stmt of SCHEMA_STATEMENTS) {
-    await d1Query(stmt, []);
+  try {
+    const existingTables = await d1Query<{ name: string }>(
+      `SELECT name FROM sqlite_master
+       WHERE type = 'table'
+         AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config')`,
+      []
+    );
+    if (existingTables.results.length >= 7) {
+      schemaInitializedForDbId = databaseId;
+      return;
+    }
+  } catch {
+    // Fall back to full schema initialization if sqlite_master check is unavailable
   }
+
+  await d1Batch(SCHEMA_STATEMENTS.map((sql) => ({ sql, params: [] })));
 
   try {
     const scheduleCols = await d1Query<{ name: string }>('PRAGMA table_info(schedules)', []);
