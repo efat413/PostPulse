@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { getDb, type StoredUser } from './store.ts';
+import { getDb, refreshDbFromD1, type StoredUser } from './store.ts';
 
 const fallbackSessionSecret = crypto.randomBytes(32);
 
@@ -61,38 +61,47 @@ export interface AuthenticatedRequest extends Request {
   user?: StoredUser;
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
-  }
-  const token = authHeader.slice('Bearer '.length).trim();
-  const payload = verifySessionToken(token);
-  if (!payload) {
-    res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
-    return;
-  }
+export async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return;
+    }
+    const token = authHeader.slice('Bearer '.length).trim();
+    const payload = verifySessionToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+      return;
+    }
 
-  const db = getDb();
-  const user = db.users.find((u) => u.id === payload.uid);
-  if (!user) {
-    res.status(401).json({ error: 'User account not found.' });
-    return;
-  }
-  if (user.approvalStatus !== 'approved') {
-    res.status(403).json({
-      error:
-        user.approvalStatus === 'rejected'
-          ? 'Your account access was declined by an administrator.'
-          : 'Your account is awaiting administrator approval.',
-      approvalStatus: user.approvalStatus,
-    });
-    return;
-  }
+    await refreshDbFromD1().catch(() => {});
+    const db = getDb();
+    const user = db.users.find((u) => u.id === payload.uid);
+    if (!user) {
+      res.status(401).json({ error: 'User account not found.' });
+      return;
+    }
+    if (user.approvalStatus !== 'approved') {
+      res.status(403).json({
+        error:
+          user.approvalStatus === 'rejected'
+            ? 'Your account access was declined by an administrator.'
+            : 'Your account is awaiting administrator approval.',
+        approvalStatus: user.approvalStatus,
+      });
+      return;
+    }
 
-  req.user = user;
-  next();
+    req.user = user;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 interface AdminTokenPayload {

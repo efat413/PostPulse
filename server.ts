@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -6,12 +7,14 @@ import { createServer as createViteServer } from 'vite';
 import {
   ALL_PLATFORMS,
   PLATFORM_META,
+  type ConnectionPingResult,
   type ConnectionSummary,
   type PlatformId,
   type PlatformPublishResult,
   type PostRecord,
   type PostStatus,
   type SiteConfig,
+  type SystemKeyPingItem,
   type UserApprovalStatus,
   type UserProfile,
 } from './src/types.ts';
@@ -30,14 +33,28 @@ import {
   maskSecret,
   verifyPassword,
 } from './server/crypto.ts';
-import { getConfiguredGeminiKeys, researchAndGenerateBundle } from './server/gemini.ts';
+import { d1Query, isD1Configured } from './server/d1.ts';
+import {
+  getConfiguredGeminiKeys,
+  pingConfiguredGeminiKeys,
+  researchAndGenerateBundle,
+} from './server/gemini.ts';
+import { decodeSiteIconForResponse, validateSiteIconDataUrl } from './server/icon.ts';
 import { searchCopyrightFreeImages } from './server/images.ts';
 import {
   buildBlogLinkedSocialContent,
+  pingConnectionAccount,
   publishWithFailover,
   sortPlatformsBlogFirst,
   validatePublicHttpsUrl,
 } from './server/publishers.ts';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  buildWebManifest,
+  injectSeoIntoHtml,
+  resolveSiteOrigin,
+} from './server/seo.ts';
 import {
   runDueSchedules,
   runScheduleNow,
@@ -47,7 +64,10 @@ import {
 import {
   appendLog,
   createDefaultSiteConfig,
+  getDatabaseStatus,
   getDb,
+  initDb,
+  refreshDbFromD1,
   saveDb,
   type StoredUser,
 } from './server/store.ts';
@@ -55,6 +75,14 @@ import {
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
+
+function asyncHandler<Req extends express.Request = express.Request>(
+  fn: (req: Req, res: express.Response, next: express.NextFunction) => Promise<void> | void
+): express.RequestHandler {
+  return (req, res, next) => {
+    Promise.resolve(fn(req as Req, res, next)).catch(next);
+  };
+}
 
 function toPublicUser(u: StoredUser): UserProfile {
   return {
@@ -151,22 +179,83 @@ async function ensureAdminWorkspaceUser(adminEmail: string): Promise<StoredUser>
 }
 
 async function startServer() {
+  await initDb();
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, timestamp: new Date().toISOString() });
+    res.json({
+      ok: true,
+      timestamp: new Date().toISOString(),
+      database: getDatabaseStatus(),
+    });
   });
 
-  // --- Dynamic Site Config (Public Read) ---
-  app.get('/api/site-config', (_req, res) => {
-    const db = getDb();
+  // --- Dynamic Site Config & Icon/Favicon (Public Read) ---
+  app.get('/api/site-config', asyncHandler(async (_req, res) => {
+    const db = await refreshDbFromD1().catch(() => getDb());
     res.json({ siteConfig: db.siteConfig });
+  }));
+
+  const serveSiteIcon = asyncHandler(async (req, res) => {
+    const db = await refreshDbFromD1().catch(() => getDb());
+    const icon = decodeSiteIconForResponse(db.siteConfig.siteIconDataUrl);
+    const isDownload = req.query.download === '1' || req.query.download === 'true';
+
+    res.setHeader('Content-Type', icon.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    );
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+
+    if (isDownload) {
+      const safeBase =
+        (db.siteConfig.appName || 'site-icon')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'site-icon';
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeBase}-icon.${icon.ext}"`
+      );
+    }
+
+    res.send(icon.buffer);
   });
+
+  app.get('/api/site-icon', serveSiteIcon);
+  app.get('/favicon.ico', serveSiteIcon);
+
+  // --- Technical SEO Routes (robots.txt, sitemap.xml, site.webmanifest) ---
+  app.get('/robots.txt', asyncHandler(async (req, res) => {
+    const db = await refreshDbFromD1().catch(() => getDb());
+    const { origin } = resolveSiteOrigin(req, db.siteConfig);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(buildRobotsTxt(origin, db.siteConfig));
+  }));
+
+  app.get('/sitemap.xml', asyncHandler(async (req, res) => {
+    const db = await refreshDbFromD1().catch(() => getDb());
+    const { origin, canonicalUrl } = resolveSiteOrigin(req, db.siteConfig);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(buildSitemapXml(origin, canonicalUrl, db.siteConfig));
+  }));
+
+  app.get('/site.webmanifest', asyncHandler(async (_req, res) => {
+    const db = await refreshDbFromD1().catch(() => getDb());
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(buildWebManifest(db.siteConfig));
+  }));
 
   // --- Authentication Routes ---
-  app.post('/api/auth/register', async (req, res) => {
+  app.post('/api/auth/register', asyncHandler(async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const displayName =
@@ -181,7 +270,7 @@ async function startServer() {
       return;
     }
 
-    const db = getDb();
+    const db = await refreshDbFromD1(true).catch(() => getDb());
     const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
     if (
       (envEmail && email === envEmail) ||
@@ -217,9 +306,9 @@ async function startServer() {
         'Registration submitted. An administrator must approve your account before you can sign in.',
       user: toPublicUser(user),
     });
-  });
+  }));
 
-  app.post('/api/auth/login', async (req, res) => {
+  app.post('/api/auth/login', asyncHandler(async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -230,7 +319,7 @@ async function startServer() {
 
     const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
     const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
-    const db = getDb();
+    const db = await refreshDbFromD1(true).catch(() => getDb());
 
     const isEnvAdminEmail = envEmail.length > 0 && email === envEmail;
     const isClaimedAdminEmail =
@@ -287,7 +376,7 @@ async function startServer() {
       return;
     }
     res.json({ token, user: toPublicUser(user) });
-  });
+  }));
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
     res.json({ user: toPublicUser(req.user!) });
@@ -320,7 +409,7 @@ async function startServer() {
     res.json({ connections: summaries });
   });
 
-  app.post('/api/connections', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/connections', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const platform = req.body?.platform as PlatformId;
     if (!ALL_PLATFORMS.includes(platform)) {
       res.status(400).json({ error: 'Unsupported platform.' });
@@ -400,9 +489,9 @@ async function startServer() {
         updatedAt: nowIso,
       } satisfies ConnectionSummary,
     });
-  });
+  }));
 
-  app.put('/api/connections/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.put('/api/connections/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const connId = req.params.id;
     const userId = req.user!.id;
     const db = getDb();
@@ -470,9 +559,9 @@ async function startServer() {
         updatedAt: nowIso,
       } satisfies ConnectionSummary,
     });
-  });
+  }));
 
-  app.patch('/api/connections/:id/toggle', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.patch('/api/connections/:id/toggle', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const connId = req.params.id;
     const enabled = Boolean(req.body?.enabled);
     const userId = req.user!.id;
@@ -502,9 +591,9 @@ async function startServer() {
     }
 
     res.json({ ok: true, enabled });
-  });
+  }));
 
-  app.delete('/api/connections/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/connections/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const connId = req.params.id;
     const userId = req.user!.id;
     let removedLabel = '';
@@ -534,10 +623,79 @@ async function startServer() {
     }
 
     res.json({ ok: true });
-  });
+  }));
+
+  app.post('/api/connections/ping-preview', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const platform = req.body?.platform as PlatformId;
+    if (!ALL_PLATFORMS.includes(platform)) {
+      res.status(400).json({ error: 'Unsupported platform.' });
+      return;
+    }
+
+    const validation = validateAndSanitizeCredentials(platform, req.body?.credentials);
+    if (validation.ok === false) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    const result: ConnectionPingResult = await pingConnectionAccount({
+      platform,
+      credentials: validation.sanitizedCreds,
+    });
+
+    res.json({ result });
+  }));
+
+  app.post('/api/connections/:id/ping', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const connId = req.params.id;
+    const userId = req.user!.id;
+    const db = getDb();
+    const existing = db.connections.find((c) => c.id === connId && c.userId === userId);
+    if (!existing) {
+      res.status(404).json({ error: 'Connection account not found.' });
+      return;
+    }
+
+    const creds = decryptCredentials(existing.encryptedCredentials);
+    if (!creds) {
+      res.json({
+        result: {
+          ok: false,
+          platform: existing.platform,
+          accountId: existing.id,
+          accountLabel: existing.accountLabel,
+          latencyMs: 1,
+          message:
+            'Stored credentials could not be decrypted. Edit and re-save this account or set ENCRYPTION_KEY.',
+          checkedAt: new Date().toISOString(),
+        } satisfies ConnectionPingResult,
+      });
+      return;
+    }
+
+    const result = await pingConnectionAccount({
+      platform: existing.platform,
+      credentials: creds,
+      accountId: existing.id,
+      accountLabel: existing.accountLabel,
+    });
+
+    await saveDb((draft) => {
+      appendLog(draft, {
+        userId,
+        type: 'connection',
+        platform: existing.platform,
+        status: result.ok ? 'success' : 'error',
+        httpStatus: result.httpStatus,
+        message: `Ping test (${existing.accountLabel}): ${result.message} (${result.latencyMs}ms)`,
+      });
+    }).catch(() => {});
+
+    res.json({ result });
+  }));
 
   // --- Copyright-Free Stock & Editorial Image Search ---
-  app.post('/api/images/search', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/images/search', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 120) : '';
     if (!query) {
       res.status(400).json({ error: 'Search keywords are required.' });
@@ -552,10 +710,10 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Unable to search copyright-free images.',
       });
     }
-  });
+  }));
 
   // --- Gemini Research & Generation Routes ---
-  app.post('/api/generate', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/generate', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const niche = typeof req.body?.niche === 'string' ? req.body.niche.trim().slice(0, 80) : '';
     const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim().slice(0, 200) : '';
     const customInstruction =
@@ -647,10 +805,10 @@ async function startServer() {
           status: 'error',
           message,
         });
-      });
+      }).catch(() => {});
       res.status(502).json({ error: message });
     }
-  });
+  }));
 
   // --- Post History & Publishing Routes ---
   app.get('/api/posts', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -660,7 +818,7 @@ async function startServer() {
     res.json({ posts });
   });
 
-  app.patch('/api/posts/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.patch('/api/posts/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const postId = req.params.id;
     const contentUpdate = req.body?.content;
@@ -765,9 +923,9 @@ async function startServer() {
     }
 
     res.json({ post: updatedPost });
-  });
+  }));
 
-  app.post('/api/posts/:id/publish', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/posts/:id/publish', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const postId = req.params.id;
     const platforms = validatePlatformsArray(req.body?.platforms);
@@ -886,9 +1044,9 @@ async function startServer() {
       results: newResults,
       blogPostUrl: activeBlogUrl || null,
     });
-  });
+  }));
 
-  app.delete('/api/posts/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/posts/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const postId = req.params.id;
     let deleted = false;
@@ -905,7 +1063,7 @@ async function startServer() {
     }
 
     res.json({ ok: true });
-  });
+  }));
 
   // --- 24-Hour Automated Daily Scheduler Routes ---
   app.get('/api/schedules', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -915,7 +1073,7 @@ async function startServer() {
     res.json({ schedules });
   });
 
-  app.post('/api/schedules', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/schedules', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : '';
     const niche = typeof req.body?.niche === 'string' ? req.body.niche.trim().slice(0, 80) : '';
@@ -979,9 +1137,9 @@ async function startServer() {
     });
 
     res.status(201).json({ schedule });
-  });
+  }));
 
-  app.patch('/api/schedules/:id/toggle', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.patch('/api/schedules/:id/toggle', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const schedId = req.params.id;
     const active = Boolean(req.body?.active);
@@ -1000,9 +1158,9 @@ async function startServer() {
       return;
     }
     res.json({ schedule: updated });
-  });
+  }));
 
-  app.post('/api/schedules/:id/run', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/schedules/:id/run', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const schedId = req.params.id;
     const db = getDb();
@@ -1018,9 +1176,9 @@ async function startServer() {
       return;
     }
     res.json({ post: result.post });
-  });
+  }));
 
-  app.delete('/api/schedules/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/schedules/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
     const userId = req.user!.id;
     const schedId = req.params.id;
     let deleted = false;
@@ -1036,10 +1194,10 @@ async function startServer() {
       return;
     }
     res.json({ ok: true });
-  });
+  }));
 
   // --- Cron Job Endpoint ---
-  app.post('/api/cron/run', async (req, res) => {
+  app.post('/api/cron/run', asyncHandler(async (req, res) => {
     const cronSecret = process.env.CRON_SECRET?.trim();
     const authHeader = req.headers.authorization ?? '';
 
@@ -1054,11 +1212,23 @@ async function startServer() {
       }
     }
 
-    requireAuth(req as AuthenticatedRequest, res, async () => {
-      const stats = await runDueSchedules((req as AuthenticatedRequest).user!.id);
-      res.json({ ok: true, ...stats });
+    await new Promise<void>((resolve, reject) => {
+      void requireAuth(req as AuthenticatedRequest, res, (err?: unknown) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve();
+      });
     });
-  });
+
+    const userId = (req as AuthenticatedRequest).user?.id;
+    if (!userId || res.headersSent) {
+      return;
+    }
+    const stats = await runDueSchedules(userId);
+    res.json({ ok: true, ...stats });
+  }));
 
   // --- Activity & Rate-Limit Logs ---
   app.get('/api/logs', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1069,8 +1239,8 @@ async function startServer() {
   });
 
   // --- Admin Backend Console & Dynamic CMS Routes ---
-  app.get('/api/admin/status', (_req, res) => {
-    const db = getDb();
+  app.get('/api/admin/status', asyncHandler(async (_req, res) => {
+    const db = await refreshDbFromD1().catch(() => getDb());
     const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
     const envEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
     const envLocked = envPass.length > 0;
@@ -1085,10 +1255,10 @@ async function startServer() {
           : '***';
     }
     res.json({ configured, envLocked, claimedEmailHint });
-  });
+  }));
 
-  app.post('/api/admin/claim', async (req, res) => {
-    const db = getDb();
+  app.post('/api/admin/claim', asyncHandler(async (req, res) => {
+    const db = await refreshDbFromD1(true).catch(() => getDb());
     const envPass = process.env.ADMIN_PASSCODE?.trim() ?? '';
     if (envPass.length > 0) {
       res.status(403).json({
@@ -1128,9 +1298,9 @@ async function startServer() {
     const adminToken = signAdminToken(email);
     const token = signSessionToken(adminUser);
     res.status(201).json({ adminToken, email, token, user: toPublicUser(adminUser) });
-  });
+  }));
 
-  app.post('/api/admin/login', async (req, res) => {
+  app.post('/api/admin/login', asyncHandler(async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -1159,7 +1329,7 @@ async function startServer() {
       return;
     }
 
-    const db = getDb();
+    const db = await refreshDbFromD1(true).catch(() => getDb());
     if (!db.adminCredential) {
       res.status(404).json({ error: 'No admin account claimed yet. Set initial admin access.' });
       return;
@@ -1180,9 +1350,10 @@ async function startServer() {
       token: signSessionToken(adminUser),
       user: toPublicUser(adminUser),
     });
-  });
+  }));
 
-  app.put('/api/admin/site-config', requireAdmin, async (req: AdminRequest, res) => {
+  app.put('/api/admin/site-config', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
+    await refreshDbFromD1().catch(() => {});
     if (req.body?.reset === true) {
       const defaults = createDefaultSiteConfig();
       await saveDb((draft) => {
@@ -1200,6 +1371,70 @@ async function startServer() {
 
     const pickStr = (val: unknown, fallback: string, maxLen = 400): string =>
       typeof val === 'string' && val.trim() ? val.trim().slice(0, maxLen) : fallback;
+
+    let nextCanonicalUrl: string | undefined;
+    if ('canonicalUrl' in incoming) {
+      const rawCanonical =
+        typeof incoming.canonicalUrl === 'string' ? incoming.canonicalUrl.trim() : '';
+      if (!rawCanonical) {
+        nextCanonicalUrl = '';
+      } else {
+        try {
+          const parsed = new URL(rawCanonical);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            res.status(400).json({ error: 'Canonical URL must start with https:// or http://.' });
+            return;
+          }
+          nextCanonicalUrl = parsed.toString().replace(/\/+$/, '');
+        } catch {
+          res.status(400).json({ error: 'Canonical URL must be a valid URL (e.g. https://yourdomain.com).' });
+          return;
+        }
+      }
+    }
+
+    let nextSiteIconDataUrl: string | undefined;
+    if ('siteIconDataUrl' in incoming) {
+      const iconCheck = validateSiteIconDataUrl(incoming.siteIconDataUrl);
+      if (iconCheck.ok === false) {
+        res.status(400).json({ error: iconCheck.error });
+        return;
+      }
+      nextSiteIconDataUrl = iconCheck.dataUrl;
+    }
+
+    let nextSupportEmail: string | undefined;
+    if ('supportEmail' in incoming) {
+      const rawEmail = typeof incoming.supportEmail === 'string' ? incoming.supportEmail.trim() : '';
+      if (!rawEmail) {
+        nextSupportEmail = '';
+      } else if (!isValidEmail(rawEmail)) {
+        res.status(400).json({ error: 'Support email must be a valid email address.' });
+        return;
+      } else {
+        nextSupportEmail = rawEmail.slice(0, 160);
+      }
+    }
+
+    let nextSupportUrl: string | undefined;
+    if ('supportUrl' in incoming) {
+      const rawUrl = typeof incoming.supportUrl === 'string' ? incoming.supportUrl.trim() : '';
+      if (!rawUrl) {
+        nextSupportUrl = '';
+      } else {
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            res.status(400).json({ error: 'Support URL must start with https:// or http://.' });
+            return;
+          }
+          nextSupportUrl = parsed.toString();
+        } catch {
+          res.status(400).json({ error: 'Support URL must be a valid URL (e.g. https://t.me/support).' });
+          return;
+        }
+      }
+    }
 
     let updatedConfig: SiteConfig | null = null;
 
@@ -1242,6 +1477,16 @@ async function startServer() {
           })
         : cur.workflowSteps;
 
+      const nextFaqItems = Array.isArray(incoming.faqItems)
+        ? incoming.faqItems
+            .slice(0, 10)
+            .map((item) => ({
+              question: typeof item?.question === 'string' ? item.question.trim().slice(0, 220) : '',
+              answer: typeof item?.answer === 'string' ? item.answer.trim().slice(0, 1000) : '',
+            }))
+            .filter((item) => item.question.length > 0 && item.answer.length > 0)
+        : cur.faqItems;
+
       draft.siteConfig = {
         appName: pickStr(incoming.appName, cur.appName, 60),
         navFeaturesLabel: pickStr(incoming.navFeaturesLabel, cur.navFeaturesLabel, 30),
@@ -1269,7 +1514,50 @@ async function startServer() {
           cur.architectureDescription,
           450
         ),
+        faqKicker: pickStr(incoming.faqKicker, cur.faqKicker, 80),
+        faqHeading: pickStr(incoming.faqHeading, cur.faqHeading, 180),
+        faqItems: nextFaqItems.length > 0 ? nextFaqItems : cur.faqItems,
         footerTagline: pickStr(incoming.footerTagline, cur.footerTagline, 180),
+        copyrightText: pickStr(incoming.copyrightText, cur.copyrightText, 240),
+        supportLabel: pickStr(incoming.supportLabel, cur.supportLabel, 60),
+        supportEmail: nextSupportEmail !== undefined ? nextSupportEmail : cur.supportEmail ?? '',
+        supportUrl: nextSupportUrl !== undefined ? nextSupportUrl : cur.supportUrl ?? '',
+        supportHours:
+          typeof incoming.supportHours === 'string'
+            ? incoming.supportHours.trim().slice(0, 140)
+            : cur.supportHours ?? '',
+        supportContent:
+          typeof incoming.supportContent === 'string'
+            ? incoming.supportContent.trim().slice(0, 15000)
+            : cur.supportContent,
+        privacyPolicyLabel: pickStr(incoming.privacyPolicyLabel, cur.privacyPolicyLabel, 60),
+        privacyPolicyContent: pickStr(
+          incoming.privacyPolicyContent,
+          cur.privacyPolicyContent,
+          15000
+        ),
+        termsLabel: pickStr(incoming.termsLabel, cur.termsLabel, 60),
+        termsContent: pickStr(incoming.termsContent, cur.termsContent, 15000),
+        siteIconDataUrl:
+          nextSiteIconDataUrl !== undefined ? nextSiteIconDataUrl : cur.siteIconDataUrl ?? '',
+        seoTitle: pickStr(incoming.seoTitle, cur.seoTitle, 120),
+        seoDescription: pickStr(incoming.seoDescription, cur.seoDescription, 320),
+        seoKeywords:
+          typeof incoming.seoKeywords === 'string'
+            ? incoming.seoKeywords.trim().slice(0, 600)
+            : cur.seoKeywords,
+        canonicalUrl:
+          nextCanonicalUrl !== undefined ? nextCanonicalUrl : cur.canonicalUrl ?? '',
+        googleSiteVerification:
+          typeof incoming.googleSiteVerification === 'string'
+            ? incoming.googleSiteVerification.trim().slice(0, 140)
+            : cur.googleSiteVerification ?? '',
+        bingSiteVerification:
+          typeof incoming.bingSiteVerification === 'string'
+            ? incoming.bingSiteVerification.trim().slice(0, 140)
+            : cur.bingSiteVerification ?? '',
+        robotsIndex:
+          typeof incoming.robotsIndex === 'boolean' ? incoming.robotsIndex : cur.robotsIndex,
         niches: nextNiches.length > 0 ? nextNiches : cur.niches,
         updatedAt: new Date().toISOString(),
       };
@@ -1277,15 +1565,16 @@ async function startServer() {
     });
 
     res.json({ siteConfig: updatedConfig });
-  });
+  }));
 
-  app.post('/api/admin/workspace-session', requireAdmin, async (req: AdminRequest, res) => {
+  app.post('/api/admin/workspace-session', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
     const adminEmail = (req.adminEmail ?? '').trim().toLowerCase();
     if (!adminEmail) {
       res.status(400).json({ error: 'Admin email is unavailable in session.' });
       return;
     }
 
+    await refreshDbFromD1().catch(() => {});
     try {
       const adminUser = await ensureAdminWorkspaceUser(adminEmail);
       const token = signSessionToken(adminUser);
@@ -1295,9 +1584,10 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Unable to initialize admin workspace.',
       });
     }
-  });
+  }));
 
-  app.patch('/api/admin/users/:id/approval', requireAdmin, async (req: AdminRequest, res) => {
+  app.patch('/api/admin/users/:id/approval', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
+    await refreshDbFromD1().catch(() => {});
     const targetUserId = req.params.id;
     const statusInput = req.body?.approvalStatus as UserApprovalStatus;
     if (!['pending', 'approved', 'rejected'].includes(statusInput)) {
@@ -1320,9 +1610,9 @@ async function startServer() {
     }
 
     res.json({ user: toPublicUser(updatedUser) });
-  });
+  }));
 
-  app.post('/api/admin/users/:id/reset-password', requireAdmin, async (req: AdminRequest, res) => {
+  app.post('/api/admin/users/:id/reset-password', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
     const targetUserId = req.params.id;
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
@@ -1331,7 +1621,7 @@ async function startServer() {
       return;
     }
 
-    const db = getDb();
+    const db = await refreshDbFromD1().catch(() => getDb());
     const existing = db.users.find((u) => u.id === targetUserId);
     if (!existing) {
       res.status(404).json({ error: 'User not found.' });
@@ -1365,10 +1655,181 @@ async function startServer() {
       ok: true,
       message: `Password reset for ${updatedEmail}. Existing passwords remain hidden and salted with scrypt.`,
     });
-  });
+  }));
 
-  app.get('/api/admin/overview', requireAdmin, (req: AdminRequest, res) => {
-    const db = getDb();
+  app.post('/api/admin/ping-keys', requireAdmin, asyncHandler<AdminRequest>(async (_req, res) => {
+    const items: SystemKeyPingItem[] = [];
+    const checkedAt = new Date().toISOString();
+
+    // 1. Cloudflare D1 Database Ping
+    if (isD1Configured()) {
+      const started = Date.now();
+      try {
+        await d1Query('SELECT 1 AS ok');
+        items.push({
+          id: 'cloudflare-d1',
+          service: 'd1',
+          label: 'Cloudflare D1 Database',
+          configured: true,
+          ok: true,
+          httpStatus: 200,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: 'Ping OK — Cloudflare D1 SQL API responded to SELECT 1.',
+          checkedAt,
+        });
+      } catch (err) {
+        items.push({
+          id: 'cloudflare-d1',
+          service: 'd1',
+          label: 'Cloudflare D1 Database',
+          configured: true,
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: err instanceof Error ? err.message : 'Cloudflare D1 ping failed.',
+          checkedAt,
+        });
+      }
+    } else {
+      items.push({
+        id: 'cloudflare-d1',
+        service: 'd1',
+        label: 'Cloudflare D1 Database',
+        configured: false,
+        ok: false,
+        latencyMs: 0,
+        message: 'Cloudflare D1 secrets not configured (running in memory fallback).',
+        checkedAt,
+      });
+    }
+
+    // 2. Gemini API Keys Pool Ping
+    const geminiPings = await pingConfiguredGeminiKeys();
+    if (geminiPings.length === 0) {
+      items.push({
+        id: 'gemini-slot-1',
+        service: 'gemini',
+        label: 'GEMINI_API_KEY',
+        configured: false,
+        ok: false,
+        latencyMs: 0,
+        message: 'No Gemini API keys configured in Environment Secrets.',
+        checkedAt,
+      });
+    } else {
+      for (const gp of geminiPings) {
+        items.push({
+          id: `gemini-slot-${gp.slot}`,
+          service: 'gemini',
+          label: `Gemini API Key Slot #${gp.slot}`,
+          configured: true,
+          ok: gp.ok,
+          httpStatus: gp.ok ? 200 : undefined,
+          latencyMs: gp.latencyMs,
+          message: gp.message,
+          checkedAt: gp.checkedAt,
+        });
+      }
+    }
+
+    // 3. Pexels Stock Photo API Key Ping (Optional)
+    const pexelsKey = process.env.PEXELS_API_KEY?.trim();
+    if (pexelsKey) {
+      const started = Date.now();
+      try {
+        const pexRes = await fetch('https://api.pexels.com/v1/search?query=news&per_page=1', {
+          headers: { Authorization: pexelsKey },
+          signal: AbortSignal.timeout(10000),
+        });
+        items.push({
+          id: 'pexels-api',
+          service: 'pexels',
+          label: 'PEXELS_API_KEY',
+          configured: true,
+          ok: pexRes.ok,
+          httpStatus: pexRes.status,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: pexRes.ok
+            ? 'Ping OK — Pexels API key verified.'
+            : `Pexels API returned HTTP ${pexRes.status}.`,
+          checkedAt,
+        });
+      } catch (err) {
+        items.push({
+          id: 'pexels-api',
+          service: 'pexels',
+          label: 'PEXELS_API_KEY',
+          configured: true,
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: err instanceof Error ? err.message : 'Pexels API unreachable.',
+          checkedAt,
+        });
+      }
+    } else {
+      items.push({
+        id: 'pexels-api',
+        service: 'pexels',
+        label: 'PEXELS_API_KEY (Optional)',
+        configured: false,
+        ok: false,
+        latencyMs: 0,
+        message: 'Not set (Wikimedia & Openverse remain active without a key).',
+        checkedAt,
+      });
+    }
+
+    // 4. Pixabay Stock Photo API Key Ping (Optional)
+    const pixabayKey = process.env.PIXABAY_API_KEY?.trim();
+    if (pixabayKey) {
+      const started = Date.now();
+      try {
+        const pixRes = await fetch(
+          `https://pixabay.com/api/?key=${encodeURIComponent(pixabayKey)}&q=news&per_page=3`,
+          { signal: AbortSignal.timeout(10000) }
+        );
+        items.push({
+          id: 'pixabay-api',
+          service: 'pixabay',
+          label: 'PIXABAY_API_KEY',
+          configured: true,
+          ok: pixRes.ok,
+          httpStatus: pixRes.status,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: pixRes.ok
+            ? 'Ping OK — Pixabay API key verified.'
+            : `Pixabay API returned HTTP ${pixRes.status}.`,
+          checkedAt,
+        });
+      } catch (err) {
+        items.push({
+          id: 'pixabay-api',
+          service: 'pixabay',
+          label: 'PIXABAY_API_KEY',
+          configured: true,
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: err instanceof Error ? err.message : 'Pixabay API unreachable.',
+          checkedAt,
+        });
+      }
+    } else {
+      items.push({
+        id: 'pixabay-api',
+        service: 'pixabay',
+        label: 'PIXABAY_API_KEY (Optional)',
+        configured: false,
+        ok: false,
+        latencyMs: 0,
+        message: 'Not set (Wikimedia & Openverse remain active without a key).',
+        checkedAt,
+      });
+    }
+
+    res.json({ items, checkedAt });
+  }));
+
+  app.get('/api/admin/overview', requireAdmin, asyncHandler<AdminRequest>(async (req, res) => {
+    const db = await refreshDbFromD1(true).catch(() => getDb());
     const geminiSlots = getConfiguredGeminiKeys().length;
     const pendingUsers = db.users.filter((u) => u.approvalStatus === 'pending').length;
 
@@ -1381,6 +1842,7 @@ async function startServer() {
         sessionSigning: 'HMAC-SHA256 Bearer Token',
         cronIntervalSeconds: 60,
         geminiKeySlotsConfigured: geminiSlots,
+        database: getDatabaseStatus(),
         envStatus: {
           geminiApiKey: geminiSlots > 0,
           geminiKeySlots: geminiSlots,
@@ -1442,11 +1904,14 @@ async function startServer() {
         logs: db.logs.slice(0, 50),
       },
       routes: [
-        { method: 'GET', path: '/api/site-config', auth: 'Public', purpose: 'Serve live Admin-editable CMS copy and niches' },
+        { method: 'GET', path: '/api/site-config', auth: 'Public', purpose: 'Serve live Admin-editable CMS copy, legal policies, and niches' },
+        { method: 'GET', path: '/api/site-icon', auth: 'Public', purpose: 'Serve active or default site icon & favicon (supports ?download=1)' },
         { method: 'POST', path: '/api/auth/register', auth: 'Public', purpose: 'Register scrypt-hashed account awaiting admin approval' },
         { method: 'POST', path: '/api/auth/login', auth: 'Public', purpose: 'Unified login: automatically routes Admin secrets to Admin + Workspace dashboard or approved Members to User workspace' },
         { method: 'POST', path: '/api/connections', auth: 'User Bearer', purpose: 'Add primary or backup social account with priority' },
         { method: 'PUT', path: '/api/connections/:id', auth: 'User Bearer', purpose: 'Update encrypted credentials or failover priority' },
+        { method: 'POST', path: '/api/connections/ping-preview', auth: 'User Bearer', purpose: 'Ping test unsaved social/blog API credentials before saving' },
+        { method: 'POST', path: '/api/connections/:id/ping', auth: 'User Bearer', purpose: 'Ping test saved account connection and measure live API latency' },
         { method: 'POST', path: '/api/images/search', auth: 'User Bearer', purpose: 'Search copyright-free Wikimedia, Openverse, Pexels & Pixabay photos' },
         { method: 'POST', path: '/api/generate', auth: 'User Bearer', purpose: 'Run Gemini Search Grounding with custom instructions, free photo & multi-key failover' },
         { method: 'POST', path: '/api/posts/:id/publish', auth: 'User Bearer', purpose: 'Blog-first sequential publish + social teaser link sharing across 10 channels' },
@@ -1454,13 +1919,14 @@ async function startServer() {
         { method: 'POST', path: '/api/cron/run', auth: 'CRON_SECRET / User', purpose: 'Execute due automation schedules' },
         { method: 'PATCH', path: '/api/admin/users/:id/approval', auth: 'Admin Bearer', purpose: 'Approve, reject, or suspend registered member accounts' },
         { method: 'POST', path: '/api/admin/users/:id/reset-password', auth: 'Admin Bearer', purpose: 'Set a new scrypt-hashed password for a member account while keeping existing passwords hidden' },
+        { method: 'POST', path: '/api/admin/ping-keys', auth: 'Admin Bearer', purpose: 'Live ping test for Cloudflare D1, Gemini key pool, Pexels & Pixabay keys' },
         { method: 'POST', path: '/api/admin/workspace-session', auth: 'Admin Bearer', purpose: 'Launch Admin directly into their own full publishing workspace' },
         { method: 'PUT', path: '/api/admin/site-config', auth: 'Admin Bearer', purpose: 'Dynamically update frontend & backend site settings' },
         { method: 'GET', path: '/api/admin/overview', auth: 'Admin Bearer', purpose: 'Inspect live sanitized backend state' },
       ],
       siteConfig: db.siteConfig,
     });
-  });
+  }));
 
   startSchedulerCron();
 
@@ -1478,11 +1944,14 @@ async function startServer() {
         typeof (err as { status?: unknown })?.status === 'number'
           ? ((err as { status: number }).status)
           : 500;
+      if (status >= 500) {
+        console.error(`API error on ${req.method} ${req.path}:`, err);
+      }
       const message =
-        status >= 500
-          ? 'Internal server error.'
-          : err instanceof Error
-            ? err.message
+        err instanceof Error && err.message
+          ? err.message
+          : status >= 500
+            ? 'Internal server error.'
             : 'Invalid request.';
       res.status(status).json({ error: message });
       return;
@@ -1495,17 +1964,31 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
+    app.get('/', asyncHandler(async (req, res) => {
+      const db = await refreshDbFromD1().catch(() => getDb());
+      const { origin, canonicalUrl } = resolveSiteOrigin(req, db.siteConfig);
+      const rawHtml = await fs.readFile(path.resolve(process.cwd(), 'index.html'), 'utf8');
+      const withSeo = injectSeoIntoHtml(rawHtml, db.siteConfig, origin, canonicalUrl);
+      const transformed = await vite.transformIndexHtml(req.originalUrl, withSeo);
+      res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(transformed);
+    }));
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('/{*path}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+    const distIndexHtml = await fs.readFile(path.join(distDir, 'index.html'), 'utf8');
+    app.use(express.static(distDir, { index: false }));
+    app.get('/{*path}', asyncHandler(async (req, res) => {
+      const db = await refreshDbFromD1().catch(() => getDb());
+      const { origin, canonicalUrl } = resolveSiteOrigin(req, db.siteConfig);
+      const withSeo = injectSeoIntoHtml(distIndexHtml, db.siteConfig, origin, canonicalUrl);
+      res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(withSeo);
+    }));
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DispatchPulse server running on http://0.0.0.0:${PORT}`);
+    console.log(`PostPulse server running on http://0.0.0.0:${PORT}`);
   });
 }
 

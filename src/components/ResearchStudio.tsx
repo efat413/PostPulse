@@ -225,18 +225,18 @@ export function ResearchStudio({
   const validDraftImageUrl = draft?.imageUrl ? safeExternalHref(draft.imageUrl) : null;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Research & Topic Prompt Bar */}
       <form
         onSubmit={handleGenerate}
-        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+        className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-900">
               Live Topic Research &amp; Content Synthesis
             </h2>
-            <p className="text-sm text-slate-500 mt-0.5">
+            <p className="text-sm text-slate-500 mt-0.5 break-words">
               Uses Gemini with Google Search Grounding (with automatic key failover) to fetch current facts and draft tailored posts.
             </p>
           </div>
@@ -255,7 +255,7 @@ export function ResearchStudio({
                 key={item}
                 type="button"
                 onClick={() => setNiche(item)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors max-w-full break-words text-left ${
                   niche === item
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
@@ -363,7 +363,7 @@ export function ResearchStudio({
 
       {/* Active Post Workbench */}
       {!activePost || !draft ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+        <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-12 text-center">
           <Globe className="w-8 h-8 text-slate-400 mx-auto" />
           <h3 className="mt-3 text-base font-semibold text-slate-900">
             Ready to research live stories
@@ -375,22 +375,22 @@ export function ResearchStudio({
       ) : (
         <div className="grid xl:grid-cols-12 gap-6 items-start">
           {/* Left 8 cols: Platform Draft Preview & Editor */}
-          <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden min-w-0">
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
               <div className="min-w-0">
-                <h3 className="text-base font-semibold text-slate-900 truncate">
+                <h3 className="text-base font-semibold text-slate-900 break-words">
                   {activePost.topic}
                 </h3>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
                   <span>{activePost.niche}</span>
                   <span aria-hidden="true">·</span>
-                  <span>{activePost.sources.length} web sources</span>
+                  <span>{activePost.sources?.length ?? 0} web sources</span>
                   <span aria-hidden="true">·</span>
                   <span>Updated {formatShortTime(activePost.updatedAt)}</span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                   <button
                     type="button"
@@ -429,7 +429,7 @@ export function ResearchStudio({
             </div>
 
             {/* Platform Draft Format Tabs */}
-            <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-2 overflow-x-auto">
+            <div className="px-4 sm:px-6 pt-3 border-b border-slate-200 flex items-center gap-2 overflow-x-auto">
               {DRAFT_TABS.map((p) => (
                 <button
                   key={p}
@@ -447,7 +447,7 @@ export function ResearchStudio({
               ))}
             </div>
 
-            <div className="p-6">
+            <div className="p-4 sm:p-6">
               {activeTab === 'blogger' && (
                 <div className="space-y-4">
                   <p className="text-xs text-slate-500">
@@ -498,7 +498,7 @@ export function ResearchStudio({
                         </label>
                         <input
                           type="text"
-                          value={draft.bloggerTags.join(', ')}
+                          value={(draft.bloggerTags ?? []).join(', ')}
                           onChange={(e) =>
                             setDraft({
                               ...draft,
@@ -553,8 +553,8 @@ export function ResearchStudio({
                           className="w-full max-h-72 object-cover rounded-lg border border-slate-200"
                         />
                       )}
-                      <div className="text-xs text-slate-500 font-mono">
-                        /{draft.seoSlug} · {draft.bloggerTags.join(' · ')}
+                      <div className="text-xs text-slate-500 font-mono break-words">
+                        /{draft.seoSlug} · {(draft.bloggerTags ?? []).join(' · ')}
                       </div>
                       <h2 className="text-2xl font-bold text-slate-900 leading-snug">
                         {draft.seoTitle}
@@ -689,7 +689,7 @@ export function ResearchStudio({
 
               {activeTab === 'x' && (
                 <div className="space-y-5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-600">
                       Publish format for X
                     </span>
@@ -748,7 +748,7 @@ export function ResearchStudio({
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {draft.xThread.map((part, idx) => (
+                      {(draft.xThread ?? []).map((part, idx) => (
                         <div key={idx} className="space-y-1.5">
                           <div className="flex items-center justify-between text-xs text-slate-500">
                             <span>Post {idx + 1}</span>
@@ -760,7 +760,7 @@ export function ResearchStudio({
                               maxLength={280}
                               value={part}
                               onChange={(e) => {
-                                const next = [...draft.xThread];
+                                const next = [...(draft.xThread ?? [])];
                                 next[idx] = e.target.value;
                                 setDraft({ ...draft, xThread: next });
                               }}
@@ -840,14 +840,14 @@ export function ResearchStudio({
           </div>
 
           {/* Right 4 cols: Post Visual Media, Publish Controls & Grounding Citations */}
-          <div className="xl:col-span-4 space-y-6">
+          <div className="xl:col-span-4 space-y-6 min-w-0">
             {/* Post Visual & Copyright-Free Photo Finder */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3.5">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-3.5">
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-semibold text-slate-900">
                   Post Visual (Copyright-Free)
                 </h4>
-                <ImageIcon className="w-4 h-4 text-blue-600" />
+                <ImageIcon className="w-4 h-4 text-blue-600 shrink-0" />
               </div>
 
               {validDraftImageUrl && (
@@ -859,7 +859,7 @@ export function ResearchStudio({
                     className="w-full h-40 object-cover rounded-lg border border-slate-200 bg-slate-100"
                   />
                   {(draft.imageSource || draft.imageLicense) && (
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-slate-500 break-words">
                       {[draft.imageSource, draft.imageLicense].filter(Boolean).join(' · ')}
                     </div>
                   )}
@@ -884,19 +884,19 @@ export function ResearchStudio({
                 <label className="block text-xs font-medium text-slate-600">
                   Search &amp; Swap Free Stock / Editorial Photos
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <input
                     type="text"
                     value={imageQuery}
                     onChange={(e) => setImageQuery(e.target.value)}
                     placeholder="English keywords (e.g. solar panel)"
-                    className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="flex-1 min-w-0 px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                   <button
                     type="button"
                     disabled={searchingImages}
                     onClick={handleSearchFreeImages}
-                    className="px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg transition-colors whitespace-nowrap"
+                    className="px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     {searchingImages ? 'Searching...' : 'Find Photos'}
                   </button>
@@ -971,8 +971,8 @@ export function ResearchStudio({
             </div>
 
             {/* Publish Box */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-slate-900">Publish Channels</h4>
                 <span className="text-[11px] text-slate-500">Auto-failover enabled</span>
               </div>
@@ -984,11 +984,11 @@ export function ResearchStudio({
                   onChange={(e) => setLinkSocialToBlog(e.target.checked)}
                   className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
                 />
-                <div className="text-xs space-y-0.5">
+                <div className="text-xs space-y-0.5 min-w-0">
                   <div className="font-medium text-slate-900">
                     Blog-first sequential publish &amp; link sharing
                   </div>
-                  <div className="text-slate-500 leading-relaxed">
+                  <div className="text-slate-500 leading-relaxed break-words">
                     Publishes the full article to Blogger/WordPress first, captures its live URL,
                     and appends Headline + 2-line teaser + Read More link to all social captions.
                   </div>
@@ -1002,7 +1002,7 @@ export function ResearchStudio({
                   const enabledConns = platformConns.filter((c) => c.hasCredentials && c.enabled);
                   const isReady = enabledConns.length > 0;
                   const checked = selectedPlatforms.includes(p);
-                  const lastRes = activePost.publishResults.find((r) => r.platform === p);
+                  const lastRes = (activePost.publishResults ?? []).find((r) => r.platform === p);
 
                   return (
                     <label
@@ -1014,14 +1014,14 @@ export function ResearchStudio({
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleTargetPlatform(p)}
-                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
                         />
                         <PlatformIcon platform={p} className="w-4 h-4 text-slate-700 shrink-0" />
                         <div className="min-w-0">
-                          <div className="text-sm font-medium text-slate-900 truncate">
+                          <div className="text-sm font-medium text-slate-900 break-words">
                             {PLATFORM_META[p].shortName}
                           </div>
-                          <div className="text-xs text-slate-500 truncate">
+                          <div className="text-xs text-slate-500 break-words">
                             {isReady
                               ? enabledConns.length > 1
                                 ? `${enabledConns[0].accountLabel} (+${enabledConns.length - 1} failover)`
@@ -1073,19 +1073,19 @@ export function ResearchStudio({
                 )}
               </button>
 
-              {activePost.publishResults.length > 0 && (
+              {(activePost.publishResults?.length ?? 0) > 0 && (
                 <div className="pt-2 border-t border-slate-200 space-y-2">
                   <div className="text-xs font-medium text-slate-600">Latest Dispatch Outcomes</div>
-                  {activePost.publishResults.map((res) => {
+                  {(activePost.publishResults ?? []).map((res) => {
                     const validLink = res.remoteUrl ? safeExternalHref(res.remoteUrl) : null;
                     return (
                       <div
                         key={res.platform}
                         className="text-xs text-slate-600 flex items-start justify-between gap-2"
                       >
-                        <span>
+                        <span className="min-w-0 break-words [overflow-wrap:anywhere]">
                           <strong className="text-slate-900">
-                            {PLATFORM_META[res.platform].shortName}
+                            {PLATFORM_META[res.platform]?.shortName ?? res.platform}
                             {res.accountLabel ? ` (${res.accountLabel})` : ''}:
                           </strong>{' '}
                           {res.message}
@@ -1108,19 +1108,19 @@ export function ResearchStudio({
             </div>
 
             {/* Grounding Sources */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-3">
               <h4 className="text-sm font-semibold text-slate-900">
                 Google Search Grounding Briefing
               </h4>
-              <p className="text-xs text-slate-600 leading-relaxed">
+              <p className="text-xs text-slate-600 leading-relaxed break-words">
                 {draft.researchSummary || 'Verified real-time search context attached to this draft.'}
               </p>
 
               <div className="pt-2 border-t border-slate-200 space-y-2">
-                {activePost.sources.length === 0 ? (
+                {(activePost.sources?.length ?? 0) === 0 ? (
                   <p className="text-xs text-slate-500">No external web citations returned.</p>
                 ) : (
-                  activePost.sources.map((src, i) => {
+                  (activePost.sources ?? []).map((src, i) => {
                     const href = safeExternalHref(src.uri);
                     if (!href) return null;
                     return (
@@ -1131,7 +1131,9 @@ export function ResearchStudio({
                         rel="noopener noreferrer"
                         className="flex items-start justify-between gap-2 text-xs text-blue-700 hover:text-blue-800 hover:underline py-1"
                       >
-                        <span className="line-clamp-2">{src.title}</span>
+                        <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                          {src.title || href}
+                        </span>
                         <ExternalLink className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                       </a>
                     );

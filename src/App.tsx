@@ -21,7 +21,7 @@ import { ActivityLogsView, PostHistoryView } from './components/HistoryAndLogsVi
 import { LandingView } from './components/LandingView';
 import { ResearchStudio } from './components/ResearchStudio';
 import { SchedulesView } from './components/SchedulesView';
-import { api } from './lib/api';
+import { api, ApiError } from './lib/api';
 import {
   ALL_PLATFORMS,
   PREDEFINED_NICHES,
@@ -53,16 +53,16 @@ const NAV_ITEMS: { id: SectionId; label: string; icon: React.ComponentType<{ cla
 ];
 
 const INITIAL_SITE_CONFIG: SiteConfig = {
-  appName: 'DispatchPulse',
+  appName: 'PostPulse',
   navFeaturesLabel: 'Features',
   navWorkflowLabel: 'Workflow',
   navChannelsLabel: 'Channels',
   navArchitectureLabel: 'Architecture',
   loginButtonLabel: 'Login / Register',
-  heroKicker: 'AI Content Research & Auto-Publishing Platform',
-  heroHeadline: 'Research live news and publish everywhere on autopilot.',
+  heroKicker: 'PostPulse · AI Content Research & Auto-Publishing Platform',
+  heroHeadline: 'Research live news and publish everywhere with PostPulse.',
   heroSubtitle:
-    'DispatchPulse pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
+    'PostPulse pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
   heroPrimaryCta: 'Login / Register',
   heroHighlights: [
     'Live Google Search Grounding',
@@ -97,8 +97,8 @@ const INITIAL_SITE_CONFIG: SiteConfig = {
       kicker: '04. Dynamic CMS & Telemetry',
       title: 'Editable site copy, dispatch history, and HTTP 429 telemetry',
       description:
-        'Admins can customize frontend headlines, niches, and navigation directly from the backend console while monitoring every API dispatch and rate-limit header.',
-      footer: 'Per-user isolation · Cloudflare & GitHub ready',
+        'Admins can customize frontend headlines, SEO tags, niches, and navigation directly from the backend console while monitoring every API dispatch and rate-limit header.',
+      footer: 'Per-user isolation · Cloudflare D1 backed',
     },
   ],
   workflowKicker: 'How It Works',
@@ -125,14 +125,103 @@ const INITIAL_SITE_CONFIG: SiteConfig = {
   ],
   channelsKicker: 'Publishing Integrations',
   channelsHeading: 'Direct API dispatch across ten social and blogging surfaces.',
-  architectureKicker: 'Backend Console & Cloudflare Secrets',
-  architectureHeading: 'Manage dynamic text, multi-key failover, and database telemetry.',
+  architectureKicker: 'Backend Console & Cloudflare D1',
+  architectureHeading: 'Manage dynamic text, multi-key failover, and Cloudflare D1 data.',
   architectureDescription:
-    'Administrators sign in with their Cloudflare secret email and password to unlock both the Admin Console and full publishing workspace in a single unified dashboard.',
-  footerTagline: 'AI Content Research & Multi-Platform Auto-Publishing',
+    'Administrators sign in with their Cloudflare secret email and password to unlock both the Admin Console and full publishing workspace backed by Cloudflare D1.',
+  faqKicker: 'PostPulse FAQ',
+  faqHeading: 'Frequently asked questions about PostPulse.',
+  faqItems: [
+    {
+      question: 'What is PostPulse and how does AI content research work?',
+      answer:
+        'PostPulse is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured Gemini synthesis to draft cited SEO blog articles and platform-tailored social posts.',
+    },
+    {
+      question: 'Which blogging and social media platforms does PostPulse support?',
+      answer:
+        'PostPulse publishes directly via official APIs to 10 channels: Google Blogger, WordPress, Instagram Business, Facebook Pages, X (Twitter) including threads, LinkedIn, Bluesky, Meta Threads, Mastodon, and Telegram.',
+    },
+    {
+      question: 'How does PostPulse handle API rate limits and multi-account failover?',
+      answer:
+        'You can attach multiple priority-ordered accounts per platform and multiple Gemini API keys in server secrets. If a primary key or social account hits a quota or HTTP 429 rate limit, PostPulse automatically fails over to the next backup account.',
+    },
+    {
+      question: 'Can PostPulse schedule automated daily posts and store data in Cloudflare D1?',
+      answer:
+        'Yes. PostPulse includes a 24-hour cron automation scheduler (1 to 12 runs per day per niche) with topic deduplication, blog-first link sharing, and persistent storage backed by Cloudflare D1.',
+    },
+  ],
+  footerTagline: 'PostPulse — AI Content Research & Multi-Platform Auto-Publishing',
+  copyrightText: '© 2026 PostPulse. All rights reserved.',
+  supportLabel: 'Support',
+  supportEmail: '',
+  supportUrl: '',
+  supportHours: '24/7 Self-Service · Admin Response within 24h',
+  supportContent: `Need help with your PostPulse workspace, account approval, or platform API connections?
+
+1. Account & Workspace Help
+Contact your workspace administrator using the support details above for account approval, password resets, or access assistance.
+
+2. API Connections & Ping Diagnostics
+Open the Connections tab to verify or ping-test your Blogger, WordPress, Instagram, Facebook, X, LinkedIn, Bluesky, Threads, Mastodon, and Telegram tokens at any time.`,
+  privacyPolicyLabel: 'Privacy Policy',
+  privacyPolicyContent: `PostPulse respects your privacy and handles account information, API tokens, and generated editorial drafts solely to operate your publishing workspace.
+
+1. Information We Collect
+We store your account email, display name, encrypted social/blog publishing credentials, generated content drafts, automation rules, and activity logs in Cloudflare D1.
+
+2. Credential Protection
+External platform tokens and passwords are encrypted at rest before storage and are never exposed in plain text after submission.
+
+3. Data Usage & Sharing
+Your content drafts and connected platform credentials are used exclusively to execute your manual or scheduled publishing workflows. We do not sell user data to third parties.
+
+4. Account & Data Control
+You may edit, pause, or delete connected accounts, posts, and automation schedules from your workspace at any time, or contact your workspace administrator for account updates.`,
+  termsLabel: 'Terms & Conditions',
+  termsContent: `By accessing or using PostPulse, you agree to comply with these Terms & Conditions and all applicable publishing platform policies.
+
+1. Authorized Use
+You are responsible for the topics, instructions, media, and platform accounts connected to your workspace, and for ensuring you have rights to publish to those channels.
+
+2. Automated Publishing & Third-Party APIs
+Scheduled rules and manual dispatches interact with third-party APIs (including Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress). Delivery depends on valid credentials and each provider's rate limits and terms of service.
+
+3. Editorial Review
+While Google Search Grounding provides cited context for drafts, you remain responsible for reviewing generated content for accuracy and compliance prior to distribution.
+
+4. Service Availability
+Workspace administrators reserve the right to approve, suspend, or manage member access and site configuration.`,
+  siteIconDataUrl: '',
+  seoTitle: 'PostPulse — AI Content Research & Auto-Publishing',
+  seoDescription:
+    'Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot.',
+  seoKeywords:
+    'PostPulse, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram',
+  canonicalUrl: '',
+  googleSiteVerification: '',
+  bingSiteVerification: '',
+  robotsIndex: true,
   niches: [...PREDEFINED_NICHES],
   updatedAt: '',
 };
+
+function upsertMetaTag(attrName: 'name' | 'property', key: string, content: string) {
+  const selector = `meta[${attrName}="${key}"]`;
+  let el = document.head.querySelector<HTMLMetaElement>(selector);
+  if (!content.trim()) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attrName, key);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
 
 export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(INITIAL_SITE_CONFIG);
@@ -153,6 +242,7 @@ export default function App() {
   const [activePost, setActivePost] = useState<PostRecord | null>(null);
   const [cronBusy, setCronBusy] = useState(false);
   const [cronNotice, setCronNotice] = useState<string | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   useEffect(() => {
     void api
@@ -166,10 +256,148 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (siteConfig.appName) {
-      document.title = siteConfig.appName;
+    const brandName = (siteConfig.appName || 'PostPulse').trim();
+    const title = (siteConfig.seoTitle || `${brandName} — AI Content Research & Auto-Publishing`).trim();
+    const description = (siteConfig.seoDescription || siteConfig.heroSubtitle || '').trim();
+    const robotsValue =
+      siteConfig.robotsIndex === false
+        ? 'noindex, nofollow'
+        : 'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1';
+
+    let canonicalOrigin = window.location.origin;
+    let canonicalHref = window.location.origin + window.location.pathname;
+    if (siteConfig.canonicalUrl?.trim()) {
+      try {
+        const parsed = new URL(siteConfig.canonicalUrl.trim());
+        canonicalOrigin = parsed.origin;
+        canonicalHref = `${parsed.toString().replace(/\/+$/, '')}/`;
+      } catch {
+        // Ignore malformed optional canonical override and fall back to active location
+      }
     }
-  }, [siteConfig.appName]);
+    const ogImageHref = `${canonicalOrigin}/og-image.jpg`;
+
+    document.title = title;
+
+    upsertMetaTag('name', 'description', description);
+    upsertMetaTag('name', 'keywords', siteConfig.seoKeywords || '');
+    upsertMetaTag('name', 'author', brandName);
+    upsertMetaTag('name', 'application-name', brandName);
+    upsertMetaTag('name', 'robots', robotsValue);
+    upsertMetaTag('name', 'googlebot', robotsValue);
+    upsertMetaTag('name', 'google-site-verification', siteConfig.googleSiteVerification || '');
+    upsertMetaTag('name', 'msvalidate.01', siteConfig.bingSiteVerification || '');
+
+    upsertMetaTag('property', 'og:type', 'website');
+    upsertMetaTag('property', 'og:site_name', brandName);
+    upsertMetaTag('property', 'og:title', title);
+    upsertMetaTag('property', 'og:description', description);
+    upsertMetaTag('property', 'og:url', canonicalHref);
+    upsertMetaTag('property', 'og:image', ogImageHref);
+    upsertMetaTag('property', 'og:image:alt', title);
+
+    upsertMetaTag('name', 'twitter:card', 'summary_large_image');
+    upsertMetaTag('name', 'twitter:title', title);
+    upsertMetaTag('name', 'twitter:description', description);
+    upsertMetaTag('name', 'twitter:image', ogImageHref);
+    upsertMetaTag('name', 'twitter:image:alt', title);
+
+    let canonicalLink = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.rel = 'canonical';
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.href = canonicalHref;
+
+    let ldScript = document.head.querySelector<HTMLScriptElement>('script#app-jsonld');
+    if (!ldScript) {
+      ldScript = document.createElement('script');
+      ldScript.id = 'app-jsonld';
+      ldScript.type = 'application/ld+json';
+      document.head.appendChild(ldScript);
+    }
+
+    const faqEntities = (siteConfig.faqItems ?? [])
+      .filter((item) => item?.question?.trim() && item?.answer?.trim())
+      .map((item) => ({
+        '@type': 'Question',
+        name: item.question.trim(),
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.answer.trim(),
+        },
+      }));
+
+    const graph: Array<Record<string, unknown>> = [
+      {
+        '@type': 'Organization',
+        '@id': `${canonicalOrigin}/#organization`,
+        name: brandName,
+        url: canonicalHref,
+        logo: {
+          '@type': 'ImageObject',
+          url: `${canonicalOrigin}/api/site-icon`,
+        },
+      },
+      {
+        '@type': 'WebSite',
+        '@id': `${canonicalOrigin}/#website`,
+        name: brandName,
+        alternateName: [`${brandName} AI`, `${brandName} Auto-Publisher`],
+        url: canonicalHref,
+        description,
+        inLanguage: 'en-US',
+        publisher: { '@id': `${canonicalOrigin}/#organization` },
+      },
+      {
+        '@type': 'WebApplication',
+        '@id': `${canonicalOrigin}/#webapp`,
+        name: brandName,
+        url: canonicalHref,
+        headline: title,
+        description,
+        applicationCategory: 'BusinessApplication',
+        operatingSystem: 'All',
+        image: ogImageHref,
+        author: { '@id': `${canonicalOrigin}/#organization` },
+        offers: {
+          '@type': 'Offer',
+          price: '0',
+          priceCurrency: 'USD',
+        },
+      },
+    ];
+
+    if (faqEntities.length > 0) {
+      graph.push({
+        '@type': 'FAQPage',
+        '@id': `${canonicalOrigin}/#faq`,
+        mainEntity: faqEntities,
+      });
+    }
+
+    ldScript.textContent = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@graph': graph,
+    });
+  }, [siteConfig]);
+
+  useEffect(() => {
+    let link = document.querySelector<HTMLLinkElement>('link#app-favicon');
+    if (!link) {
+      link = document.createElement('link');
+      link.id = 'app-favicon';
+      link.rel = 'icon';
+      document.head.appendChild(link);
+    }
+    if (siteConfig.siteIconDataUrl) {
+      link.href = siteConfig.siteIconDataUrl;
+    } else {
+      const version = siteConfig.updatedAt ? `?v=${encodeURIComponent(siteConfig.updatedAt)}` : '';
+      link.href = `/api/site-icon${version}`;
+    }
+  }, [siteConfig.siteIconDataUrl, siteConfig.updatedAt]);
 
   const refreshAll = useCallback(async (activeToken: string) => {
     const [connRes, postRes, schedRes, logRes] = await Promise.all([
@@ -182,16 +410,44 @@ export default function App() {
     setPosts(postRes.posts);
     setSchedules(schedRes.schedules);
     setLogs(logRes.logs);
+    setWorkspaceError(null);
     setActivePost((prev) => {
       if (!prev) return postRes.posts[0] ?? null;
       return postRes.posts.find((p) => p.id === prev.id) ?? postRes.posts[0] ?? null;
     });
   }, []);
 
+  const handleSignOut = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    setAdminToken(null);
+    setConnections([]);
+    setPosts([]);
+    setSchedules([]);
+    setLogs([]);
+    setActivePost(null);
+    setWorkspaceError(null);
+    setCronNotice(null);
+    setSection('studio');
+  }, []);
+
   useEffect(() => {
     if (!token) return;
-    void refreshAll(token);
-  }, [token, refreshAll]);
+    let cancelled = false;
+    refreshAll(token).catch((err) => {
+      if (cancelled) return;
+      if (err instanceof ApiError && err.status === 401) {
+        handleSignOut();
+        return;
+      }
+      setWorkspaceError(
+        err instanceof Error ? err.message : 'Unable to load workspace data.'
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, refreshAll, handleSignOut]);
 
   function handleAuthenticated(newToken: string, newUser: UserProfile, newAdminToken?: string) {
     setAuthModalOpen(false);
@@ -209,18 +465,6 @@ export default function App() {
     setAdminToken(activeAdminToken);
     setToken(userToken);
     setUser(adminUser);
-    setSection('studio');
-  }
-
-  function handleSignOut() {
-    setToken(null);
-    setUser(null);
-    setAdminToken(null);
-    setConnections([]);
-    setPosts([]);
-    setSchedules([]);
-    setLogs([]);
-    setActivePost(null);
     setSection('studio');
   }
 
@@ -256,6 +500,7 @@ export default function App() {
         <AuthModal
           open={authModalOpen}
           appName={siteConfig.appName}
+          iconUrl={siteConfig.siteIconDataUrl}
           initialTab={authModalTab}
           onClose={() => setAuthModalOpen(false)}
           onAuthenticated={handleAuthenticated}
@@ -278,11 +523,11 @@ export default function App() {
   ).length;
   const activeSchedulesCount = schedules.filter((s) => s.active).length;
   const publishedCount = posts.filter((p) => p.status === 'published' || p.status === 'partial').length;
-  const totalSourcesCount = posts.reduce((acc, p) => acc + p.sources.length, 0);
+  const totalSourcesCount = posts.reduce((acc, p) => acc + (p.sources?.length ?? 0), 0);
   const initials = (user.displayName || user.email).slice(0, 2).toUpperCase();
 
   return (
-    <div className="min-h-screen bg-[#F6F8FB] text-slate-900 flex">
+    <div className="min-h-screen bg-[#F6F8FB] text-slate-900 flex overflow-x-hidden">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -293,22 +538,22 @@ export default function App() {
 
       {/* Workspace Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 max-w-[85vw] bg-white border-r border-slate-200 flex flex-col justify-between overflow-y-auto transition-transform duration-200 lg:static lg:translate-x-0 shrink-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="h-16 px-6 border-b border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2.5 whitespace-nowrap">
-              <BrandLogo className="w-7 h-7 shrink-0" />
-              <span className="text-lg font-bold tracking-tight text-slate-900 font-display whitespace-nowrap">
+          <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BrandLogo iconUrl={siteConfig.siteIconDataUrl} className="w-7 h-7 shrink-0" />
+              <span className="text-lg font-bold tracking-tight text-slate-900 font-display truncate">
                 {siteConfig.appName}
               </span>
             </div>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900"
+              className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 shrink-0"
               aria-label="Close menu"
             >
               <X className="w-5 h-5" />
@@ -409,24 +654,24 @@ export default function App() {
           {/* Compact Workspace Summary */}
           <div className="mx-4 mt-4 p-4 border border-slate-200 rounded-xl space-y-2.5 text-xs bg-slate-50/70">
             <div className="font-semibold text-slate-900">Workspace Summary</div>
-            <div className="flex items-center justify-between text-slate-600">
+            <div className="flex items-center justify-between gap-2 text-slate-600">
               <span>Ready Platforms</span>
-              <span className="font-mono tabular-nums text-slate-900">
+              <span className="font-mono tabular-nums text-slate-900 shrink-0">
                 {readyPlatformsCount} / {ALL_PLATFORMS.length}
               </span>
             </div>
-            <div className="flex items-center justify-between text-slate-600">
+            <div className="flex items-center justify-between gap-2 text-slate-600">
               <span>Active Daily Rules</span>
-              <span className="font-mono tabular-nums text-slate-900">{activeSchedulesCount}</span>
+              <span className="font-mono tabular-nums text-slate-900 shrink-0">{activeSchedulesCount}</span>
             </div>
-            <div className="flex items-center justify-between text-slate-600">
+            <div className="flex items-center justify-between gap-2 text-slate-600">
               <span>Saved Drafts &amp; Posts</span>
-              <span className="font-mono tabular-nums text-slate-900">{posts.length}</span>
+              <span className="font-mono tabular-nums text-slate-900 shrink-0">{posts.length}</span>
             </div>
           </div>
         </div>
 
-        <div className="p-4 border-t border-slate-200 space-y-3">
+        <div className="p-4 border-t border-slate-200 space-y-3 mt-4">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-lg bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0 font-mono">
               {initials}
@@ -451,32 +696,32 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900"
+              className="lg:hidden p-2 -ml-1.5 text-slate-600 hover:text-slate-900 shrink-0"
               aria-label="Open navigation"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm text-slate-500 truncate">
-              <span>{isAdminSession ? 'Admin & Workspace' : 'Workspace'}</span>
-              <span className="mx-2 text-slate-300">/</span>
+            <div className="text-xs sm:text-sm text-slate-500 truncate min-w-0">
+              <span className="hidden sm:inline">{isAdminSession ? 'Admin & Workspace' : 'Workspace'}</span>
+              <span className="hidden sm:inline mx-2 text-slate-300">/</span>
               <span className="font-semibold text-slate-900">{currentNav.label}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             {cronNotice && (
-              <span className="hidden md:inline text-xs text-slate-600">{cronNotice}</span>
+              <span className="hidden md:inline text-xs text-slate-600 max-w-xs truncate">{cronNotice}</span>
             )}
             <button
               type="button"
               disabled={cronBusy}
               onClick={handleRunDueCron}
-              className="px-4 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="px-3 sm:px-4 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5" />
               <span>{cronBusy ? 'Checking...' : 'Check Due Cron'}</span>
@@ -484,30 +729,48 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+        {cronNotice && (
+          <div className="md:hidden px-4 py-2 bg-slate-100 border-b border-slate-200 text-xs text-slate-700 break-words">
+            {cronNotice}
+          </div>
+        )}
+
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {workspaceError && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex items-center justify-between gap-3">
+              <span className="break-words">{workspaceError}</span>
+              <button
+                type="button"
+                onClick={() => setWorkspaceError(null)}
+                className="text-xs font-medium text-red-700 hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {section === 'studio' && (
             <>
               {/* 4-Column Workspace KPI Strip */}
-              <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-                <div className="p-5">
+              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px">
+                <div className="bg-white p-4 sm:p-5 min-w-0">
                   <div className="text-xs font-medium text-slate-500">Published Dispatches</div>
                   <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
                     {publishedCount}
                   </div>
                 </div>
-                <div className="p-5">
+                <div className="bg-white p-4 sm:p-5 min-w-0">
                   <div className="text-xs font-medium text-slate-500">Active 24h Rules</div>
                   <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
                     {activeSchedulesCount}
                   </div>
                 </div>
-                <div className="p-5">
+                <div className="bg-white p-4 sm:p-5 min-w-0">
                   <div className="text-xs font-medium text-slate-500">Ready Platforms</div>
                   <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
                     {readyPlatformsCount} / {ALL_PLATFORMS.length}
                   </div>
                 </div>
-                <div className="p-5">
+                <div className="bg-white p-4 sm:p-5 min-w-0">
                   <div className="text-xs font-medium text-slate-500">Grounded Web Citations</div>
                   <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
                     {totalSourcesCount}

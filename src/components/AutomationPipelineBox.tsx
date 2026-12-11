@@ -47,22 +47,22 @@ export function AutomationPipelineBox() {
   const current = STAGES.find((s) => s.id === activeStage) ?? STAGES[1];
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden min-w-0">
       {/* Header Bar */}
-      <div className="px-6 py-4 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-        <div>
+      <div className="px-4 sm:px-6 py-4 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
           <div className="text-xs font-semibold text-blue-600">Automated Pipeline Architecture</div>
-          <div className="text-sm font-semibold text-slate-900 mt-0.5">
+          <div className="text-sm font-semibold text-slate-900 mt-0.5 break-words">
             Live Research to Multi-Channel Dispatch
           </div>
         </div>
-        <div className="text-xs text-slate-500 font-mono tabular-nums">
+        <div className="text-xs text-slate-500 font-mono tabular-nums shrink-0">
           <span>24h Cadence</span>
         </div>
       </div>
 
       {/* Clean Hairline-Divided 3-Stage Track */}
-      <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200 border-b border-slate-200">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-px bg-slate-200 border-b border-slate-200">
         {STAGES.map((stage) => {
           const Icon = stage.icon;
           const isActive = activeStage === stage.id;
@@ -71,8 +71,8 @@ export function AutomationPipelineBox() {
               key={stage.id}
               type="button"
               onClick={() => setActiveStage(stage.id)}
-              className={`text-left p-6 transition-colors relative ${
-                isActive ? 'bg-blue-50/40' : 'bg-white hover:bg-slate-50/70'
+              className={`text-left p-4 sm:p-6 transition-colors relative min-w-0 ${
+                isActive ? 'bg-blue-50/60' : 'bg-white hover:bg-slate-50/70'
               }`}
             >
               {isActive && (
@@ -86,10 +86,12 @@ export function AutomationPipelineBox() {
                 >
                   {stage.step}
                 </span>
-                <Icon className={`w-4 h-4 ${isActive ? 'text-blue-600' : 'text-slate-400'}`} />
+                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-400'}`} />
               </div>
-              <div className="mt-2.5 text-sm font-semibold text-slate-900">{stage.title}</div>
-              <p className="mt-1 text-xs text-slate-600">{stage.shortDesc}</p>
+              <div className="mt-2.5 text-sm font-semibold text-slate-900 break-words">
+                {stage.title}
+              </div>
+              <p className="mt-1 text-xs text-slate-600 break-words">{stage.shortDesc}</p>
             </button>
           );
         })}
@@ -127,22 +129,22 @@ export function AutomationPipelineBox() {
       </div>
 
       {/* Hairline-Divided Channel Output Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 border-t border-slate-200 bg-slate-50/40">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-px bg-slate-200 border-t border-slate-200">
         {DISPATCH_TARGETS.map((target) => (
-          <div key={target.id} className="p-4 sm:px-6 flex items-center gap-3">
+          <div key={target.id} className="bg-slate-50/60 p-4 sm:px-5 flex items-center gap-3 min-w-0">
             <PlatformIcon platform={target.id} className="w-4 h-4 text-blue-600 shrink-0" />
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-900 truncate">{target.name}</div>
-              <div className="text-[11px] text-slate-500 truncate">{target.format}</div>
+              <div className="text-xs font-semibold text-slate-900 break-words">{target.name}</div>
+              <div className="text-[11px] text-slate-500 break-words">{target.format}</div>
             </div>
           </div>
         ))}
       </div>
 
       {/* Active Stage Detail Bar */}
-      <div className="px-6 py-4 bg-white border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="px-4 sm:px-6 py-4 bg-white border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2">
         <div className="text-xs font-semibold text-slate-900 shrink-0">{current.title}</div>
-        <p className="text-xs text-slate-600 leading-relaxed sm:text-right max-w-2xl">
+        <p className="text-xs text-slate-600 leading-relaxed lg:text-right max-w-2xl break-words">
           {current.detail}
         </p>
       </div>

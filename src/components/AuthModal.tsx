@@ -9,6 +9,7 @@ export type AuthModalTab = 'login' | 'register';
 interface AuthModalProps {
   open: boolean;
   appName: string;
+  iconUrl?: string;
   initialTab: AuthModalTab;
   onClose: () => void;
   onAuthenticated: (token: string, user: UserProfile, adminToken?: string) => void;
@@ -17,6 +18,7 @@ interface AuthModalProps {
 export function AuthModal({
   open,
   appName,
+  iconUrl,
   initialTab,
   onClose,
   onAuthenticated,
@@ -106,13 +108,16 @@ export function AuthModal({
       aria-labelledby="auth-modal-title"
     >
       <div
-        className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xl"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl p-5 sm:p-8 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-4 border-b border-slate-200 pb-4">
-          <div className="flex items-center gap-2.5">
-            <BrandLogo className="w-6 h-6" />
-            <h2 id="auth-modal-title" className="text-base font-semibold text-slate-900">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BrandLogo iconUrl={iconUrl} className="w-6 h-6 shrink-0" />
+            <h2
+              id="auth-modal-title"
+              className="text-base font-semibold text-slate-900 break-words"
+            >
               {setupMode
                 ? 'Initial Admin Setup'
                 : tab === 'register'
@@ -124,7 +129,7 @@ export function AuthModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors"
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

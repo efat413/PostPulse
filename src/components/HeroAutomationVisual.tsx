@@ -30,12 +30,12 @@ export function HeroAutomationVisual() {
   const armSpeed = mode === 'compose' ? 2.2 : mode === 'dispatch' ? 2.8 : 3.4;
 
   return (
-    <div className="h-full rounded-2xl overflow-hidden border border-slate-800 bg-gradient-to-br from-[#080E1C] via-[#0F172A] to-[#132142] shadow-xl shadow-slate-900/15 flex flex-col justify-between">
+    <div className="h-full rounded-2xl overflow-hidden border border-slate-800 bg-gradient-to-br from-[#080E1C] via-[#0F172A] to-[#132142] shadow-xl shadow-slate-900/15 flex flex-col justify-between min-w-0">
       {/* Futuristic Animated AI Bot Viewport */}
-      <div className="relative flex-1 min-h-[300px] sm:min-h-[360px] flex items-center justify-center overflow-hidden">
+      <div className="relative flex-1 min-h-[240px] sm:min-h-[340px] flex items-center justify-center overflow-hidden">
         <svg
           viewBox="0 0 640 440"
-          className="w-full h-full max-h-[420px] select-none"
+          className="w-full h-auto max-h-[420px] select-none"
           role="img"
           aria-label="Futuristic animated AI robot assistant moving and working on a holographic publishing console"
         >
@@ -494,13 +494,13 @@ export function HeroAutomationVisual() {
       </div>
 
       {/* Minimalist Interactive Control Strip */}
-      <div className="px-5 py-3.5 bg-slate-950/75 border-t border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="px-4 sm:px-5 py-3.5 bg-slate-950/75 border-t border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-blue-300 truncate">{activeCopy.title}</div>
-          <p className="text-xs text-slate-300 mt-0.5 truncate">{activeCopy.subtitle}</p>
+          <div className="text-xs font-semibold text-blue-300 break-words">{activeCopy.title}</div>
+          <p className="text-xs text-slate-300 mt-0.5 leading-relaxed break-words">{activeCopy.subtitle}</p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg shrink-0 self-start sm:self-center">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg shrink-0 self-start sm:self-center">
           {(['research', 'compose', 'dispatch'] as const).map((item) => (
             <button
               key={item}

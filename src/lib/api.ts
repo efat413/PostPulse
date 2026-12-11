@@ -3,6 +3,7 @@ import type {
   AdminBackendOverview,
   AdminStatus,
   AutomationSchedule,
+  ConnectionPingResult,
   ConnectionSummary,
   FreeImageCandidate,
   GeneratedContentBundle,
@@ -10,6 +11,7 @@ import type {
   PlatformPublishResult,
   PostRecord,
   SiteConfig,
+  SystemKeyPingItem,
   UserApprovalStatus,
   UserProfile,
 } from '../types';
@@ -109,6 +111,22 @@ export const api = {
     return requestJson<{ ok: boolean }>(`/api/connections/${id}`, {
       method: 'DELETE',
       token,
+    });
+  },
+  pingConnection(token: string, id: string) {
+    return requestJson<{ result: ConnectionPingResult }>(`/api/connections/${id}/ping`, {
+      method: 'POST',
+      token,
+    });
+  },
+  pingConnectionPreview(
+    token: string,
+    payload: { platform: PlatformId; credentials: Record<string, string> }
+  ) {
+    return requestJson<{ result: ConnectionPingResult }>('/api/connections/ping-preview', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
     });
   },
   generateContent(
@@ -282,6 +300,12 @@ export const api = {
         body: JSON.stringify({ newPassword }),
       }
     );
+  },
+  pingAdminKeys(adminToken: string) {
+    return requestJson<{ items: SystemKeyPingItem[]; checkedAt: string }>('/api/admin/ping-keys', {
+      method: 'POST',
+      token: adminToken,
+    });
   },
 };
 

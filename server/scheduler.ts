@@ -12,7 +12,7 @@ import {
   publishWithFailover,
   sortPlatformsBlogFirst,
 } from './publishers.ts';
-import { appendLog, getDb, saveDb } from './store.ts';
+import { appendLog, getDb, refreshDbFromD1, saveDb } from './store.ts';
 
 const runningScheduleIds = new Set<string>();
 
@@ -180,7 +180,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
         status: 'error',
         message: `Schedule "${schedule.name}" error: ${message}`,
       });
-    });
+    }).catch(() => {});
     return { post: null, error: message };
   } finally {
     runningScheduleIds.delete(schedule.id);
@@ -192,7 +192,7 @@ export async function runDueSchedules(userIdFilter?: string): Promise<{
   succeeded: number;
   failed: number;
 }> {
-  const db = getDb();
+  const db = await refreshDbFromD1().catch(() => getDb());
   const nowMs = Date.now();
   const due = db.schedules.filter((s) => {
     if (!s.active) return false;

@@ -73,6 +73,10 @@ export function BackendAdminView({
       setOverview(data);
       syncCmsDraft(data.siteConfig);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAdminToken(null);
+        setOverview(null);
+      }
       setError(err instanceof ApiError ? err.message : 'Unable to fetch backend overview.');
     } finally {
       setBusy(false);
@@ -212,22 +216,63 @@ export function BackendAdminView({
     }
   }
 
+  if (adminToken && !overview) {
+    return (
+      <div className="max-w-lg mx-auto py-8">
+        <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 text-center space-y-4">
+          <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center mx-auto">
+            <RefreshCw className={`w-5 h-5 ${busy ? 'animate-spin' : ''}`} />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-slate-900">
+              {busy ? 'Loading Admin Console...' : 'Unable to load Admin Console'}
+            </h2>
+            <p className="text-xs text-slate-500 break-words">
+              {error ?? 'Connecting to Cloudflare D1 backend telemetry.'}
+            </p>
+          </div>
+          {!busy && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => loadOverview(adminToken)}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg transition-colors"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminToken(null);
+                  setError(null);
+                }}
+                className="px-4 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg transition-colors"
+              >
+                Lock Console
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   if (!adminToken || !overview) {
     const isFirstRunClaim = status ? !status.configured && !status.envLocked : false;
 
     return (
-      <div className="max-w-lg mx-auto py-8">
-        <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-6">
+      <div className="max-w-lg mx-auto py-4 sm:py-8">
+        <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-8 space-y-6">
           <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-5">
-            <div className="flex items-center gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
                 <Shield className="w-5 h-5" />
               </div>
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-900 break-words">
                   {isFirstRunClaim ? 'Claim Admin Backend Access' : 'Admin Console Login'}
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5 break-words">
                   {isFirstRunClaim
                     ? 'First-run setup: set your admin email and password to manage member approvals, edit site copy, and open your publishing studio.'
                     : 'Sign in with your admin email and password to manage members, site text, and your publishing workspace.'}
@@ -237,9 +282,9 @@ export function BackendAdminView({
           </div>
 
           {status?.claimedEmailHint && (
-            <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 flex items-center justify-between">
+            <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
               <span>Configured admin account</span>
-              <span className="font-mono text-slate-900">{status.claimedEmailHint}</span>
+              <span className="font-mono text-slate-900 break-all">{status.claimedEmailHint}</span>
             </div>
           )}
 
@@ -279,13 +324,13 @@ export function BackendAdminView({
               </div>
             )}
 
-            <div className="flex items-center gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="submit"
                 disabled={busy || !status}
-                className="flex-1 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                className="flex-1 min-w-[200px] py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
               >
-                <KeyRound className="w-4 h-4" />
+                <KeyRound className="w-4 h-4 shrink-0" />
                 <span>
                   {busy
                     ? 'Verifying...'
@@ -317,14 +362,14 @@ export function BackendAdminView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Top Admin Command Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="text-xs text-slate-500">
-            Admin Console · <span className="font-mono text-slate-700">{overview.adminEmail}</span>
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-xs text-slate-500 break-words">
+            Admin Console · <span className="font-mono text-slate-700 break-all">{overview.adminEmail}</span>
           </div>
-          <h2 className="mt-1 text-lg font-semibold text-slate-900">
+          <h2 className="mt-1 text-base sm:text-lg font-semibold text-slate-900 break-words">
             Platform Administration &amp; Site Management
           </h2>
         </div>
@@ -375,7 +420,7 @@ export function BackendAdminView({
       )}
 
       {/* Clean 5-Section Admin Navigation */}
-      <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-fit overflow-x-auto max-w-full">
+      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-full sm:w-fit max-w-full">
         {(
           [
             { id: 'overview', label: 'Overview', icon: LayoutGrid },
@@ -459,7 +504,7 @@ export function BackendAdminView({
         />
       )}
 
-      {tab === 'system' && <AdminSystemSection overview={overview} />}
+      {tab === 'system' && <AdminSystemSection overview={overview} adminToken={adminToken} />}
 
       {tab === 'deploy' && <AdminDeploySection />}
     </div>

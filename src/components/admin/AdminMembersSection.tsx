@@ -128,14 +128,15 @@ export function AdminMembersSection({
       {resetTarget && (
         <form
           onSubmit={handleResetSubmit}
-          className="bg-white border border-blue-200 rounded-xl p-6 space-y-4"
+          className="bg-white border border-blue-200 rounded-xl p-4 sm:p-6 space-y-4"
         >
-          <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
-            <div>
-              <h4 className="text-sm font-semibold text-slate-900">
-                Reset Password · {resetTarget.displayName} ({resetTarget.email})
+          <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+            <div className="min-w-0">
+              <h4 className="text-sm font-semibold text-slate-900 break-words">
+                Reset Password · {resetTarget.displayName} (
+                <span className="font-mono break-all">{resetTarget.email}</span>)
               </h4>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5 break-words">
                 Current passwords are stored with one-way hashing and remain hidden. Set a new
                 temporary password below and copy it to share with the member.
               </p>
@@ -222,8 +223,8 @@ export function AdminMembersSection({
 
       {/* Member Directory Card with Search & Status Segmented Controls */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-fit">
             {(
               [
                 { id: 'all', label: `All (${counts.all})` },
@@ -280,118 +281,221 @@ export function AdminMembersSection({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <th className="py-3 px-4 font-medium">Member</th>
-                  <th className="py-3 px-4 font-medium">Role</th>
-                  <th className="py-3 px-4 font-medium">Password</th>
-                  <th className="py-3 px-4 font-medium">Access Status</th>
-                  <th className="py-3 px-4 font-medium">Joined</th>
-                  <th className="py-3 px-4 text-right font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {filteredUsers.map((u) => {
-                  const isRowBusy = approvalBusyId === u.id;
-                  const isAdminAccount = u.role === 'admin';
-                  return (
-                    <tr key={u.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">{u.displayName}</div>
-                        <div className="text-slate-500 font-mono">{u.email}</div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                        {isAdminAccount ? 'Admin' : 'Member'}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-400 whitespace-nowrap">
-                        ••••••••
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-medium capitalize ${
-                            u.approvalStatus === 'approved'
-                              ? 'text-emerald-700'
-                              : u.approvalStatus === 'pending'
-                                ? 'text-amber-700'
-                                : 'text-red-700'
-                          }`}
-                        >
-                          {u.approvalStatus === 'approved' ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          ) : u.approvalStatus === 'rejected' ? (
-                            <XCircle className="w-3.5 h-3.5" />
-                          ) : (
-                            <Clock className="w-3.5 h-3.5" />
-                          )}
-                          <span>{u.approvalStatus}</span>
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                        {formatShortTime(u.createdAt)}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {isAdminAccount ? (
-                          <span className="text-slate-400">Primary Admin</span>
+          <>
+            {/* Mobile Stacked Cards */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {filteredUsers.map((u) => {
+                const isRowBusy = approvalBusyId === u.id;
+                const isAdminAccount = u.role === 'admin';
+                return (
+                  <div key={u.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 break-words">
+                          {u.displayName}
+                        </div>
+                        <div className="text-xs text-slate-500 font-mono break-all">{u.email}</div>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-medium capitalize shrink-0 ${
+                          u.approvalStatus === 'approved'
+                            ? 'text-emerald-700'
+                            : u.approvalStatus === 'pending'
+                              ? 'text-amber-700'
+                              : 'text-red-700'
+                        }`}
+                      >
+                        {u.approvalStatus === 'approved' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : u.approvalStatus === 'rejected' ? (
+                          <XCircle className="w-3.5 h-3.5" />
                         ) : (
-                          <div className="inline-flex items-center gap-1.5">
-                            {u.approvalStatus !== 'approved' && (
-                              <button
-                                type="button"
-                                disabled={isRowBusy}
-                                onClick={() => onApprovalChange(u.id, 'approved')}
-                                className="px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-md transition-colors"
-                              >
-                                Approve
-                              </button>
-                            )}
-                            {u.approvalStatus !== 'rejected' && (
-                              <button
-                                type="button"
-                                disabled={isRowBusy}
-                                onClick={() => onApprovalChange(u.id, 'rejected')}
-                                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50 rounded-md transition-colors"
-                              >
-                                Reject
-                              </button>
-                            )}
-                            {u.approvalStatus !== 'pending' && (
-                              <button
-                                type="button"
-                                disabled={isRowBusy}
-                                onClick={() => onApprovalChange(u.id, 'pending')}
-                                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 rounded-md transition-colors"
-                              >
-                                Suspend
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetTarget({
-                                  id: u.id,
-                                  email: u.email,
-                                  displayName: u.displayName,
-                                });
-                                setNewPasswordInput('');
-                                setShowNewPassword(false);
-                                setCopiedTempPassword(false);
-                              }}
-                              className="px-2.5 py-1.5 text-xs font-medium bg-white border border-blue-200 text-blue-700 hover:bg-blue-50 rounded-md transition-colors inline-flex items-center gap-1"
-                            >
-                              <KeyRound className="w-3 h-3" />
-                              <span>Reset Password</span>
-                            </button>
-                          </div>
+                          <Clock className="w-3.5 h-3.5" />
                         )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        <span>{u.approvalStatus}</span>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                      <span>Role: {isAdminAccount ? 'Admin' : 'Member'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        Joined {formatShortTime(u.createdAt)}
+                      </span>
+                    </div>
+
+                    {isAdminAccount ? (
+                      <div className="text-xs text-slate-400">Primary Admin</div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {u.approvalStatus !== 'approved' && (
+                          <button
+                            type="button"
+                            disabled={isRowBusy}
+                            onClick={() => onApprovalChange(u.id, 'approved')}
+                            className="px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-md transition-colors"
+                          >
+                            Approve
+                          </button>
+                        )}
+                        {u.approvalStatus !== 'rejected' && (
+                          <button
+                            type="button"
+                            disabled={isRowBusy}
+                            onClick={() => onApprovalChange(u.id, 'rejected')}
+                            className="px-2.5 py-1.5 text-xs font-medium bg-white border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50 rounded-md transition-colors"
+                          >
+                            Reject
+                          </button>
+                        )}
+                        {u.approvalStatus !== 'pending' && (
+                          <button
+                            type="button"
+                            disabled={isRowBusy}
+                            onClick={() => onApprovalChange(u.id, 'pending')}
+                            className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 rounded-md transition-colors"
+                          >
+                            Suspend
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTarget({
+                              id: u.id,
+                              email: u.email,
+                              displayName: u.displayName,
+                            });
+                            setNewPasswordInput('');
+                            setShowNewPassword(false);
+                            setCopiedTempPassword(false);
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium bg-white border border-blue-200 text-blue-700 hover:bg-blue-50 rounded-md transition-colors inline-flex items-center gap-1"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          <span>Reset Password</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="py-3 px-4 font-medium">Member</th>
+                    <th className="py-3 px-4 font-medium">Role</th>
+                    <th className="py-3 px-4 font-medium">Password</th>
+                    <th className="py-3 px-4 font-medium">Access Status</th>
+                    <th className="py-3 px-4 font-medium">Joined</th>
+                    <th className="py-3 px-4 text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredUsers.map((u) => {
+                    const isRowBusy = approvalBusyId === u.id;
+                    const isAdminAccount = u.role === 'admin';
+                    return (
+                      <tr key={u.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-900">{u.displayName}</div>
+                          <div className="text-slate-500 font-mono">{u.email}</div>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                          {isAdminAccount ? 'Admin' : 'Member'}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-400 whitespace-nowrap">
+                          ••••••••
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-medium capitalize ${
+                              u.approvalStatus === 'approved'
+                                ? 'text-emerald-700'
+                                : u.approvalStatus === 'pending'
+                                  ? 'text-amber-700'
+                                  : 'text-red-700'
+                            }`}
+                          >
+                            {u.approvalStatus === 'approved' ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            ) : u.approvalStatus === 'rejected' ? (
+                              <XCircle className="w-3.5 h-3.5" />
+                            ) : (
+                              <Clock className="w-3.5 h-3.5" />
+                            )}
+                            <span>{u.approvalStatus}</span>
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                          {formatShortTime(u.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {isAdminAccount ? (
+                            <span className="text-slate-400">Primary Admin</span>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5">
+                              {u.approvalStatus !== 'approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => onApprovalChange(u.id, 'approved')}
+                                  className="px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-md transition-colors"
+                                >
+                                  Approve
+                                </button>
+                              )}
+                              {u.approvalStatus !== 'rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => onApprovalChange(u.id, 'rejected')}
+                                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50 rounded-md transition-colors"
+                                >
+                                  Reject
+                                </button>
+                              )}
+                              {u.approvalStatus !== 'pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => onApprovalChange(u.id, 'pending')}
+                                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 rounded-md transition-colors"
+                                >
+                                  Suspend
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetTarget({
+                                    id: u.id,
+                                    email: u.email,
+                                    displayName: u.displayName,
+                                  });
+                                  setNewPasswordInput('');
+                                  setShowNewPassword(false);
+                                  setCopiedTempPassword(false);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-blue-200 text-blue-700 hover:bg-blue-50 rounded-md transition-colors inline-flex items-center gap-1"
+                              >
+                                <KeyRound className="w-3 h-3" />
+                                <span>Reset Password</span>
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

@@ -185,18 +185,18 @@ export function buildBlogLinkedSocialContent(
   }`;
 
   const xThreadBase =
-    content.xThread.length > 0
+    Array.isArray(content.xThread) && content.xThread.length > 0
       ? content.xThread.map((part, idx, arr) => {
           if (idx === arr.length - 1) {
             return fitTextWithTrailingLink(
-              part.replace(/\s*https?:\/\/\S+/g, '').trim(),
+              String(part ?? '').replace(/\s*https?:\/\/\S+/g, '').trim(),
               '',
               'Full story:',
               blogUrl,
               280
             );
           }
-          return part.slice(0, 280);
+          return String(part ?? '').slice(0, 280);
         })
       : [];
 
@@ -251,7 +251,10 @@ async function fetchWithRateLimitRetry(
   let lastResponse: Response | null = null;
 
   while (attempt <= maxRetries) {
-    const response = await fetch(url, init);
+    const response = await fetch(url, {
+      ...init,
+      signal: init.signal ?? AbortSignal.timeout(20000),
+    });
     lastResponse = response;
 
     const remHeader = response.headers.get('x-rate-limit-remaining');
@@ -275,7 +278,7 @@ async function fetchWithRateLimitRetry(
     if (response.status === 429 || response.status === 503) {
       if (attempt < maxRetries) {
         const retrySec = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : 2;
-        const waitMs = Math.min(Number.isFinite(retrySec) ? retrySec * 1000 : 1500, 2500);
+        const waitMs = Math.max(200, Math.min(Number.isFinite(retrySec) ? retrySec * 1000 : 1500, 2500));
         await new Promise((resolve) => setTimeout(resolve, waitMs));
         attempt += 1;
         continue;
@@ -1381,4 +1384,574 @@ export async function publishWithFailover(params: {
       failoverAttempts: enabledAccounts.length,
     },
   };
+}
+
+export async function pingConnectionAccount(params: {
+  platform: PlatformId;
+  credentials: Record<string, string>;
+  accountId?: string;
+  accountLabel?: string;
+}): Promise<import('../src/types.ts').ConnectionPingResult> {
+  const { platform, credentials: creds, accountId, accountLabel } = params;
+  const startedAt = Date.now();
+  const checkedAt = new Date().toISOString();
+  const timeoutSignal = () => AbortSignal.timeout(12000);
+  const latency = () => Math.max(1, Date.now() - startedAt);
+
+  try {
+    if (platform === 'blogger') {
+      const blogId = (creds.blogId ?? '').trim();
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!SAFE_ID_REGEX.test(blogId) || !accessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid Blogger Blog ID or missing OAuth Access Token.',
+          checkedAt,
+        };
+      }
+      const res = await fetch(
+        `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: timeoutSignal(),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        name?: string;
+        url?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.error?.message || `Blogger API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: data.name || data.url || data.id,
+        message: `Ping OK — connected to Blogger "${data.name || blogId}".`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'instagram') {
+      const igUserId = (creds.igUserId ?? '').trim();
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!SAFE_ID_REGEX.test(igUserId) || !accessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid Instagram Account ID or missing Meta Graph Access Token.',
+          checkedAt,
+        };
+      }
+      const url = new URL(`https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}`);
+      url.searchParams.set('fields', 'id,username');
+      url.searchParams.set('access_token', accessToken);
+      const res = await fetch(url.toString(), { method: 'GET', signal: timeoutSignal() });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        username?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.id) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.error?.message || `Instagram Graph API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      const identity = data.username ? `@${data.username}` : data.id;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: identity,
+        message: `Ping OK — Instagram account ${identity} reachable.`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'bluesky') {
+      const handle = (creds.handle ?? '').trim().replace(/^@/, '');
+      const appPassword = (creds.appPassword ?? '').trim();
+      if (!handle || !appPassword) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Missing Bluesky handle or App Password.',
+          checkedAt,
+        };
+      }
+      const res = await fetch('https://bsky.social/xrpc/com.atproto.server.createSession', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: handle, password: appPassword }),
+        signal: timeoutSignal(),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        did?: string;
+        handle?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.did) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.message || `Bluesky authentication failed (HTTP ${res.status}).`,
+          checkedAt,
+        };
+      }
+      const identity = `@${data.handle || handle}`;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: identity,
+        message: `Ping OK — Bluesky session verified for ${identity}.`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'facebook') {
+      const pageId = (creds.pageId ?? '').trim();
+      const pageAccessToken = (creds.pageAccessToken ?? '').trim();
+      if (!SAFE_ID_REGEX.test(pageId) || !pageAccessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid Facebook Page ID or missing Page Access Token.',
+          checkedAt,
+        };
+      }
+      const url = new URL(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}`);
+      url.searchParams.set('fields', 'id,name');
+      url.searchParams.set('access_token', pageAccessToken);
+      const res = await fetch(url.toString(), { method: 'GET', signal: timeoutSignal() });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        name?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.id) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.error?.message || `Facebook Graph API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: data.name || data.id,
+        message: `Ping OK — Facebook Page "${data.name || data.id}" reachable.`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'x') {
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!accessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Missing X OAuth 2.0 User Access Token.',
+          checkedAt,
+        };
+      }
+      const res = await fetch('https://api.twitter.com/2/users/me', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: timeoutSignal(),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        data?: { id?: string; username?: string };
+        detail?: string;
+        title?: string;
+      };
+      if (!res.ok || !data.data?.id) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.detail || data.title || `X API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      const identity = data.data.username ? `@${data.data.username}` : data.data.id;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: identity,
+        message: `Ping OK — X user ${identity} authenticated.`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'linkedin') {
+      const authorUrn = (creds.authorUrn ?? '').trim();
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!authorUrn.startsWith('urn:li:') || !accessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid LinkedIn Author URN or missing Access Token.',
+          checkedAt,
+        };
+      }
+      let res = await fetch('https://api.linkedin.com/v2/userinfo', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: timeoutSignal(),
+      });
+      let data = (await res.json().catch(() => ({}))) as {
+        sub?: string;
+        name?: string;
+        id?: string;
+        localizedFirstName?: string;
+        message?: string;
+      };
+      if (res.status === 401 || res.status === 403) {
+        res = await fetch('https://api.linkedin.com/v2/me', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: timeoutSignal(),
+        });
+        data = (await res.json().catch(() => ({}))) as typeof data;
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.message || `LinkedIn API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      const identity = data.name || data.localizedFirstName || data.sub || data.id || authorUrn;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: identity,
+        message: `Ping OK — LinkedIn token valid (${identity}).`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'threads') {
+      const threadsUserId = (creds.threadsUserId ?? '').trim();
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!SAFE_ID_REGEX.test(threadsUserId) || !accessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid Threads User ID or missing Access Token.',
+          checkedAt,
+        };
+      }
+      const url = new URL(`https://graph.threads.net/v1.0/${encodeURIComponent(threadsUserId)}`);
+      url.searchParams.set('fields', 'id,username');
+      url.searchParams.set('access_token', accessToken);
+      const res = await fetch(url.toString(), { method: 'GET', signal: timeoutSignal() });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        username?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.id) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.error?.message || `Threads API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      const identity = data.username ? `@${data.username}` : data.id;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: identity,
+        message: `Ping OK — Threads profile ${identity} reachable.`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'mastodon') {
+      const instance = validatePublicHttpsUrl(creds.instanceUrl ?? '');
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!instance || !accessToken) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid Mastodon HTTPS instance URL or missing Access Token.',
+          checkedAt,
+        };
+      }
+      const res = await fetch(`${instance.origin}/api/v1/accounts/verify_credentials`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: timeoutSignal(),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        acct?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.id) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.error || `Mastodon API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      const identity = data.acct ? `@${data.acct}` : instance.hostname;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: identity,
+        message: `Ping OK — Mastodon account ${identity} verified.`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'telegram') {
+      const chatId = (creds.chatId ?? '').trim();
+      const botToken = (creds.botToken ?? '').trim();
+      if (!chatId || !/^[0-9]+:[A-Za-z0-9_-]{20,}$/.test(botToken)) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid Telegram Chat ID or Bot Token format.',
+          checkedAt,
+        };
+      }
+      const meRes = await fetch(`https://api.telegram.org/bot${botToken}/getMe`, {
+        method: 'GET',
+        signal: timeoutSignal(),
+      });
+      const meData = (await meRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { username?: string };
+      };
+      if (!meRes.ok || !meData.ok) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: meRes.status,
+          latencyMs: latency(),
+          message: meData.description || `Telegram Bot getMe failed (HTTP ${meRes.status}).`,
+          checkedAt,
+        };
+      }
+      const chatRes = await fetch(
+        `https://api.telegram.org/bot${botToken}/getChat?chat_id=${encodeURIComponent(chatId)}`,
+        { method: 'GET', signal: timeoutSignal() }
+      );
+      const chatData = (await chatRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { title?: string; username?: string };
+      };
+      if (!chatRes.ok || !chatData.ok) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: chatRes.status,
+          latencyMs: latency(),
+          message:
+            chatData.description ||
+            `Bot token valid (@${meData.result?.username ?? 'bot'}), but target chat "${chatId}" returned HTTP ${chatRes.status}.`,
+          checkedAt,
+        };
+      }
+      const botLabel = meData.result?.username ? `@${meData.result.username}` : 'Bot';
+      const chatLabel = chatData.result?.title || chatData.result?.username || chatId;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: chatRes.status,
+        latencyMs: latency(),
+        remoteIdentity: `${botLabel} → ${chatLabel}`,
+        message: `Ping OK — ${botLabel} connected to "${chatLabel}".`,
+        checkedAt,
+      };
+    }
+
+    if (platform === 'wordpress') {
+      const site = validatePublicHttpsUrl(creds.siteUrl ?? '');
+      const username = (creds.username ?? '').trim();
+      const appPassword = (creds.appPassword ?? '').trim();
+      if (!site || !username || !appPassword) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          latencyMs: latency(),
+          message: 'Invalid WordPress HTTPS URL, username, or Application Password.',
+          checkedAt,
+        };
+      }
+      const authToken = Buffer.from(`${username}:${appPassword}`, 'utf8').toString('base64');
+      const res = await fetch(`${site.origin}/wp-json/wp/v2/users/me`, {
+        method: 'GET',
+        headers: { Authorization: `Basic ${authToken}` },
+        signal: timeoutSignal(),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: number;
+        name?: string;
+        slug?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.id) {
+        return {
+          ok: false,
+          platform,
+          accountId,
+          accountLabel,
+          httpStatus: res.status,
+          latencyMs: latency(),
+          message: data.message || `WordPress REST API returned HTTP ${res.status}.`,
+          checkedAt,
+        };
+      }
+      const identity = data.name || data.slug || username;
+      return {
+        ok: true,
+        platform,
+        accountId,
+        accountLabel,
+        httpStatus: res.status,
+        latencyMs: latency(),
+        remoteIdentity: `${identity} (${site.hostname})`,
+        message: `Ping OK — WordPress user "${identity}" verified at ${site.hostname}.`,
+        checkedAt,
+      };
+    }
+
+    return {
+      ok: false,
+      platform,
+      accountId,
+      accountLabel,
+      latencyMs: latency(),
+      message: 'Unsupported platform.',
+      checkedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      platform,
+      accountId,
+      accountLabel,
+      latencyMs: latency(),
+      message: err instanceof Error ? err.message : 'Network timeout or unreachable API host.',
+      checkedAt,
+    };
+  }
 }

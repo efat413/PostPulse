@@ -8,7 +8,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { api, formatShortTime } from '../lib/api';
+import { api, ApiError, formatShortTime } from '../lib/api';
 import {
   PLATFORM_META,
   type ActivityLog,
@@ -62,6 +62,8 @@ export function PostHistoryView({
 }) {
   const [filter, setFilter] = useState<'all' | PostStatus>('all');
   const [query, setQuery] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -75,14 +77,22 @@ export function PostHistoryView({
   }, [posts, filter, query]);
 
   async function handleDelete(postId: string) {
-    await api.deletePost(token, postId);
-    await onRefresh();
+    setDeleteError(null);
+    setDeletingId(postId);
+    try {
+      await api.deletePost(token, postId);
+      await onRefresh();
+    } catch (err) {
+      setDeleteError(err instanceof ApiError ? err.message : 'Unable to delete post.');
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-fit">
           {(['all', 'published', 'draft', 'partial', 'failed'] as const).map((statusKey) => (
             <button
               key={statusKey}
@@ -111,9 +121,22 @@ export function PostHistoryView({
         </div>
       </div>
 
+      {deleteError && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex items-center justify-between gap-3">
+          <span className="break-words">{deleteError}</span>
+          <button
+            type="button"
+            onClick={() => setDeleteError(null)}
+            className="text-xs font-medium text-red-700 hover:underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {filtered.length === 0 ? (
-          <div className="p-12 text-center">
+          <div className="p-8 sm:p-12 text-center">
             <FileText className="w-7 h-7 text-slate-400 mx-auto" />
             <p className="mt-2.5 text-sm font-medium text-slate-900">No matching posts</p>
             <p className="mt-1 text-xs text-slate-500">
@@ -121,70 +144,127 @@ export function PostHistoryView({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                  <th className="py-3 px-4">Topic &amp; Niche</th>
-                  <th className="py-3 px-4">Mode</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Channels</th>
-                  <th className="py-3 px-4">Created</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {filtered.map((post) => (
-                  <tr key={post.id} className="hover:bg-slate-50">
-                    <td className="py-3.5 px-4 max-w-md">
-                      <div className="font-medium text-slate-900 truncate">{post.topic}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        {post.niche} · {post.sources.length} sources
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-slate-600 capitalize whitespace-nowrap">
-                      {post.sourceMode}
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
+          <>
+            {/* Mobile Stacked Cards */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {filtered.map((post) => (
+                <div key={post.id} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-medium text-sm text-slate-900 break-words min-w-0">
+                      {post.topic}
+                    </div>
+                    <div className="shrink-0">
                       <StatusLabel status={post.status} />
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-slate-600">
-                      {post.publishResults.length === 0
-                        ? 'Not dispatched'
-                        : post.publishResults
-                            .map(
-                              (r) =>
-                                `${PLATFORM_META[r.platform].shortName} (${r.status})`
-                            )
-                            .join(' · ')}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
-                      {formatShortTime(post.createdAt)}
-                    </td>
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onSelectPost(post)}
-                          className="px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors"
-                        >
-                          Open
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(post.id)}
-                          aria-label={`Delete ${post.topic}`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                    <span>{post.niche}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{post.sources?.length ?? 0} sources</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="capitalize">{post.sourceMode}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{formatShortTime(post.createdAt)}</span>
+                  </div>
+                  <div className="text-xs text-slate-600 break-words">
+                    {(post.publishResults?.length ?? 0) === 0
+                      ? 'Not dispatched'
+                      : post.publishResults
+                          .map(
+                            (r) =>
+                              `${PLATFORM_META[r.platform]?.shortName ?? r.platform} (${r.status})`
+                          )
+                          .join(' · ')}
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPost(post)}
+                      className="px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors"
+                    >
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingId === post.id}
+                      onClick={() => handleDelete(post.id)}
+                      aria-label={`Delete ${post.topic}`}
+                      className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40 rounded-lg"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                    <th className="py-3 px-4">Topic &amp; Niche</th>
+                    <th className="py-3 px-4">Mode</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Channels</th>
+                    <th className="py-3 px-4">Created</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-sm">
+                  {filtered.map((post) => (
+                    <tr key={post.id} className="hover:bg-slate-50">
+                      <td className="py-3.5 px-4 max-w-md">
+                        <div className="font-medium text-slate-900 break-words">{post.topic}</div>
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          {post.niche} · {post.sources?.length ?? 0} sources
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-600 capitalize whitespace-nowrap">
+                        {post.sourceMode}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <StatusLabel status={post.status} />
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs break-words">
+                        {(post.publishResults?.length ?? 0) === 0
+                          ? 'Not dispatched'
+                          : post.publishResults
+                              .map(
+                                (r) =>
+                                  `${PLATFORM_META[r.platform]?.shortName ?? r.platform} (${r.status})`
+                              )
+                              .join(' · ')}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                        {formatShortTime(post.createdAt)}
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectPost(post)}
+                            className="px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors"
+                          >
+                            Open
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === post.id}
+                            onClick={() => handleDelete(post.id)}
+                            aria-label={`Delete ${post.topic}`}
+                            className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40 rounded-lg"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>
@@ -200,9 +280,9 @@ export function ActivityLogsView({ logs }: { logs: ActivityLog[] }) {
   }, [logs, statusFilter]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-fit">
           {(['all', 'success', 'warning', 'error'] as const).map((key) => (
             <button
               key={key}
@@ -225,7 +305,7 @@ export function ActivityLogsView({ logs }: { logs: ActivityLog[] }) {
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {filtered.length === 0 ? (
-          <div className="p-12 text-center">
+          <div className="p-8 sm:p-12 text-center">
             <Clock className="w-7 h-7 text-slate-400 mx-auto" />
             <p className="mt-2.5 text-sm font-medium text-slate-900">No logs recorded yet</p>
             <p className="mt-1 text-xs text-slate-500">
@@ -233,60 +313,113 @@ export function ActivityLogsView({ logs }: { logs: ActivityLog[] }) {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                  <th className="py-3 px-4">Timestamp</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Type</th>
-                  <th className="py-3 px-4">Target</th>
-                  <th className="py-3 px-4">Details</th>
-                  <th className="py-3 px-4 text-right">HTTP / Quota</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {filtered.map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4 text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
+          <>
+            {/* Mobile Stacked Cards */}
+            <div className="md:hidden divide-y divide-slate-200 text-xs">
+              {filtered.map((log) => (
+                <div key={log.id} className="p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {log.status === 'success' ? (
+                      <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Success</span>
+                      </span>
+                    ) : log.status === 'warning' ? (
+                      <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>Warning</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-medium text-red-700">
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        <span>Error</span>
+                      </span>
+                    )}
+                    <span className="font-mono tabular-nums text-slate-500">
                       {formatShortTime(log.createdAt)}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      {log.status === 'success' ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Success</span>
-                        </span>
-                      ) : log.status === 'warning' ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>Warning</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700">
-                          <AlertCircle className="w-3.5 h-3.5" />
-                          <span>Error</span>
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-700 capitalize whitespace-nowrap">
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
+                    <span className="capitalize text-slate-800 font-medium">
                       {log.type.replace('_', ' ')}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-700 capitalize whitespace-nowrap">
-                      {log.platform}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-700 max-w-lg">{log.message}</td>
-                    <td className="py-3 px-4 text-xs font-mono tabular-nums text-right text-slate-500 whitespace-nowrap">
-                      {log.httpStatus ? `HTTP ${log.httpStatus}` : '—'}
-                      {typeof log.rateLimitRemaining === 'number'
-                        ? ` · rem ${log.rateLimitRemaining}`
-                        : ''}
-                    </td>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="capitalize">{log.platform}</span>
+                    {log.httpStatus && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">
+                          HTTP {log.httpStatus}
+                          {typeof log.rateLimitRemaining === 'number'
+                            ? ` · rem ${log.rateLimitRemaining}`
+                            : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="text-slate-700 break-words leading-relaxed">{log.message}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                    <th className="py-3 px-4">Timestamp</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Type</th>
+                    <th className="py-3 px-4">Target</th>
+                    <th className="py-3 px-4">Details</th>
+                    <th className="py-3 px-4 text-right">HTTP / Quota</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-sm">
+                  {filtered.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4 text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                        {formatShortTime(log.createdAt)}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {log.status === 'success' ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Success</span>
+                          </span>
+                        ) : log.status === 'warning' ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Warning</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>Error</span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 capitalize whitespace-nowrap">
+                        {log.type.replace('_', ' ')}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 capitalize whitespace-nowrap">
+                        {log.platform}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 max-w-lg break-words">
+                        {log.message}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-mono tabular-nums text-right text-slate-500 whitespace-nowrap">
+                        {log.httpStatus ? `HTTP ${log.httpStatus}` : '—'}
+                        {typeof log.rateLimitRemaining === 'number'
+                          ? ` · rem ${log.rateLimitRemaining}`
+                          : ''}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

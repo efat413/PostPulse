@@ -1,21 +1,42 @@
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
-import { formatShortTime } from '../../lib/api';
-import type { AdminBackendOverview } from '../../types';
+import { Activity, AlertCircle, CheckCircle2, Database, Search } from 'lucide-react';
+import { api, ApiError, formatShortTime } from '../../lib/api';
+import type { AdminBackendOverview, SystemKeyPingItem } from '../../types';
 
 type SystemSubView = 'database' | 'runtime' | 'routes';
 type TableName = 'posts' | 'users' | 'connections' | 'schedules' | 'logs';
 
 interface AdminSystemSectionProps {
   overview: AdminBackendOverview;
+  adminToken: string | null;
 }
 
-export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
+export function AdminSystemSection({ overview, adminToken }: AdminSystemSectionProps) {
   const [subView, setSubView] = useState<SystemSubView>('database');
   const [selectedTable, setSelectedTable] = useState<TableName>('posts');
   const [tableSearch, setTableSearch] = useState('');
+  const [pingBusy, setPingBusy] = useState(false);
+  const [pingItems, setPingItems] = useState<SystemKeyPingItem[] | null>(null);
+  const [pingCheckedAt, setPingCheckedAt] = useState<string | null>(null);
+  const [pingError, setPingError] = useState<string | null>(null);
+
+  async function handlePingSystemKeys() {
+    if (!adminToken) return;
+    setPingBusy(true);
+    setPingError(null);
+    try {
+      const res = await api.pingAdminKeys(adminToken);
+      setPingItems(res.items);
+      setPingCheckedAt(res.checkedAt);
+    } catch (err) {
+      setPingError(err instanceof ApiError ? err.message : 'Unable to run API key ping test.');
+    } finally {
+      setPingBusy(false);
+    }
+  }
 
   const q = tableSearch.trim().toLowerCase();
+  const db = overview.runtime.database;
 
   const filteredPosts = useMemo(
     () =>
@@ -74,9 +95,9 @@ export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
   );
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
+    <div className="space-y-5 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-full sm:w-fit max-w-full">
           {(
             [
               { id: 'database', label: 'Data Explorer' },
@@ -99,15 +120,15 @@ export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
           ))}
         </div>
 
-        <span className="text-xs text-slate-500">
+        <span className="text-xs text-slate-500 break-words">
           Sanitized view · user passwords and sensitive tokens hidden
         </span>
       </div>
 
       {subView === 'database' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto w-fit max-w-full">
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-fit max-w-full">
               {(['posts', 'users', 'connections', 'schedules', 'logs'] as const).map((tbl) => (
                 <button
                   key={tbl}
@@ -136,7 +157,120 @@ export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Card Layouts */}
+          <div className="md:hidden divide-y divide-slate-200 text-xs">
+            {selectedTable === 'users' &&
+              (filteredUsers.length === 0 ? (
+                <div className="py-8 px-4 text-center text-slate-500">No matching user records.</div>
+              ) : (
+                filteredUsers.map((u) => (
+                  <div key={u.id} className="p-4 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-slate-900 break-words">{u.displayName}</span>
+                      <span className="capitalize font-medium text-slate-700 shrink-0">
+                        {u.approvalStatus}
+                      </span>
+                    </div>
+                    <div className="font-mono text-slate-600 break-all">{u.email}</div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-500 font-mono">
+                      <span>{u.role ?? 'member'}</span>
+                      <span>·</span>
+                      <span className="break-all">{u.id}</span>
+                      <span>·</span>
+                      <span>{formatShortTime(u.createdAt)}</span>
+                    </div>
+                  </div>
+                ))
+              ))}
+
+            {selectedTable === 'connections' &&
+              (filteredConnections.length === 0 ? (
+                <div className="py-8 px-4 text-center text-slate-500">
+                  No matching connections found.
+                </div>
+              ) : (
+                filteredConnections.map((c) => (
+                  <div key={c.id} className="p-4 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold capitalize text-slate-900">
+                        {c.platform} (#{c.priority})
+                      </span>
+                      <span className="text-slate-700 shrink-0">
+                        {c.enabled ? 'Enabled' : 'Disabled'}
+                      </span>
+                    </div>
+                    <div className="text-slate-800 break-words">{c.accountLabel}</div>
+                    <div className="font-mono text-slate-500 break-all">
+                      {c.maskedHint} · User: {c.userId}
+                    </div>
+                  </div>
+                ))
+              ))}
+
+            {selectedTable === 'posts' &&
+              (filteredPosts.length === 0 ? (
+                <div className="py-8 px-4 text-center text-slate-500">No matching posts found.</div>
+              ) : (
+                filteredPosts.map((p) => (
+                  <div key={p.id} className="p-4 space-y-1.5">
+                    <div className="font-medium text-slate-900 break-words">{p.topic}</div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
+                      <span>{p.niche}</span>
+                      <span>·</span>
+                      <span className="capitalize text-slate-700">{p.status}</span>
+                      <span>·</span>
+                      <span className="font-mono">{p.sourcesCount} sources</span>
+                      <span>·</span>
+                      <span className="font-mono">{formatShortTime(p.createdAt)}</span>
+                    </div>
+                  </div>
+                ))
+              ))}
+
+            {selectedTable === 'schedules' &&
+              (filteredSchedules.length === 0 ? (
+                <div className="py-8 px-4 text-center text-slate-500">
+                  No matching schedules found.
+                </div>
+              ) : (
+                filteredSchedules.map((s) => (
+                  <div key={s.id} className="p-4 space-y-1.5">
+                    <div className="font-medium text-slate-900 break-words">{s.name}</div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
+                      <span>{s.niche}</span>
+                      <span>·</span>
+                      <span className="font-mono">{s.postsPerDay}/day</span>
+                      <span>·</span>
+                      <span className="font-mono">{s.totalRuns} runs</span>
+                      <span>·</span>
+                      <span className="font-mono">Next {formatShortTime(s.nextRunAt)}</span>
+                    </div>
+                  </div>
+                ))
+              ))}
+
+            {selectedTable === 'logs' &&
+              (filteredLogs.length === 0 ? (
+                <div className="py-8 px-4 text-center text-slate-500">
+                  No matching activity logs found.
+                </div>
+              ) : (
+                filteredLogs.map((l) => (
+                  <div key={l.id} className="p-4 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500">
+                      <span className="capitalize font-medium text-slate-800">
+                        {l.type} · {l.platform}
+                      </span>
+                      <span className="font-mono">{formatShortTime(l.createdAt)}</span>
+                    </div>
+                    <div className="text-slate-700 break-words">{l.message}</div>
+                  </div>
+                ))
+              ))}
+          </div>
+
+          {/* Desktop Tables */}
+          <div className="hidden md:block overflow-x-auto">
             {selectedTable === 'users' && (
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -333,34 +467,180 @@ export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
 
       {subView === 'runtime' && (
         <div className="grid md:grid-cols-2 gap-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          {/* Live API Key & D1 Ping Diagnostics Card */}
+          <div className="md:col-span-2 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>Live API Key &amp; Cloudflare D1 Ping Test</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 break-words">
+                  Verify live connectivity and response latency for Cloudflare D1, Gemini API keys,
+                  and stock photo APIs.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pingBusy || !adminToken}
+                onClick={handlePingSystemKeys}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Activity className={`w-3.5 h-3.5 ${pingBusy ? 'animate-pulse' : ''}`} />
+                <span>{pingBusy ? 'Pinging Keys...' : 'Run Ping Test'}</span>
+              </button>
+            </div>
+
+            {pingError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 break-words">
+                {pingError}
+              </div>
+            )}
+
+            {pingItems && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                {pingCheckedAt && (
+                  <div className="text-[11px] font-mono text-slate-500">
+                    Last checked: {formatShortTime(pingCheckedAt)}
+                  </div>
+                )}
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  {pingItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`p-3 rounded-lg border text-xs space-y-1 min-w-0 ${
+                        item.ok
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                          : item.configured
+                            ? 'bg-red-50/70 border-red-200 text-red-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold break-words">{item.label}</span>
+                        <span className="font-mono text-[11px] shrink-0 tabular-nums">
+                          {item.ok
+                            ? `OK · ${item.latencyMs}ms`
+                            : item.configured
+                              ? `FAIL${item.httpStatus ? ` · HTTP ${item.httpStatus}` : ''}`
+                              : 'Unset'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed break-words opacity-90">
+                        {item.message}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Cloudflare D1 Database Status Card */}
+          <div className="md:col-span-2 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-blue-600 shrink-0" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Cloudflare D1 Database (Exclusive Persistence)
+                </h3>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-mono font-medium ${
+                  db?.connected
+                    ? 'text-emerald-700'
+                    : db?.configured
+                      ? 'text-red-700'
+                      : 'text-amber-700'
+                }`}
+              >
+                {db?.connected ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Connected to Cloudflare D1</span>
+                  </>
+                ) : db?.configured ? (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>D1 Connection Error</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>Memory Fallback (D1 Secrets Unset)</span>
+                  </>
+                )}
+              </span>
+            </div>
+
+            <dl className="divide-y divide-slate-200 text-xs border-t border-slate-200">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                <dt className="text-slate-500">CLOUDFLARE_D1_DATABASE_NAME</dt>
+                <dd className="font-mono text-slate-900 break-all">
+                  {db?.databaseName || 'Not set'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                <dt className="text-slate-500">Resolved D1 Database ID</dt>
+                <dd className="font-mono text-slate-900 break-all">
+                  {db?.databaseIdHint || 'Pending D1 configuration'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                <dt className="text-slate-500">Storage Mode</dt>
+                <dd className="font-mono text-slate-900">
+                  {db?.mode === 'cloudflare-d1'
+                    ? 'cloudflare-d1 (HTTP SQL API)'
+                    : 'memory-fallback (ephemeral)'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                <dt className="text-slate-500">Last D1 Sync</dt>
+                <dd className="font-mono text-slate-900">
+                  {db?.lastSyncedAt ? formatShortTime(db.lastSyncedAt) : 'Not yet synced'}
+                </dd>
+              </div>
+              {db?.lastError && (
+                <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                  <dt className="text-red-600 font-medium">Last D1 Error</dt>
+                  <dd className="font-mono text-red-700 break-words">{db.lastError}</dd>
+                </div>
+              )}
+            </dl>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-3 min-w-0">
             <h3 className="text-sm font-semibold text-slate-900">Server &amp; Security Spec</h3>
             <dl className="divide-y divide-slate-200 text-xs">
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">Node.js Runtime</dt>
                 <dd className="font-mono text-slate-900">{overview.runtime.nodeVersion}</dd>
               </div>
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">Server Uptime</dt>
                 <dd className="font-mono tabular-nums text-slate-900">
                   {overview.runtime.uptimeSeconds}s
                 </dd>
               </div>
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">Password Hashing</dt>
-                <dd className="font-mono text-slate-900">{overview.runtime.passwordHashing}</dd>
+                <dd className="font-mono text-slate-900 break-words">
+                  {overview.runtime.passwordHashing}
+                </dd>
               </div>
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">Session Tokens</dt>
-                <dd className="font-mono text-slate-900">{overview.runtime.sessionSigning}</dd>
+                <dd className="font-mono text-slate-900 break-words">
+                  {overview.runtime.sessionSigning}
+                </dd>
               </div>
             </dl>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-3 min-w-0">
             <h3 className="text-sm font-semibold text-slate-900">Environment Secret Readiness</h3>
             <dl className="divide-y divide-slate-200 text-xs">
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">Gemini Failover Key Pool</dt>
                 <dd
                   className={`font-mono font-medium ${
@@ -372,19 +652,19 @@ export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
                     : 'Missing (configure in Secrets)'}
                 </dd>
               </div>
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">ENCRYPTION_KEY</dt>
                 <dd className="font-mono text-slate-900">
                   {overview.runtime.envStatus.encryptionKeyMode}
                 </dd>
               </div>
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">SESSION_SECRET</dt>
                 <dd className="font-mono text-slate-900">
                   {overview.runtime.envStatus.sessionSecretMode}
                 </dd>
               </div>
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">CRON_SECRET</dt>
                 <dd className="font-mono text-slate-900">
                   {overview.runtime.envStatus.cronSecretConfigured
@@ -392,7 +672,7 @@ export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
                     : 'unset (optional)'}
                 </dd>
               </div>
-              <div className="py-2.5 flex justify-between gap-4">
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">ADMIN_EMAIL &amp; ADMIN_PASSCODE</dt>
                 <dd className="font-mono text-slate-900">
                   {overview.runtime.envStatus.adminPasscodeMode}
@@ -405,12 +685,28 @@ export function AdminSystemSection({ overview }: AdminSystemSectionProps) {
 
       {subView === 'routes' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200">
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-200">
             <h3 className="text-sm font-semibold text-slate-900">
               Registered Express Backend Endpoints ({overview.routes.length})
             </h3>
           </div>
-          <div className="overflow-x-auto">
+
+          {/* Mobile Cards */}
+          <div className="md:hidden divide-y divide-slate-200 text-xs">
+            {overview.routes.map((r) => (
+              <div key={`${r.method}-${r.path}`} className="p-4 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-semibold text-blue-700">{r.method}</span>
+                  <span className="font-mono text-slate-900 break-all">{r.path}</span>
+                </div>
+                <div className="text-slate-700 font-medium">{r.auth}</div>
+                <div className="text-slate-600 break-words">{r.purpose}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">

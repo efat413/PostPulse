@@ -38,6 +38,51 @@ export function getConfiguredGeminiKeys(): string[] {
   return Array.from(new Set(candidates));
 }
 
+export async function pingConfiguredGeminiKeys(): Promise<
+  Array<{
+    slot: number;
+    ok: boolean;
+    latencyMs: number;
+    message: string;
+    checkedAt: string;
+  }>
+> {
+  const keys = getConfiguredGeminiKeys();
+  const checkedAt = new Date().toISOString();
+
+  return Promise.all(
+    keys.map(async (key, idx) => {
+      const slot = idx + 1;
+      const startedAt = Date.now();
+      try {
+        const ai = createGeminiClient(key);
+        const pager = await Promise.race([
+          ai.models.list({ config: { pageSize: 1 } }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Gemini API ping timed out after 12s.')), 12000)
+          ),
+        ]);
+        const firstModel = pager.page?.[0]?.name || 'gemini';
+        return {
+          slot,
+          ok: true,
+          latencyMs: Math.max(1, Date.now() - startedAt),
+          message: `Ping OK — Gemini API key slot #${slot} responded (${firstModel}).`,
+          checkedAt,
+        };
+      } catch (err) {
+        return {
+          slot,
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - startedAt),
+          message: err instanceof Error ? err.message : `Gemini API key slot #${slot} failed.`,
+          checkedAt,
+        };
+      }
+    })
+  );
+}
+
 function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
@@ -273,8 +318,20 @@ Output requirements:
 
   allFailoverNotes.push(...stage2.failoverNotes);
 
-  const rawJson = (stage2.result.text ?? '').trim();
-  const parsed = JSON.parse(rawJson) as GeneratedContentBundle & { chosenTopic?: string };
+  const rawJson = (stage2.result.text ?? '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!rawJson) {
+    throw new Error('Gemini returned an empty synthesis payload.');
+  }
+  let parsed: GeneratedContentBundle & { chosenTopic?: string };
+  try {
+    parsed = JSON.parse(rawJson) as GeneratedContentBundle & { chosenTopic?: string };
+  } catch {
+    throw new Error('Gemini returned malformed JSON during content synthesis. Please try again.');
+  }
 
   const chosenTopic = (customTopic || parsed.chosenTopic || parsed.seoTitle || niche).slice(0, 140);
   const cleanSearchQuery = (parsed.imageSearchQuery || chosenTopic).trim().slice(0, 100);

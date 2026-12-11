@@ -149,6 +149,11 @@ export interface SiteWorkflowStep {
   description: string;
 }
 
+export interface SiteFaqItem {
+  question: string;
+  answer: string;
+}
+
 export interface SiteConfig {
   appName: string;
   navFeaturesLabel: string;
@@ -172,9 +177,54 @@ export interface SiteConfig {
   architectureKicker: string;
   architectureHeading: string;
   architectureDescription: string;
+  faqKicker: string;
+  faqHeading: string;
+  faqItems: SiteFaqItem[];
   footerTagline: string;
+  copyrightText: string;
+  supportLabel: string;
+  supportEmail: string;
+  supportUrl: string;
+  supportHours: string;
+  supportContent: string;
+  privacyPolicyLabel: string;
+  privacyPolicyContent: string;
+  termsLabel: string;
+  termsContent: string;
+  siteIconDataUrl: string;
+  seoTitle: string;
+  seoDescription: string;
+  seoKeywords: string;
+  canonicalUrl: string;
+  googleSiteVerification: string;
+  bingSiteVerification: string;
+  robotsIndex: boolean;
   niches: string[];
   updatedAt: string;
+}
+
+export interface ConnectionPingResult {
+  ok: boolean;
+  platform: PlatformId;
+  accountId?: string;
+  accountLabel?: string;
+  httpStatus?: number;
+  latencyMs: number;
+  remoteIdentity?: string;
+  message: string;
+  checkedAt: string;
+}
+
+export interface SystemKeyPingItem {
+  id: string;
+  service: 'gemini' | 'd1' | 'pexels' | 'pixabay';
+  label: string;
+  configured: boolean;
+  ok: boolean;
+  httpStatus?: number;
+  latencyMs: number;
+  message: string;
+  checkedAt: string;
 }
 
 export interface AdminStatus {
@@ -192,6 +242,15 @@ export interface AdminBackendOverview {
     sessionSigning: string;
     cronIntervalSeconds: number;
     geminiKeySlotsConfigured: number;
+    database: {
+      configured: boolean;
+      connected: boolean;
+      mode: 'cloudflare-d1' | 'memory-fallback';
+      databaseName: string | null;
+      databaseIdHint: string | null;
+      lastSyncedAt: string | null;
+      lastError: string | null;
+    };
     envStatus: {
       geminiApiKey: boolean;
       geminiKeySlots: number;

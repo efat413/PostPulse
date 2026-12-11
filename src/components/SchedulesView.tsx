@@ -115,17 +115,17 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
   const intervalHours = (24 / Math.max(1, postsPerDay)).toFixed(1).replace(/\.0$/, '');
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Create Schedule Rule */}
       <form
         onSubmit={handleCreate}
-        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+        className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-5"
       >
         <div className="border-b border-slate-200 pb-4">
           <h2 className="text-base font-semibold text-slate-900">
             New 24-Hour Automated Daily Rule
           </h2>
-          <p className="text-sm text-slate-500 mt-0.5">
+          <p className="text-sm text-slate-500 mt-0.5 break-words">
             Automatically discovers fresh non-duplicate trending sub-topics via Google Search Grounding and dispatches with account failover on an even 24-hour cadence.
           </p>
         </div>
@@ -276,7 +276,7 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
 
       {/* Active Rules Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900">
             Configured Daily Rules ({schedules.length})
           </h3>
@@ -286,7 +286,7 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
         </div>
 
         {schedules.length === 0 ? (
-          <div className="p-10 text-center">
+          <div className="p-8 sm:p-10 text-center">
             <CalendarClock className="w-7 h-7 text-slate-400 mx-auto" />
             <p className="mt-2.5 text-sm font-medium text-slate-900">No automation rules yet</p>
             <p className="mt-1 text-xs text-slate-500">
@@ -304,11 +304,13 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
               return (
                 <div
                   key={sched.id}
-                  className="p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  className="p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
                 >
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <h4 className="text-sm font-semibold text-slate-900">{sched.name}</h4>
+                      <h4 className="text-sm font-semibold text-slate-900 break-words">
+                        {sched.name}
+                      </h4>
                       <span
                         className={`text-xs font-medium ${
                           sched.active ? 'text-emerald-700' : 'text-slate-500'
@@ -341,12 +343,12 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
                       <span>{sched.totalRuns} total runs</span>
                     </div>
                     {sched.customInstruction && (
-                      <div className="text-xs text-slate-600">
+                      <div className="text-xs text-slate-600 break-words">
                         AI Instruction: {sched.customInstruction}
                       </div>
                     )}
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 tabular-nums">
-                      <span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
+                      <span className="break-words">
                         Channels:{' '}
                         {sched.targetPlatforms
                           .map((p) => PLATFORM_META[p]?.shortName ?? p)
@@ -362,13 +364,13 @@ export function SchedulesView({ token, niches, schedules, onRefresh }: Schedules
                       )}
                     </div>
                     {sched.recentTopics.length > 0 && (
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-slate-500 break-words">
                         Recent topics avoided for uniqueness: {sched.recentTopics.slice(0, 3).join(' · ')}
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       disabled={isRunning}

@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Database,
   KeyRound,
   LayoutDashboard,
   Link2,
@@ -42,17 +43,19 @@ export function AdminOverviewSection({
   ).length;
   const activeSchedulesCount = overview.tables.schedules.filter((s) => s.active).length;
 
+  const db = overview.runtime.database;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* 4-Column Hairline KPI Summary Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+      <div className="border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 overflow-hidden">
         <button
           type="button"
           onClick={() => onNavigateTab('members')}
-          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
         >
           <div className="text-xs font-medium text-slate-500">Pending Approvals</div>
-          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
             <span
               className={`text-2xl font-semibold font-mono tabular-nums ${
                 overview.counts.pendingUsers > 0 ? 'text-amber-700' : 'text-slate-900'
@@ -60,7 +63,7 @@ export function AdminOverviewSection({
             >
               {overview.counts.pendingUsers}
             </span>
-            <span className="text-xs text-slate-500 whitespace-nowrap">
+            <span className="text-xs text-slate-500">
               {overview.counts.users} total accounts
             </span>
           </div>
@@ -69,28 +72,28 @@ export function AdminOverviewSection({
         <button
           type="button"
           onClick={() => onNavigateTab('members')}
-          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
         >
           <div className="text-xs font-medium text-slate-500">Approved Members</div>
-          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
               {approvedMembersCount}
             </span>
-            <span className="text-xs text-slate-500 whitespace-nowrap">Active access</span>
+            <span className="text-xs text-slate-500">Active access</span>
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateTab('system')}
-          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
         >
           <div className="text-xs font-medium text-slate-500">Posts &amp; Rules</div>
-          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
               {overview.counts.posts}
             </span>
-            <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
               {activeSchedulesCount} active rules
             </span>
           </div>
@@ -99,10 +102,10 @@ export function AdminOverviewSection({
         <button
           type="button"
           onClick={() => onNavigateTab('system')}
-          className="p-5 text-left hover:bg-slate-50/70 transition-colors"
+          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
         >
           <div className="text-xs font-medium text-slate-500">AI Failover Keys</div>
-          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
             <span
               className={`text-2xl font-semibold font-mono tabular-nums ${
                 overview.runtime.geminiKeySlotsConfigured > 0
@@ -112,7 +115,7 @@ export function AdminOverviewSection({
             >
               {overview.runtime.geminiKeySlotsConfigured}
             </span>
-            <span className="text-xs text-slate-500 whitespace-nowrap">
+            <span className="text-xs text-slate-500">
               {overview.siteConfig.niches.length} niches live
             </span>
           </div>
@@ -121,12 +124,12 @@ export function AdminOverviewSection({
 
       {/* Priority Member Approval Queue */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
             <h3 className="text-sm font-semibold text-slate-900">
               Pending Registration Queue
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 break-words">
               Approve or decline new member accounts directly from here without switching tabs.
             </p>
           </div>
@@ -141,10 +144,12 @@ export function AdminOverviewSection({
         </div>
 
         {pendingUsersList.length === 0 ? (
-          <div className="px-6 py-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>All registered accounts have been reviewed. No pending approvals right now.</span>
+          <div className="px-4 sm:px-6 py-6 sm:py-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
+              <span className="break-words">
+                All registered accounts have been reviewed. No pending approvals right now.
+              </span>
             </div>
             <button
               type="button"
@@ -161,17 +166,17 @@ export function AdminOverviewSection({
               return (
                 <div
                   key={u.id}
-                  className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/70"
+                  className="px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-medium text-slate-900 truncate">
+                    <div className="text-sm font-medium text-slate-900 break-words">
                       {u.displayName}
                     </div>
-                    <div className="text-xs text-slate-500 font-mono truncate">
+                    <div className="text-xs text-slate-500 font-mono break-all">
                       {u.email} · Requested {formatShortTime(u.createdAt)}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       disabled={isRowBusy}
@@ -200,7 +205,7 @@ export function AdminOverviewSection({
 
       {/* Quick Maintenance Shortcuts + System Status */}
       <div className="grid lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-5">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col justify-between gap-5 min-w-0">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Quick Maintenance Actions</h3>
             <p className="text-xs text-slate-500 mt-1">
@@ -215,13 +220,13 @@ export function AdminOverviewSection({
                   onClick={onOpenWorkspace}
                   className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
                 >
-                  <div className="flex items-center gap-3">
-                    <LayoutDashboard className="w-4 h-4 text-blue-600 shrink-0" />
-                    <div>
-                      <div className="text-xs font-semibold text-slate-900">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <LayoutDashboard className="w-4 h-4 text-blue-600 shrink-0 mt-0.5 sm:mt-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 break-words">
                         {launchingWorkspace ? 'Opening Publishing Studio...' : 'Open Publishing Studio'}
                       </div>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-slate-500 break-words">
                         Connect your own social accounts, generate posts, and schedule cron rules
                       </div>
                     </div>
@@ -235,13 +240,13 @@ export function AdminOverviewSection({
                 onClick={() => onNavigateTab('cms')}
                 className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
               >
-                <div className="flex items-center gap-3">
-                  <SlidersHorizontal className="w-4 h-4 text-slate-700 shrink-0" />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <SlidersHorizontal className="w-4 h-4 text-slate-700 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 break-words">
                       Edit Website Copy &amp; Topic Niches
                     </div>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-slate-500 break-words">
                       {overview.siteConfig.niches.length} active niches · Brand, Hero, Features &amp; Navigation
                     </div>
                   </div>
@@ -254,13 +259,13 @@ export function AdminOverviewSection({
                 onClick={() => onNavigateTab('members')}
                 className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors"
               >
-                <div className="flex items-center gap-3">
-                  <Users className="w-4 h-4 text-slate-700 shrink-0" />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <Users className="w-4 h-4 text-slate-700 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 break-words">
                       Member Access &amp; Password Resets
                     </div>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-slate-500 break-words">
                       Approve, suspend, or set new temporary passwords for members
                     </div>
                   </div>
@@ -271,12 +276,12 @@ export function AdminOverviewSection({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-900">Runtime &amp; Platform Summary</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Live operational health across environment keys and connected accounts.
+              <p className="text-xs text-slate-500 mt-0.5 break-words">
+                Live operational health across Cloudflare D1, environment keys, and connected accounts.
               </p>
             </div>
             <button
@@ -289,8 +294,41 @@ export function AdminOverviewSection({
           </div>
 
           <dl className="divide-y divide-slate-200 text-xs border-t border-slate-200">
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-slate-600 flex items-center gap-2">
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
+              <dt className="text-slate-600 flex items-center gap-2 shrink-0">
+                <Database className="w-3.5 h-3.5 text-slate-400" />
+                <span>Cloudflare D1 Database</span>
+              </dt>
+              <dd
+                className={`font-mono font-medium flex items-center gap-1.5 break-words sm:text-right ${
+                  db?.connected
+                    ? 'text-emerald-700'
+                    : db?.configured
+                      ? 'text-red-700'
+                      : 'text-amber-700'
+                }`}
+              >
+                {db?.connected ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{db.databaseName || 'Connected'} (Cloudflare D1)</span>
+                  </>
+                ) : db?.configured ? (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>D1 Error ({db.databaseName || 'Check Secrets'})</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Memory Fallback (Set D1 Secrets)</span>
+                  </>
+                )}
+              </dd>
+            </div>
+
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
+              <dt className="text-slate-600 flex items-center gap-2 shrink-0">
                 <KeyRound className="w-3.5 h-3.5 text-slate-400" />
                 <span>Gemini Failover Key Pool</span>
               </dt>
@@ -305,8 +343,8 @@ export function AdminOverviewSection({
               </dd>
             </div>
 
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-slate-600 flex items-center gap-2">
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
+              <dt className="text-slate-600 flex items-center gap-2 shrink-0">
                 <Link2 className="w-3.5 h-3.5 text-slate-400" />
                 <span>Connected Social Accounts</span>
               </dt>
@@ -315,28 +353,28 @@ export function AdminOverviewSection({
               </dd>
             </div>
 
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-slate-600 flex items-center gap-2">
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
+              <dt className="text-slate-600 flex items-center gap-2 shrink-0">
                 <Server className="w-3.5 h-3.5 text-slate-400" />
                 <span>Persistent Credential Key</span>
               </dt>
               <dd className="font-mono text-slate-900 flex items-center gap-1.5">
                 {overview.runtime.envStatus.encryptionKeyMode === 'env' ? (
                   <>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     <span>Configured (Env)</span>
                   </>
                 ) : (
                   <>
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     <span>Ephemeral Memory</span>
                   </>
                 )}
               </dd>
             </div>
 
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <dt className="text-slate-600 flex items-center gap-2">
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
+              <dt className="text-slate-600 flex items-center gap-2 shrink-0">
                 <Server className="w-3.5 h-3.5 text-slate-400" />
                 <span>Admin Secret Source</span>
               </dt>

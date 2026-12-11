@@ -1,12 +1,18 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   CalendarClock,
   CheckCircle2,
+  Clock,
   CloudUpload,
+  ExternalLink,
   Globe,
+  LifeBuoy,
   Lock,
+  Mail,
+  X,
 } from 'lucide-react';
+import { safeExternalHref } from '../lib/api';
 import { ALL_PLATFORMS, PLATFORM_META, type SiteConfig } from '../types';
 import type { AuthModalTab } from './AuthModal';
 import { AutomationPipelineBox } from './AutomationPipelineBox';
@@ -20,21 +26,40 @@ interface LandingViewProps {
 }
 
 export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
+  const [legalDoc, setLegalDoc] = useState<'privacy' | 'terms' | 'support' | null>(null);
+  const safeSupportUrl = siteConfig.supportUrl ? safeExternalHref(siteConfig.supportUrl) : null;
+
+  useEffect(() => {
+    if (!legalDoc) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLegalDoc(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [legalDoc]);
+
   return (
-    <div className="min-h-screen bg-[#F6F8FB] text-slate-900 flex flex-col">
+    <div className="min-h-screen bg-[#F6F8FB] text-slate-900 flex flex-col overflow-x-hidden">
       {/* Top 3-Zone Navigation Bar */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200">
-        <div className="max-w-7xl mx-auto h-16 px-6 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto h-16 px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Logo Icon on Left + Dynamic App Name Right Beside It */}
-          <a href="#top" className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <BrandLogo className="w-7 h-7 shrink-0" />
-            <span className="text-lg font-bold tracking-tight text-slate-900 font-display whitespace-nowrap">
+          <a href="#top" className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink">
+            <BrandLogo
+              iconUrl={siteConfig.siteIconDataUrl}
+              alt={`${siteConfig.appName} logo`}
+              className="w-7 h-7 shrink-0"
+            />
+            <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 font-display truncate">
               {siteConfig.appName}
             </span>
           </a>
 
           {/* Zone 2: Clean Single-Line Navigation Links */}
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium text-slate-600"
+          >
             <a
               href="#features"
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
@@ -66,7 +91,7 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
             <button
               type="button"
               onClick={() => onOpenAuth('login')}
-              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-3.5 sm:px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {siteConfig.loginButtonLabel}
             </button>
@@ -74,46 +99,46 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </div>
       </header>
 
-      <main id="top" className="flex-1">
+      <main id="top" className="flex-1 min-w-0">
         {/* Bold Hero Section */}
-        <section className="max-w-7xl mx-auto px-6 pt-12 pb-16 lg:pt-20 lg:pb-24">
-          <div className="grid lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-center">
-              <p className="text-sm font-semibold bg-gradient-to-r from-blue-600 via-indigo-600 to-teal-600 bg-clip-text text-transparent">
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-10 pb-14 sm:pt-12 sm:pb-16 lg:pt-20 lg:pb-24">
+          <div className="grid lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center min-w-0">
+              <p className="text-xs sm:text-sm font-semibold bg-gradient-to-r from-blue-600 via-indigo-600 to-teal-600 bg-clip-text text-transparent break-words">
                 {siteConfig.heroKicker}
               </p>
 
-              <h1 className="mt-3 text-4xl sm:text-5xl font-bold tracking-tight leading-[1.08] text-balance bg-gradient-to-r from-blue-700 via-violet-600 to-teal-600 bg-clip-text text-transparent">
+              <h1 className="mt-3 pb-1 text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-[1.15] text-balance break-words bg-gradient-to-r from-blue-700 via-violet-600 to-teal-600 bg-clip-text text-transparent">
                 {siteConfig.heroHeadline}
               </h1>
 
-              <p className="mt-5 text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
+              <p className="mt-4 sm:mt-5 text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-xl break-words">
                 {siteConfig.heroSubtitle}
               </p>
 
-              <div className="mt-8 flex flex-wrap items-center gap-3">
+              <div className="mt-7 sm:mt-8 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={() => onOpenAuth('login')}
-                  className="px-6 py-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:via-indigo-700 hover:to-violet-700 text-white text-sm font-medium rounded-lg transition-all inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                  className="px-5 sm:px-6 py-3 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:from-blue-700 hover:via-indigo-700 hover:to-violet-700 text-white text-sm font-medium rounded-lg transition-all inline-flex items-center gap-2 whitespace-nowrap shrink-0"
                 >
                   <span>{siteConfig.heroPrimaryCta}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="mt-9 pt-6 border-t border-slate-200 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+              <div className="mt-8 sm:mt-9 pt-6 border-t border-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500">
                 {siteConfig.heroHighlights.map((item, idx) => (
                   <React.Fragment key={idx}>
                     {idx > 0 && <span aria-hidden="true">·</span>}
-                    <span>{item}</span>
+                    <span className="break-words">{item}</span>
                   </React.Fragment>
                 ))}
               </div>
             </div>
 
-            <div className="lg:col-span-6 flex">
-              <div className="w-full">
+            <div className="lg:col-span-6 flex min-w-0">
+              <div className="w-full min-w-0">
                 <HeroAutomationVisual />
               </div>
             </div>
@@ -121,16 +146,16 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </section>
 
         {/* Features Bento Grid */}
-        <section id="features" className="bg-white border-y border-slate-200 py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-6">
+        <section id="features" className="bg-white border-y border-slate-200 py-14 sm:py-16 lg:py-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6">
             <div className="max-w-2xl">
               <p className="text-sm font-semibold text-blue-600">{siteConfig.featuresKicker}</p>
-              <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance">
+              <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance break-words">
                 {siteConfig.featuresHeading}
               </h2>
             </div>
 
-            <div className="mt-10 grid lg:grid-cols-3 gap-6">
+            <div className="mt-8 sm:mt-10 grid lg:grid-cols-3 gap-5 sm:gap-6">
               {siteConfig.featureCards.map((card, index) => {
                 const isWide = index === 0 || index === 3;
                 const Icon =
@@ -147,19 +172,21 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                     key={index}
                     className={`${
                       isWide ? 'lg:col-span-2' : ''
-                    } bg-[#F6F8FB] border border-slate-200 rounded-xl p-7 flex flex-col justify-between gap-4`}
+                    } min-w-0 bg-[#F6F8FB] border border-slate-200 rounded-xl p-5 sm:p-7 flex flex-col justify-between gap-4`}
                   >
-                    <div>
-                      <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                        <span>{card.kicker}</span>
-                        <Icon className="w-4 h-4 text-blue-600" />
+                    <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+                        <span className="break-words">{card.kicker}</span>
+                        <Icon className="w-4 h-4 text-blue-600 shrink-0" />
                       </div>
-                      <h3 className="mt-3 text-lg font-semibold text-slate-900">{card.title}</h3>
-                      <p className="mt-2 text-sm text-slate-600 leading-relaxed max-w-2xl">
+                      <h3 className="mt-3 text-base sm:text-lg font-semibold text-slate-900 break-words">
+                        {card.title}
+                      </h3>
+                      <p className="mt-2 text-sm text-slate-600 leading-relaxed max-w-2xl break-words">
                         {card.description}
                       </p>
                     </div>
-                    <div className="text-xs text-slate-500 pt-2 border-t border-slate-200">
+                    <div className="text-xs text-slate-500 pt-2 border-t border-slate-200 break-words">
                       {card.footer}
                     </div>
                   </div>
@@ -170,25 +197,27 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </section>
 
         {/* Workflow Mechanism Section */}
-        <section id="workflow" className="max-w-7xl mx-auto px-6 py-16 lg:py-20">
+        <section id="workflow" className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-16 lg:py-20">
           <div className="max-w-2xl">
             <p className="text-sm font-semibold text-blue-600">{siteConfig.workflowKicker}</p>
-            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 break-words">
               {siteConfig.workflowHeading}
             </h2>
           </div>
 
-          <div className="mt-10 grid md:grid-cols-3 gap-6">
+          <div className="mt-8 sm:mt-10 grid md:grid-cols-3 gap-5 sm:gap-6">
             {siteConfig.workflowSteps.map((step, idx) => (
               <div
                 key={idx}
-                className="bg-white border border-slate-200 rounded-xl p-6 space-y-2.5"
+                className="min-w-0 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-2.5"
               >
                 <div className="text-xs font-mono text-blue-600 font-semibold">
                   {step.stepLabel}
                 </div>
-                <h3 className="text-base font-semibold text-slate-900">{step.title}</h3>
-                <p className="text-sm text-slate-600 leading-relaxed">{step.description}</p>
+                <h3 className="text-base font-semibold text-slate-900 break-words">{step.title}</h3>
+                <p className="text-sm text-slate-600 leading-relaxed break-words">
+                  {step.description}
+                </p>
               </div>
             ))}
           </div>
@@ -199,33 +228,35 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </section>
 
         {/* Supported Channels (All 10 Platforms) */}
-        <section id="channels" className="bg-white border-y border-slate-200 py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-6">
+        <section id="channels" className="bg-white border-y border-slate-200 py-14 sm:py-16 lg:py-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6">
             <div className="max-w-2xl">
               <p className="text-sm font-semibold text-blue-600">{siteConfig.channelsKicker}</p>
-              <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+              <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 break-words">
                 {siteConfig.channelsHeading}
               </h2>
             </div>
 
-            <div className="mt-10 grid sm:grid-cols-2 lg:grid-cols-5 gap-5">
+            <div className="mt-8 sm:mt-10 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 sm:gap-5">
               {ALL_PLATFORMS.map((pid) => {
                 const meta = PLATFORM_META[pid];
                 return (
                   <div
                     key={pid}
-                    className="bg-[#F6F8FB] border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
+                    className="min-w-0 bg-[#F6F8FB] border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-900">
                         <PlatformIcon platform={pid} className="w-4 h-4" />
                       </div>
-                      <h3 className="mt-3.5 text-sm font-semibold text-slate-900">{meta.name}</h3>
-                      <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                      <h3 className="mt-3.5 text-sm font-semibold text-slate-900 break-words">
+                        {meta.name}
+                      </h3>
+                      <p className="mt-1.5 text-xs text-slate-600 leading-relaxed break-words">
                         {meta.description}
                       </p>
                     </div>
-                    <div className="pt-2.5 border-t border-slate-200 text-[11px] font-mono text-slate-500">
+                    <div className="pt-2.5 border-t border-slate-200 text-[11px] font-mono text-slate-500 break-words">
                       {meta.specLabel}
                     </div>
                   </div>
@@ -236,17 +267,17 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
         </section>
 
         {/* Architecture & Dynamic CMS Callout */}
-        <section id="architecture" className="max-w-7xl mx-auto px-6 py-16 lg:py-20">
-          <div className="bg-white border border-slate-200 rounded-2xl p-8 lg:p-10 grid lg:grid-cols-12 gap-8 items-center">
-            <div className="lg:col-span-8 space-y-3">
+        <section id="architecture" className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-16 lg:py-20">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 lg:p-10 grid lg:grid-cols-12 gap-6 sm:gap-8 items-center">
+            <div className="lg:col-span-8 space-y-3 min-w-0">
               <div className="flex items-center gap-2 text-xs font-semibold text-blue-600">
-                <CloudUpload className="w-4 h-4" />
-                <span>{siteConfig.architectureKicker}</span>
+                <CloudUpload className="w-4 h-4 shrink-0" />
+                <span className="break-words">{siteConfig.architectureKicker}</span>
               </div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 break-words">
                 {siteConfig.architectureHeading}
               </h2>
-              <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
+              <p className="text-sm text-slate-600 leading-relaxed max-w-2xl break-words">
                 {siteConfig.architectureDescription}
               </p>
             </div>
@@ -262,41 +293,236 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
             </div>
           </div>
         </section>
+
+        {/* Frequently Asked Questions (Synced with Schema.org FAQPage) */}
+        {(siteConfig.faqItems?.length ?? 0) > 0 && (
+          <section
+            id="faq"
+            aria-labelledby="faq-section-heading"
+            className="bg-white border-t border-slate-200 py-14 sm:py-16 lg:py-20"
+          >
+            <div className="max-w-7xl mx-auto px-4 sm:px-6">
+              <div className="max-w-2xl">
+                <p className="text-sm font-semibold text-blue-600 break-words">
+                  {siteConfig.faqKicker}
+                </p>
+                <h2
+                  id="faq-section-heading"
+                  className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 break-words"
+                >
+                  {siteConfig.faqHeading}
+                </h2>
+              </div>
+
+              <div className="mt-8 sm:mt-10 grid md:grid-cols-2 gap-5 sm:gap-6">
+                {siteConfig.faqItems.map((item, idx) => (
+                  <article
+                    key={idx}
+                    className="min-w-0 bg-[#F6F8FB] border border-slate-200 rounded-xl p-5 sm:p-6 space-y-2"
+                  >
+                    <h3 className="text-base font-semibold text-slate-900 break-words">
+                      {item.question}
+                    </h3>
+                    <p className="text-sm text-slate-600 leading-relaxed break-words">
+                      {item.answer}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
       </main>
 
       {/* Quiet Editorial Footer */}
       <footer className="bg-white border-t border-slate-200">
-        <div className="max-w-7xl mx-auto px-6 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2.5">
-              <BrandLogo className="w-6 h-6" />
-              <span className="text-base font-bold tracking-tight text-slate-900 font-display">
-                {siteConfig.appName}
-              </span>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex items-center gap-2.5">
+                <BrandLogo
+                  iconUrl={siteConfig.siteIconDataUrl}
+                  alt={`${siteConfig.appName} logo`}
+                  className="w-6 h-6 shrink-0"
+                />
+                <span className="text-base font-bold tracking-tight text-slate-900 font-display break-words">
+                  {siteConfig.appName}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 break-words">{siteConfig.footerTagline}</p>
             </div>
-            <p className="text-xs text-slate-500">{siteConfig.footerTagline}</p>
+
+            <div className="flex flex-wrap items-center gap-4 sm:gap-6 text-xs font-medium text-slate-600">
+              <a href="#features" className="hover:text-slate-900 transition-colors whitespace-nowrap">
+                {siteConfig.navFeaturesLabel}
+              </a>
+              <a href="#workflow" className="hover:text-slate-900 transition-colors whitespace-nowrap">
+                {siteConfig.navWorkflowLabel}
+              </a>
+              <a href="#channels" className="hover:text-slate-900 transition-colors whitespace-nowrap">
+                {siteConfig.navChannelsLabel}
+              </a>
+              <button
+                type="button"
+                onClick={() => onOpenAuth('login')}
+                className="hover:text-slate-900 transition-colors whitespace-nowrap"
+              >
+                {siteConfig.loginButtonLabel}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-6 text-xs font-medium text-slate-600">
-            <a href="#features" className="hover:text-slate-900 transition-colors">
-              {siteConfig.navFeaturesLabel}
-            </a>
-            <a href="#workflow" className="hover:text-slate-900 transition-colors">
-              {siteConfig.navWorkflowLabel}
-            </a>
-            <a href="#channels" className="hover:text-slate-900 transition-colors">
-              {siteConfig.navChannelsLabel}
-            </a>
-            <button
-              type="button"
-              onClick={() => onOpenAuth('login')}
-              className="hover:text-slate-900 transition-colors"
-            >
-              {siteConfig.loginButtonLabel}
-            </button>
+          <div className="pt-5 border-t border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-slate-500">
+            <p className="break-words">{siteConfig.copyrightText}</p>
+            <div className="flex flex-wrap items-center gap-4 sm:gap-5">
+              <button
+                type="button"
+                onClick={() => setLegalDoc('support')}
+                className="hover:text-slate-900 hover:underline transition-colors whitespace-nowrap inline-flex items-center gap-1.5 font-medium text-slate-700"
+              >
+                <LifeBuoy className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>{siteConfig.supportLabel || 'Support'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalDoc('privacy')}
+                className="hover:text-slate-900 hover:underline transition-colors whitespace-nowrap"
+              >
+                {siteConfig.privacyPolicyLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalDoc('terms')}
+                className="hover:text-slate-900 hover:underline transition-colors whitespace-nowrap"
+              >
+                {siteConfig.termsLabel}
+              </button>
+            </div>
           </div>
         </div>
       </footer>
+
+      {legalDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setLegalDoc(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="legal-modal-title"
+        >
+          <div
+            className="w-full max-w-2xl max-h-[85vh] bg-white border border-slate-200 rounded-2xl shadow-xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2
+                  id="legal-modal-title"
+                  className="text-base font-semibold text-slate-900 break-words"
+                >
+                  {legalDoc === 'privacy'
+                    ? siteConfig.privacyPolicyLabel
+                    : legalDoc === 'terms'
+                      ? siteConfig.termsLabel
+                      : siteConfig.supportLabel || 'Support'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 break-words">{siteConfig.appName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLegalDoc(null)}
+                aria-label="Close modal"
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-5 text-sm text-slate-700 leading-relaxed">
+              {legalDoc === 'support' && (
+                <>
+                  {(siteConfig.supportEmail || safeSupportUrl || siteConfig.supportHours) && (
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      {siteConfig.supportEmail && (
+                        <a
+                          href={`mailto:${siteConfig.supportEmail}`}
+                          className="p-3.5 rounded-xl border border-slate-200 bg-[#F6F8FB] hover:bg-slate-100/80 transition-colors flex items-start gap-2.5 min-w-0"
+                        >
+                          <Mail className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-500">Support Email</div>
+                            <div className="text-xs font-semibold text-slate-900 break-all mt-0.5">
+                              {siteConfig.supportEmail}
+                            </div>
+                          </div>
+                        </a>
+                      )}
+
+                      {safeSupportUrl && (
+                        <a
+                          href={safeSupportUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-3.5 rounded-xl border border-slate-200 bg-[#F6F8FB] hover:bg-slate-100/80 transition-colors flex items-start gap-2.5 min-w-0"
+                        >
+                          <ExternalLink className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-500">Support Channel</div>
+                            <div className="text-xs font-semibold text-blue-700 break-all mt-0.5">
+                              {safeSupportUrl}
+                            </div>
+                          </div>
+                        </a>
+                      )}
+
+                      {siteConfig.supportHours && (
+                        <div className="sm:col-span-2 p-3.5 rounded-xl border border-slate-200 bg-[#F6F8FB] flex items-start gap-2.5 min-w-0">
+                          <Clock className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-500">
+                              Support Availability
+                            </div>
+                            <div className="text-xs font-medium text-slate-900 break-words mt-0.5">
+                              {siteConfig.supportHours}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="whitespace-pre-wrap break-words">
+                    {siteConfig.supportContent}
+                  </div>
+                </>
+              )}
+
+              {legalDoc === 'privacy' && (
+                <div className="whitespace-pre-wrap break-words">
+                  {siteConfig.privacyPolicyContent}
+                </div>
+              )}
+
+              {legalDoc === 'terms' && (
+                <div className="whitespace-pre-wrap break-words">
+                  {siteConfig.termsContent}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3 shrink-0">
+              <span className="text-xs text-slate-500 break-words">{siteConfig.copyrightText}</span>
+              <button
+                type="button"
+                onClick={() => setLegalDoc(null)}
+                className="px-4 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

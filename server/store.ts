@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   PREDEFINED_NICHES,
   type ActivityLog,
@@ -10,6 +8,15 @@ import {
   type UserApprovalStatus,
 } from '../src/types.ts';
 import type { EncryptedPayload } from './crypto.ts';
+import {
+  d1Query,
+  ensureD1Schema,
+  getD1StatusSnapshot,
+  isD1Configured,
+  markD1SyncError,
+  markD1SyncSuccess,
+  type D1StatusSnapshot,
+} from './d1.ts';
 
 export interface StoredUser {
   id: string;
@@ -53,16 +60,16 @@ export interface DatabaseSchema {
 
 export function createDefaultSiteConfig(): SiteConfig {
   return {
-    appName: 'DispatchPulse',
+    appName: 'PostPulse',
     navFeaturesLabel: 'Features',
     navWorkflowLabel: 'Workflow',
     navChannelsLabel: 'Channels',
     navArchitectureLabel: 'Architecture',
     loginButtonLabel: 'Login / Register',
-    heroKicker: 'AI Content Research & Auto-Publishing Platform',
-    heroHeadline: 'Research live news and publish everywhere on autopilot.',
+    heroKicker: 'PostPulse · AI Content Research & Auto-Publishing Platform',
+    heroHeadline: 'Research live news and publish everywhere with PostPulse.',
     heroSubtitle:
-      'DispatchPulse pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
+      'PostPulse pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
     heroPrimaryCta: 'Login / Register',
     heroHighlights: [
       'Live Google Search Grounding',
@@ -97,8 +104,8 @@ export function createDefaultSiteConfig(): SiteConfig {
         kicker: '04. Dynamic CMS & Telemetry',
         title: 'Editable site copy, dispatch history, and HTTP 429 telemetry',
         description:
-          'Admins can customize frontend headlines, niches, and navigation directly from the backend console while monitoring every API dispatch and rate-limit header.',
-        footer: 'Per-user isolation · Cloudflare & GitHub ready',
+          'Admins can customize frontend headlines, SEO tags, niches, and navigation directly from the backend console while monitoring every API dispatch and rate-limit header.',
+        footer: 'Per-user isolation · Cloudflare D1 backed',
       },
     ],
     workflowKicker: 'How It Works',
@@ -125,18 +132,89 @@ export function createDefaultSiteConfig(): SiteConfig {
     ],
     channelsKicker: 'Publishing Integrations',
     channelsHeading: 'Direct API dispatch across ten social and blogging surfaces.',
-    architectureKicker: 'Backend Console & Cloudflare Secrets',
-    architectureHeading: 'Manage dynamic text, multi-key failover, and database telemetry.',
+    architectureKicker: 'Backend Console & Cloudflare D1',
+    architectureHeading: 'Manage dynamic text, multi-key failover, and Cloudflare D1 data.',
     architectureDescription:
-      'Administrators sign in with their Cloudflare secret email and password to unlock both the Admin Console and full publishing workspace in a single unified dashboard.',
-    footerTagline: 'AI Content Research & Multi-Platform Auto-Publishing',
+      'Administrators sign in with their Cloudflare secret email and password to unlock both the Admin Console and full publishing workspace backed by Cloudflare D1.',
+    faqKicker: 'PostPulse FAQ',
+    faqHeading: 'Frequently asked questions about PostPulse.',
+    faqItems: [
+      {
+        question: 'What is PostPulse and how does AI content research work?',
+        answer:
+          'PostPulse is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured Gemini synthesis to draft cited SEO blog articles and platform-tailored social posts.',
+      },
+      {
+        question: 'Which blogging and social media platforms does PostPulse support?',
+        answer:
+          'PostPulse publishes directly via official APIs to 10 channels: Google Blogger, WordPress, Instagram Business, Facebook Pages, X (Twitter) including threads, LinkedIn, Bluesky, Meta Threads, Mastodon, and Telegram.',
+      },
+      {
+        question: 'How does PostPulse handle API rate limits and multi-account failover?',
+        answer:
+          'You can attach multiple priority-ordered accounts per platform and multiple Gemini API keys in server secrets. If a primary key or social account hits a quota or HTTP 429 rate limit, PostPulse automatically fails over to the next backup account.',
+      },
+      {
+        question: 'Can PostPulse schedule automated daily posts and store data in Cloudflare D1?',
+        answer:
+          'Yes. PostPulse includes a 24-hour cron automation scheduler (1 to 12 runs per day per niche) with topic deduplication, blog-first link sharing, and persistent storage backed by Cloudflare D1.',
+      },
+    ],
+    footerTagline: 'PostPulse — AI Content Research & Multi-Platform Auto-Publishing',
+    copyrightText: '© 2026 PostPulse. All rights reserved.',
+    supportLabel: 'Support',
+    supportEmail: '',
+    supportUrl: '',
+    supportHours: '24/7 Self-Service · Admin Response within 24h',
+    supportContent: `Need help with your PostPulse workspace, account approval, or platform API connections?
+
+1. Account & Workspace Help
+Contact your workspace administrator using the support details above for account approval, password resets, or access assistance.
+
+2. API Connections & Ping Diagnostics
+Open the Connections tab to verify or ping-test your Blogger, WordPress, Instagram, Facebook, X, LinkedIn, Bluesky, Threads, Mastodon, and Telegram tokens at any time.`,
+    privacyPolicyLabel: 'Privacy Policy',
+    privacyPolicyContent: `PostPulse respects your privacy and handles account information, API tokens, and generated editorial drafts solely to operate your publishing workspace.
+
+1. Information We Collect
+We store your account email, display name, encrypted social/blog publishing credentials, generated content drafts, automation rules, and activity logs in Cloudflare D1.
+
+2. Credential Protection
+External platform tokens and passwords are encrypted at rest before storage and are never exposed in plain text after submission.
+
+3. Data Usage & Sharing
+Your content drafts and connected platform credentials are used exclusively to execute your manual or scheduled publishing workflows. We do not sell user data to third parties.
+
+4. Account & Data Control
+You may edit, pause, or delete connected accounts, posts, and automation schedules from your workspace at any time, or contact your workspace administrator for account updates.`,
+    termsLabel: 'Terms & Conditions',
+    termsContent: `By accessing or using PostPulse, you agree to comply with these Terms & Conditions and all applicable publishing platform policies.
+
+1. Authorized Use
+You are responsible for the topics, instructions, media, and platform accounts connected to your workspace, and for ensuring you have rights to publish to those channels.
+
+2. Automated Publishing & Third-Party APIs
+Scheduled rules and manual dispatches interact with third-party APIs (including Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress). Delivery depends on valid credentials and each provider's rate limits and terms of service.
+
+3. Editorial Review
+While Google Search Grounding provides cited context for drafts, you remain responsible for reviewing generated content for accuracy and compliance prior to distribution.
+
+4. Service Availability
+Workspace administrators reserve the right to approve, suspend, or manage member access and site configuration.`,
+    siteIconDataUrl: '',
+    seoTitle: 'PostPulse — AI Content Research & Auto-Publishing',
+    seoDescription:
+      'Research live news with PostPulse, generate grounded SEO articles, and auto-publish across 10 blog and social platforms on autopilot.',
+    seoKeywords:
+      'PostPulse, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram',
+    canonicalUrl: '',
+    googleSiteVerification: '',
+    bingSiteVerification: '',
+    robotsIndex: true,
     niches: [...PREDEFINED_NICHES],
     updatedAt: new Date().toISOString(),
   };
 }
-
-const DATA_DIR = path.resolve(process.cwd(), '.data');
-const DB_FILE = path.join(DATA_DIR, 'dispatchpulse-db.json');
 
 const emptyDb = (): DatabaseSchema => ({
   users: [],
@@ -150,95 +228,606 @@ const emptyDb = (): DatabaseSchema => ({
 
 let cachedDb: DatabaseSchema | null = null;
 let writeChain: Promise<void> = Promise.resolve();
+let lastHydratedAtMs = 0;
+let inflightHydration: Promise<void> | null = null;
 
-function ensureLoaded(): DatabaseSchema {
-  if (cachedDb) return cachedDb;
-  try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
-      const defaults = createDefaultSiteConfig();
-      const loadedSiteConfig =
-        parsed.siteConfig && typeof parsed.siteConfig === 'object'
-          ? { ...defaults, ...parsed.siteConfig }
-          : defaults;
-
-      if (
-        Array.isArray(loadedSiteConfig.niches) &&
-        loadedSiteConfig.niches.length <= 8
-      ) {
-        loadedSiteConfig.niches = Array.from(
-          new Set([...loadedSiteConfig.niches, ...PREDEFINED_NICHES])
-        );
-      }
-
-      if (Array.isArray(loadedSiteConfig.featureCards)) {
-        loadedSiteConfig.featureCards = loadedSiteConfig.featureCards.map((card) =>
-          typeof card?.footer === 'string' && /aes-256|encrypted vault/i.test(card.footer)
-            ? { ...card, footer: 'Priority-ordered backup failover' }
-            : card
-        );
-      }
-
-      cachedDb = {
-        users: Array.isArray(parsed.users)
-          ? parsed.users.map((u) => ({
-              ...u,
-              role: u.role === 'admin' ? 'admin' : 'member',
-              approvalStatus:
-                u.approvalStatus === 'pending' ||
-                u.approvalStatus === 'approved' ||
-                u.approvalStatus === 'rejected'
-                  ? u.approvalStatus
-                  : 'approved',
-            }))
-          : [],
-        connections: Array.isArray(parsed.connections)
-          ? parsed.connections.map((c) => ({
-              ...c,
-              priority: typeof c.priority === 'number' ? c.priority : 1,
-            }))
-          : [],
-        posts: Array.isArray(parsed.posts) ? parsed.posts : [],
-        schedules: Array.isArray(parsed.schedules) ? parsed.schedules : [],
-        logs: Array.isArray(parsed.logs) ? parsed.logs : [],
-        adminCredential:
-          parsed.adminCredential &&
-          typeof parsed.adminCredential.email === 'string' &&
-          typeof parsed.adminCredential.passwordHash === 'string'
-            ? parsed.adminCredential
-            : null,
-        siteConfig: loadedSiteConfig,
-      };
-      return cachedDb;
-    }
-  } catch {
-    // Fall back to clean database if corrupted
+function ensureMemoryInitialized(): DatabaseSchema {
+  if (!cachedDb) {
+    cachedDb = emptyDb();
   }
-  cachedDb = emptyDb();
   return cachedDb;
 }
 
+function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteConfig {
+  const defaults = createDefaultSiteConfig();
+  const loadedSiteConfig =
+    raw && typeof raw === 'object' ? { ...defaults, ...raw } : defaults;
+
+  if (raw && !('seoTitle' in raw) && raw.appName === 'DispatchPulse') {
+    loadedSiteConfig.appName = 'PostPulse';
+    if (loadedSiteConfig.copyrightText === '© 2026 DispatchPulse. All rights reserved.') {
+      loadedSiteConfig.copyrightText = defaults.copyrightText;
+    }
+    if (loadedSiteConfig.heroSubtitle.startsWith('DispatchPulse pairs ')) {
+      loadedSiteConfig.heroSubtitle = defaults.heroSubtitle;
+    }
+    if (loadedSiteConfig.footerTagline === 'AI Content Research & Multi-Platform Auto-Publishing') {
+      loadedSiteConfig.footerTagline = defaults.footerTagline;
+    }
+  }
+
+  if (Array.isArray(loadedSiteConfig.niches) && loadedSiteConfig.niches.length <= 8) {
+    loadedSiteConfig.niches = Array.from(
+      new Set([...loadedSiteConfig.niches, ...PREDEFINED_NICHES])
+    );
+  }
+
+  if (Array.isArray(loadedSiteConfig.featureCards)) {
+    loadedSiteConfig.featureCards = loadedSiteConfig.featureCards.map((card) =>
+      typeof card?.footer === 'string' && /aes-256|encrypted vault/i.test(card.footer)
+        ? { ...card, footer: 'Priority-ordered backup failover' }
+        : card
+    );
+  }
+
+  if (typeof loadedSiteConfig.siteIconDataUrl !== 'string') {
+    loadedSiteConfig.siteIconDataUrl = '';
+  }
+
+  if (typeof loadedSiteConfig.robotsIndex !== 'boolean') {
+    loadedSiteConfig.robotsIndex = true;
+  }
+
+  if (!Array.isArray(loadedSiteConfig.faqItems) || loadedSiteConfig.faqItems.length === 0) {
+    loadedSiteConfig.faqItems = defaults.faqItems;
+  }
+
+  if (typeof loadedSiteConfig.supportLabel !== 'string' || !loadedSiteConfig.supportLabel.trim()) {
+    loadedSiteConfig.supportLabel = defaults.supportLabel;
+  }
+  if (typeof loadedSiteConfig.supportEmail !== 'string') {
+    loadedSiteConfig.supportEmail = '';
+  }
+  if (typeof loadedSiteConfig.supportUrl !== 'string') {
+    loadedSiteConfig.supportUrl = '';
+  }
+  if (typeof loadedSiteConfig.supportHours !== 'string') {
+    loadedSiteConfig.supportHours = defaults.supportHours;
+  }
+  if (typeof loadedSiteConfig.supportContent !== 'string' || !loadedSiteConfig.supportContent.trim()) {
+    loadedSiteConfig.supportContent = defaults.supportContent;
+  }
+
+  return loadedSiteConfig;
+}
+
+function safeParseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
+  await ensureD1Schema();
+
+  const [usersRes, adminRes, connRes, postsRes, schedRes, logsRes, cfgRes] = await Promise.all([
+    d1Query<{
+      id: string;
+      email: string;
+      display_name: string;
+      password_hash: string | null;
+      role: string;
+      approval_status: string;
+      is_guest: number;
+      created_at: string;
+    }>(
+      'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC'
+    ),
+    d1Query<{
+      id: string;
+      email: string;
+      password_hash: string;
+      claimed_at: string;
+    }>('SELECT id, email, password_hash, claimed_at FROM admin_credentials WHERE id = ? LIMIT 1', [
+      'primary',
+    ]),
+    d1Query<{
+      id: string;
+      user_id: string;
+      platform: string;
+      account_label: string;
+      priority: number;
+      enabled: number;
+      encrypted_credentials_json: string;
+      masked_hint: string;
+      metadata_json: string;
+      updated_at: string;
+    }>(
+      'SELECT id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at FROM connections ORDER BY platform ASC, priority ASC'
+    ),
+    d1Query<{
+      id: string;
+      user_id: string;
+      topic: string;
+      niche: string;
+      custom_instruction: string | null;
+      status: string;
+      source_mode: string;
+      schedule_id: string | null;
+      sources_json: string;
+      content_json: string;
+      publish_results_json: string;
+      created_at: string;
+      updated_at: string;
+    }>(
+      'SELECT id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at FROM posts ORDER BY created_at DESC LIMIT 300'
+    ),
+    d1Query<{
+      id: string;
+      user_id: string;
+      name: string;
+      niche: string;
+      custom_keywords: string;
+      custom_instruction: string | null;
+      posts_per_day: number;
+      target_platforms_json: string;
+      publish_blog_first: number;
+      auto_attach_free_image: number;
+      active: number;
+      last_run_at: string | null;
+      next_run_at: string;
+      recent_topics_json: string;
+      total_runs: number;
+      created_at: string;
+    }>(
+      'SELECT id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, publish_blog_first, auto_attach_free_image, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC'
+    ),
+    d1Query<{
+      id: string;
+      user_id: string;
+      type: string;
+      platform: string;
+      post_id: string | null;
+      schedule_id: string | null;
+      status: string;
+      message: string;
+      http_status: number | null;
+      rate_limit_remaining: number | null;
+      rate_limit_reset_at: string | null;
+      created_at: string;
+    }>(
+      'SELECT id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at FROM logs ORDER BY created_at DESC LIMIT 500'
+    ),
+    d1Query<{
+      id: string;
+      config_json: string;
+      updated_at: string;
+    }>('SELECT id, config_json, updated_at FROM site_config WHERE id = ? LIMIT 1', ['default']),
+  ]);
+
+  const users: StoredUser[] = usersRes.results.map((r) => ({
+    id: r.id,
+    email: r.email,
+    displayName: r.display_name,
+    passwordHash: r.password_hash,
+    role: r.role === 'admin' ? 'admin' : 'member',
+    approvalStatus:
+      r.approval_status === 'pending' ||
+      r.approval_status === 'approved' ||
+      r.approval_status === 'rejected'
+        ? r.approval_status
+        : 'approved',
+    isGuest: Boolean(r.is_guest),
+    createdAt: r.created_at,
+  }));
+
+  const adminRow = adminRes.results[0];
+  const adminCredential: AdminCredential | null = adminRow
+    ? {
+        email: adminRow.email,
+        passwordHash: adminRow.password_hash,
+        claimedAt: adminRow.claimed_at,
+      }
+    : null;
+
+  const connections: StoredConnection[] = connRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    platform: r.platform as PlatformId,
+    accountLabel: r.account_label,
+    priority: typeof r.priority === 'number' ? r.priority : 1,
+    enabled: Boolean(r.enabled),
+    encryptedCredentials: safeParseJson<EncryptedPayload>(r.encrypted_credentials_json, {
+      iv: '',
+      tag: '',
+      ciphertext: '',
+    }),
+    maskedHint: r.masked_hint,
+    metadata: safeParseJson<Record<string, string>>(r.metadata_json, {}),
+    updatedAt: r.updated_at,
+  }));
+
+  const posts: PostRecord[] = postsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    topic: r.topic,
+    niche: r.niche,
+    customInstruction: r.custom_instruction ?? undefined,
+    status: r.status as PostRecord['status'],
+    sourceMode: r.source_mode === 'scheduled' ? 'scheduled' : 'manual',
+    scheduleId: r.schedule_id ?? undefined,
+    sources: safeParseJson(r.sources_json, []),
+    content: safeParseJson(r.content_json, {
+      seoTitle: r.topic,
+      seoSlug: 'post',
+      metaDescription: '',
+      bloggerArticleText: '',
+      bloggerTags: [],
+      blueskyPost: '',
+      facebookPost: '',
+      instagramCaption: '',
+      xPost: '',
+      xThread: [],
+      linkedinPost: '',
+      threadsPost: '',
+      researchSummary: '',
+    }),
+    publishResults: safeParseJson(r.publish_results_json, []),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const schedules: AutomationSchedule[] = schedRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    name: r.name,
+    niche: r.niche,
+    customKeywords: r.custom_keywords,
+    customInstruction: r.custom_instruction ?? undefined,
+    postsPerDay: Number(r.posts_per_day) || 1,
+    targetPlatforms: safeParseJson<PlatformId[]>(r.target_platforms_json, []),
+    publishBlogFirst: Boolean(r.publish_blog_first),
+    autoAttachFreeImage: Boolean(r.auto_attach_free_image),
+    active: Boolean(r.active),
+    lastRunAt: r.last_run_at,
+    nextRunAt: r.next_run_at,
+    recentTopics: safeParseJson<string[]>(r.recent_topics_json, []),
+    totalRuns: Number(r.total_runs) || 0,
+    createdAt: r.created_at,
+  }));
+
+  const logs: ActivityLog[] = logsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    type: r.type as ActivityLog['type'],
+    platform: r.platform as ActivityLog['platform'],
+    postId: r.post_id ?? undefined,
+    scheduleId: r.schedule_id ?? undefined,
+    status: r.status as ActivityLog['status'],
+    message: r.message,
+    httpStatus: typeof r.http_status === 'number' ? r.http_status : undefined,
+    rateLimitRemaining:
+      typeof r.rate_limit_remaining === 'number' ? r.rate_limit_remaining : undefined,
+    rateLimitResetAt: r.rate_limit_reset_at ?? undefined,
+    createdAt: r.created_at,
+  }));
+
+  const cfgRow = cfgRes.results[0];
+  const parsedCfg = cfgRow ? safeParseJson<Partial<SiteConfig>>(cfgRow.config_json, {}) : null;
+  const siteConfig = normalizeLoadedSiteConfig(parsedCfg);
+
+  const hydrated: DatabaseSchema = {
+    users,
+    connections,
+    posts,
+    schedules,
+    logs,
+    adminCredential,
+    siteConfig,
+  };
+
+  cachedDb = hydrated;
+  lastHydratedAtMs = Date.now();
+  markD1SyncSuccess();
+  return hydrated;
+}
+
+export async function initDb(): Promise<void> {
+  if (!isD1Configured()) {
+    ensureMemoryInitialized();
+    return;
+  }
+
+  try {
+    await hydrateFromCloudflareD1();
+  } catch (err) {
+    markD1SyncError(err);
+    ensureMemoryInitialized();
+    console.error('Cloudflare D1 initialization warning:', err);
+  }
+}
+
+export async function refreshDbFromD1(force = false): Promise<DatabaseSchema> {
+  if (!isD1Configured()) {
+    return ensureMemoryInitialized();
+  }
+
+  // Wait for any queued writes before reading from D1
+  await writeChain.catch(() => {});
+
+  const ageMs = Date.now() - lastHydratedAtMs;
+  if (!force && cachedDb && ageMs < 2500) {
+    return cachedDb;
+  }
+
+  if (inflightHydration) {
+    await inflightHydration;
+    return ensureMemoryInitialized();
+  }
+
+  inflightHydration = (async () => {
+    try {
+      await hydrateFromCloudflareD1();
+    } catch (err) {
+      markD1SyncError(err);
+      throw err;
+    } finally {
+      inflightHydration = null;
+    }
+  })();
+
+  await inflightHydration;
+  return ensureMemoryInitialized();
+}
+
 export function getDb(): DatabaseSchema {
-  return ensureLoaded();
+  return ensureMemoryInitialized();
+}
+
+export function getDatabaseStatus(): D1StatusSnapshot {
+  return getD1StatusSnapshot();
+}
+
+function buildRowMaps(db: DatabaseSchema) {
+  return {
+    users: new Map(db.users.map((u) => [u.id, JSON.stringify(u)])),
+    connections: new Map(db.connections.map((c) => [c.id, JSON.stringify(c)])),
+    posts: new Map(db.posts.map((p) => [p.id, JSON.stringify(p)])),
+    schedules: new Map(db.schedules.map((s) => [s.id, JSON.stringify(s)])),
+    logs: new Map(db.logs.map((l) => [l.id, JSON.stringify(l)])),
+    adminCredential: db.adminCredential ? JSON.stringify(db.adminCredential) : null,
+    siteConfig: JSON.stringify(db.siteConfig),
+  };
+}
+
+async function persistDiffToD1(
+  before: ReturnType<typeof buildRowMaps>,
+  db: DatabaseSchema
+): Promise<void> {
+  await ensureD1Schema();
+
+  // Users diff
+  const afterUsers = new Map(db.users.map((u) => [u.id, u]));
+  for (const [id] of before.users) {
+    if (!afterUsers.has(id)) {
+      await d1Query('DELETE FROM users WHERE id = ?', [id]);
+    }
+  }
+  for (const u of db.users) {
+    if (before.users.get(u.id) !== JSON.stringify(u)) {
+      await d1Query(
+        `INSERT OR REPLACE INTO users (id, email, display_name, password_hash, role, approval_status, is_guest, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          u.id,
+          u.email,
+          u.displayName,
+          u.passwordHash,
+          u.role,
+          u.approvalStatus,
+          u.isGuest ? 1 : 0,
+          u.createdAt,
+        ]
+      );
+    }
+  }
+
+  // Admin credential diff
+  const afterAdmin = db.adminCredential ? JSON.stringify(db.adminCredential) : null;
+  if (afterAdmin !== before.adminCredential) {
+    if (db.adminCredential) {
+      await d1Query(
+        `INSERT OR REPLACE INTO admin_credentials (id, email, password_hash, claimed_at)
+         VALUES (?, ?, ?, ?)`,
+        [
+          'primary',
+          db.adminCredential.email,
+          db.adminCredential.passwordHash,
+          db.adminCredential.claimedAt,
+        ]
+      );
+    } else {
+      await d1Query('DELETE FROM admin_credentials WHERE id = ?', ['primary']);
+    }
+  }
+
+  // Connections diff
+  const afterConns = new Map(db.connections.map((c) => [c.id, c]));
+  for (const [id] of before.connections) {
+    if (!afterConns.has(id)) {
+      await d1Query('DELETE FROM connections WHERE id = ?', [id]);
+    }
+  }
+  for (const c of db.connections) {
+    if (before.connections.get(c.id) !== JSON.stringify(c)) {
+      await d1Query(
+        `INSERT OR REPLACE INTO connections (id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          c.id,
+          c.userId,
+          c.platform,
+          c.accountLabel,
+          c.priority ?? 1,
+          c.enabled ? 1 : 0,
+          JSON.stringify(c.encryptedCredentials),
+          c.maskedHint,
+          JSON.stringify(c.metadata ?? {}),
+          c.updatedAt,
+        ]
+      );
+    }
+  }
+
+  // Posts diff
+  const afterPosts = new Map(db.posts.map((p) => [p.id, p]));
+  for (const [id] of before.posts) {
+    if (!afterPosts.has(id)) {
+      await d1Query('DELETE FROM posts WHERE id = ?', [id]);
+    }
+  }
+  for (const p of db.posts) {
+    if (before.posts.get(p.id) !== JSON.stringify(p)) {
+      await d1Query(
+        `INSERT OR REPLACE INTO posts (id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          p.id,
+          p.userId,
+          p.topic,
+          p.niche,
+          p.customInstruction ?? null,
+          p.status,
+          p.sourceMode,
+          p.scheduleId ?? null,
+          JSON.stringify(p.sources),
+          JSON.stringify(p.content),
+          JSON.stringify(p.publishResults),
+          p.createdAt,
+          p.updatedAt,
+        ]
+      );
+    }
+  }
+
+  // Schedules diff
+  const afterSchedules = new Map(db.schedules.map((s) => [s.id, s]));
+  for (const [id] of before.schedules) {
+    if (!afterSchedules.has(id)) {
+      await d1Query('DELETE FROM schedules WHERE id = ?', [id]);
+    }
+  }
+  for (const s of db.schedules) {
+    if (before.schedules.get(s.id) !== JSON.stringify(s)) {
+      await d1Query(
+        `INSERT OR REPLACE INTO schedules (id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, publish_blog_first, auto_attach_free_image, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          s.id,
+          s.userId,
+          s.name,
+          s.niche,
+          s.customKeywords,
+          s.customInstruction ?? null,
+          s.postsPerDay,
+          JSON.stringify(s.targetPlatforms),
+          s.publishBlogFirst !== false ? 1 : 0,
+          s.autoAttachFreeImage !== false ? 1 : 0,
+          s.active ? 1 : 0,
+          s.lastRunAt,
+          s.nextRunAt,
+          JSON.stringify(s.recentTopics),
+          s.totalRuns,
+          s.createdAt,
+        ]
+      );
+    }
+  }
+
+  // Logs diff
+  const afterLogs = new Map(db.logs.map((l) => [l.id, l]));
+  for (const [id] of before.logs) {
+    if (!afterLogs.has(id)) {
+      await d1Query('DELETE FROM logs WHERE id = ?', [id]);
+    }
+  }
+  for (const l of db.logs) {
+    if (before.logs.get(l.id) !== JSON.stringify(l)) {
+      await d1Query(
+        `INSERT OR REPLACE INTO logs (id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          l.id,
+          l.userId,
+          l.type,
+          l.platform,
+          l.postId ?? null,
+          l.scheduleId ?? null,
+          l.status,
+          l.message,
+          l.httpStatus ?? null,
+          l.rateLimitRemaining ?? null,
+          l.rateLimitResetAt ?? null,
+          l.createdAt,
+        ]
+      );
+    }
+  }
+
+  // Site config diff
+  const afterConfig = JSON.stringify(db.siteConfig);
+  if (afterConfig !== before.siteConfig) {
+    await d1Query(
+      `INSERT OR REPLACE INTO site_config (id, config_json, updated_at)
+       VALUES (?, ?, ?)`,
+      ['default', afterConfig, db.siteConfig.updatedAt || new Date().toISOString()]
+    );
+  }
+
+  lastHydratedAtMs = Date.now();
+  markD1SyncSuccess();
 }
 
 export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<DatabaseSchema> {
-  const db = ensureLoaded();
-  if (mutator) {
-    mutator(db);
-  }
-  const snapshot = JSON.stringify(db, null, 2);
+  const op = writeChain
+    .catch(() => {})
+    .then(async () => {
+      if (isD1Configured() && !cachedDb) {
+        await hydrateFromCloudflareD1().catch((err) => {
+          markD1SyncError(err);
+        });
+      }
 
-  writeChain = writeChain.then(async () => {
-    await fs.promises.mkdir(DATA_DIR, { recursive: true });
-    const tmpFile = `${DB_FILE}.${process.pid}.tmp`;
-    await fs.promises.writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
-    await fs.promises.rename(tmpFile, DB_FILE);
-  });
+      const currentDb = ensureMemoryInitialized();
+      const before = buildRowMaps(currentDb);
+      const nextDb = structuredClone(currentDb);
 
-  await writeChain;
-  return db;
+      if (mutator) {
+        mutator(nextDb);
+      }
+
+      if (isD1Configured()) {
+        try {
+          await persistDiffToD1(before, nextDb);
+        } catch (err) {
+          markD1SyncError(err);
+          throw err;
+        }
+      }
+
+      cachedDb = nextDb;
+      return nextDb;
+    });
+
+  writeChain = op.then(
+    () => undefined,
+    () => undefined
+  );
+
+  return op;
 }
 
 export function appendLog(
