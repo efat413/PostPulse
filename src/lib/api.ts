@@ -70,6 +70,33 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  forgotPassword(email: string) {
+    return requestJson<{ ok: boolean; message: string }>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+  resetPassword(payload: {
+    token?: string;
+    email?: string;
+    code?: string;
+    newPassword: string;
+  }) {
+    return requestJson<{ ok: boolean; message: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateAccount(
+    token: string,
+    payload: { displayName?: string; currentPassword?: string; newPassword?: string }
+  ) {
+    return requestJson<{ user: UserProfile; message?: string }>('/api/auth/account', {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
   getUserGeminiKey(token: string) {
     return requestJson<UserGeminiKeyStatus>('/api/user/gemini-key', { token });
   },
@@ -190,6 +217,7 @@ export const api = {
     payload: {
       niche: string;
       topic?: string;
+      sourceUrl?: string;
       customInstruction?: string;
       imageUrl?: string;
       autoAttachFreeImage?: boolean;
@@ -230,6 +258,7 @@ export const api = {
       platforms: PlatformId[];
       useXThread?: boolean;
       linkSocialToBlog?: boolean;
+      appendUtmTracking?: boolean;
       includeImage?: boolean;
       allConnectedPlatforms?: boolean;
       smartLinkUrl?: string;
@@ -267,14 +296,19 @@ export const api = {
       name: string;
       niche: string;
       customKeywords: string;
+      rssFeedUrl?: string;
       customInstruction?: string;
       postsPerDay: number;
       targetPlatforms: PlatformId[];
       allConnectedPlatforms?: boolean;
       publishBlogFirst?: boolean;
+      appendUtmTracking?: boolean;
       autoAttachFreeImage?: boolean;
       smartLinkUrl?: string;
       smartLinkText?: string;
+      timezone?: string;
+      activeStartHour?: number | null;
+      activeEndHour?: number | null;
     }
   ) {
     return requestJson<{ schedule: AutomationSchedule }>('/api/schedules', {
@@ -290,14 +324,19 @@ export const api = {
       name?: string;
       niche?: string;
       customKeywords?: string;
+      rssFeedUrl?: string | null;
       customInstruction?: string | null;
       postsPerDay?: number;
       targetPlatforms?: PlatformId[];
       allConnectedPlatforms?: boolean;
       publishBlogFirst?: boolean;
+      appendUtmTracking?: boolean;
       autoAttachFreeImage?: boolean;
       smartLinkUrl?: string | null;
       smartLinkText?: string | null;
+      timezone?: string;
+      activeStartHour?: number | null;
+      activeEndHour?: number | null;
     }
   ) {
     return requestJson<{ schedule: AutomationSchedule }>(`/api/schedules/${id}`, {

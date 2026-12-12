@@ -121,10 +121,10 @@ async function startServer() {
         console.error(`API error on ${req.method} ${req.path}:`, err);
       }
       const message =
-        err instanceof Error && err.message
-          ? err.message
-          : status >= 500
-            ? 'Internal server error.'
+        status >= 500
+          ? 'Something went wrong on our end. Please try again shortly.'
+          : err instanceof Error && err.message
+            ? err.message
             : 'Invalid request.';
       res.status(status).json({ error: message });
       return;

@@ -194,8 +194,7 @@ export function UserGeminiKeyCard({
         <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
           <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            Ephemeral encryption key changed on server restart. Re-paste and save your Gemini API
-            key again (or configure <span className="font-mono">ENCRYPTION_KEY</span>).
+            Your saved Gemini API key needs to be re-entered. Please paste and save your key again.
           </span>
         </div>
       )}

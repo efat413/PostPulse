@@ -10,8 +10,10 @@ import {
   Play,
   Shield,
   Sparkles,
+  UserCog,
   X,
 } from 'lucide-react';
+import { AccountModal } from './components/AccountModal';
 import { ArchitectureView } from './components/ArchitectureView';
 import { AuthModal, type AuthModalTab } from './components/AuthModal';
 import { BackendAdminView } from './components/BackendAdminView';
@@ -312,7 +314,7 @@ function loadPersistedSection(session: PersistedSession | null): SectionId {
     if (!raw) return fallback;
     const validIds = NAV_ITEMS.map((item) => item.id);
     if (!validIds.includes(raw)) return fallback;
-    if (raw === 'admin' && !isAdmin) return 'studio';
+    if ((raw === 'admin' || raw === 'architecture') && !isAdmin) return 'studio';
     return raw;
   } catch {
     return fallback;
@@ -331,6 +333,8 @@ export default function App() {
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('login');
+  const [pendingResetToken, setPendingResetToken] = useState<string | null>(null);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   const [section, setSection] = useState<SectionId>(() => loadPersistedSection(initialSession));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -344,6 +348,24 @@ export default function App() {
   const [cronBusy, setCronBusy] = useState(false);
   const [cronNotice, setCronNotice] = useState<string | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tokenFromUrl = params.get('resetToken')?.trim();
+      if (tokenFromUrl) {
+        setPendingResetToken(tokenFromUrl);
+        setAuthModalTab('login');
+        setAuthModalOpen(true);
+        params.delete('resetToken');
+        const nextQuery = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    } catch {
+      // Ignore malformed URL search parameters
+    }
+  }, []);
 
   useEffect(() => {
     void api
@@ -730,6 +752,21 @@ export default function App() {
     setSection('studio');
   }
 
+  function handleAccountUpdated(updatedUser: UserProfile) {
+    setUser(updatedUser);
+    if (token) {
+      savePersistedSession({
+        token,
+        user: updatedUser,
+        adminToken,
+        expiresAt:
+          sessionExpiresAt && sessionExpiresAt > Date.now()
+            ? sessionExpiresAt
+            : Date.now() + SESSION_DURATION_MS,
+      });
+    }
+  }
+
   async function handleRunDueCron() {
     if (!token) return;
     setCronBusy(true);
@@ -755,6 +792,7 @@ export default function App() {
         <LandingView
           siteConfig={siteConfig}
           onOpenAuth={(tab) => {
+            setPendingResetToken(null);
             setAuthModalTab(tab);
             setAuthModalOpen(true);
           }}
@@ -764,7 +802,12 @@ export default function App() {
           appName={siteConfig.appName}
           iconUrl={siteConfig.siteIconDataUrl}
           initialTab={authModalTab}
-          onClose={() => setAuthModalOpen(false)}
+          initialResetToken={pendingResetToken}
+          onResetTokenConsumed={() => setPendingResetToken(null)}
+          onClose={() => {
+            setAuthModalOpen(false);
+            setPendingResetToken(null);
+          }}
           onAuthenticated={handleAuthenticated}
         />
       </>
@@ -777,7 +820,7 @@ export default function App() {
         NAV_ITEMS.find((i) => i.id === 'admin')!,
         ...NAV_ITEMS.filter((i) => i.id !== 'admin'),
       ]
-    : NAV_ITEMS.filter((i) => i.id !== 'admin');
+    : NAV_ITEMS.filter((i) => i.id !== 'admin' && i.id !== 'architecture');
 
   const currentNav = visibleNavItems.find((n) => n.id === section) ?? visibleNavItems[0];
   const readyPlatformsCount = ALL_PLATFORMS.filter((p) =>
@@ -945,14 +988,27 @@ export default function App() {
               <div className="text-xs text-slate-500 truncate">{user.email}</div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="w-full px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
-          </button>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setAccountModalOpen(true);
+                setMobileMenuOpen(false);
+              }}
+              className="w-full px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              <UserCog className="w-3.5 h-3.5" />
+              <span>Account Settings</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1087,7 +1143,7 @@ export default function App() {
 
           {section === 'logs' && <ActivityLogsView logs={logs} />}
 
-          {section === 'architecture' && <ArchitectureView />}
+          {section === 'architecture' && isAdminSession && <ArchitectureView />}
 
           {section === 'admin' && isAdminSession && (
             <BackendAdminView
@@ -1098,6 +1154,15 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <AccountModal
+        open={accountModalOpen}
+        token={token}
+        user={user}
+        isAdminSession={isAdminSession}
+        onClose={() => setAccountModalOpen(false)}
+        onUserUpdated={handleAccountUpdated}
+      />
     </div>
   );
 }

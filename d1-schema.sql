@@ -60,14 +60,19 @@ CREATE TABLE IF NOT EXISTS schedules (
   name TEXT NOT NULL,
   niche TEXT NOT NULL,
   custom_keywords TEXT NOT NULL,
+  rss_feed_url TEXT,
   custom_instruction TEXT,
   posts_per_day INTEGER NOT NULL,
   target_platforms_json TEXT NOT NULL,
   all_connected_platforms INTEGER NOT NULL DEFAULT 0,
   publish_blog_first INTEGER NOT NULL DEFAULT 1,
+  append_utm_tracking INTEGER NOT NULL DEFAULT 0,
   auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
   smart_link_url TEXT,
   smart_link_text TEXT,
+  timezone TEXT,
+  active_start_hour INTEGER,
+  active_end_hour INTEGER,
   active INTEGER NOT NULL DEFAULT 1,
   last_run_at TEXT,
   next_run_at TEXT NOT NULL,
@@ -107,4 +112,18 @@ CREATE TABLE IF NOT EXISTS user_gemini_keys (
   masked_hint TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets (email, created_at DESC);
 

@@ -112,14 +112,19 @@ export interface AutomationSchedule {
   name: string;
   niche: string;
   customKeywords: string;
+  rssFeedUrl?: string;
   customInstruction?: string;
   postsPerDay: number;
   targetPlatforms: PlatformId[];
   allConnectedPlatforms?: boolean;
   publishBlogFirst?: boolean;
+  appendUtmTracking?: boolean;
   autoAttachFreeImage?: boolean;
   smartLinkUrl?: string;
   smartLinkText?: string;
+  timezone?: string;
+  activeStartHour?: number | null;
+  activeEndHour?: number | null;
   active: boolean;
   lastRunAt: string | null;
   nextRunAt: string;
@@ -291,6 +296,7 @@ export interface AdminBackendOverview {
       pixabayApiKeyConfigured?: boolean;
       pexelsApiKeyConfigured?: boolean;
       googleOAuthConfigured?: boolean;
+      emailResetConfigured?: boolean;
       encryptionKeyMode: 'env' | 'ephemeral-memory';
       sessionSecretMode: 'env' | 'ephemeral-memory';
       cronSecretConfigured: boolean;

@@ -728,6 +728,20 @@ export function AdminSystemSection({
                 </dd>
               </div>
               <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                <dt className="text-slate-500">RESEND_API_KEY &amp; RESEND_FROM_EMAIL (Member Reset)</dt>
+                <dd
+                  className={`font-mono ${
+                    overview.runtime.envStatus.emailResetConfigured
+                      ? 'text-emerald-700 font-medium'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  {overview.runtime.envStatus.emailResetConfigured
+                    ? 'configured (Member password reset emails active)'
+                    : 'unset (Member email reset inactive)'}
+                </dd>
+              </div>
+              <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">ADMIN_EMAIL &amp; ADMIN_PASSCODE</dt>
                 <dd className="font-mono text-slate-900">
                   {overview.runtime.envStatus.adminPasscodeMode}

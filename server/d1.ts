@@ -340,14 +340,19 @@ const SCHEMA_STATEMENTS: string[] = [
     name TEXT NOT NULL,
     niche TEXT NOT NULL,
     custom_keywords TEXT NOT NULL,
+    rss_feed_url TEXT,
     custom_instruction TEXT,
     posts_per_day INTEGER NOT NULL,
     target_platforms_json TEXT NOT NULL,
     all_connected_platforms INTEGER NOT NULL DEFAULT 0,
     publish_blog_first INTEGER NOT NULL DEFAULT 1,
+    append_utm_tracking INTEGER NOT NULL DEFAULT 0,
     auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
     smart_link_url TEXT,
     smart_link_text TEXT,
+    timezone TEXT,
+    active_start_hour INTEGER,
+    active_end_hour INTEGER,
     active INTEGER NOT NULL DEFAULT 1,
     last_run_at TEXT,
     next_run_at TEXT NOT NULL,
@@ -382,6 +387,18 @@ const SCHEMA_STATEMENTS: string[] = [
     masked_hint TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS password_resets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets (email, created_at DESC)`,
 ];
 
 export async function ensureD1Schema(): Promise<void> {
@@ -395,10 +412,10 @@ export async function ensureD1Schema(): Promise<void> {
     const existingTables = await d1Query<{ name: string }>(
       `SELECT name FROM sqlite_master
        WHERE type = 'table'
-         AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys')`,
+         AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets')`,
       []
     );
-    if (existingTables.results.length >= 8) {
+    if (existingTables.results.length >= 9) {
       tablesAlreadyExist = true;
     }
   } catch {
@@ -423,6 +440,24 @@ export async function ensureD1Schema(): Promise<void> {
     }
     if (!colNames.has('smart_link_text')) {
       await d1Query('ALTER TABLE schedules ADD COLUMN smart_link_text TEXT', []);
+    }
+    if (!colNames.has('timezone')) {
+      await d1Query('ALTER TABLE schedules ADD COLUMN timezone TEXT', []);
+    }
+    if (!colNames.has('active_start_hour')) {
+      await d1Query('ALTER TABLE schedules ADD COLUMN active_start_hour INTEGER', []);
+    }
+    if (!colNames.has('active_end_hour')) {
+      await d1Query('ALTER TABLE schedules ADD COLUMN active_end_hour INTEGER', []);
+    }
+    if (!colNames.has('rss_feed_url')) {
+      await d1Query('ALTER TABLE schedules ADD COLUMN rss_feed_url TEXT', []);
+    }
+    if (!colNames.has('append_utm_tracking')) {
+      await d1Query(
+        'ALTER TABLE schedules ADD COLUMN append_utm_tracking INTEGER NOT NULL DEFAULT 0',
+        []
+      );
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -27,6 +27,7 @@ import {
   type UserGeminiKeyStatus,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
+import { SocialDraftPreviewCard } from './SocialDraftPreviewCard';
 import { UserGeminiKeyCard } from './UserGeminiKeyCard';
 
 interface ResearchStudioProps {
@@ -66,6 +67,7 @@ export function ResearchStudio({
   const availableNiches = niches.length > 0 ? niches : [...PREDEFINED_NICHES];
   const [niche, setNiche] = useState<string>(availableNiches[0]);
   const [topic, setTopic] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('');
   const [customInstruction, setCustomInstruction] = useState('');
   const [initialImageUrl, setInitialImageUrl] = useState('');
   const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
@@ -97,6 +99,7 @@ export function ResearchStudio({
   const prevConnectedRef = useRef<PlatformId[]>(connectedPlatforms);
   const [useXThread, setUseXThread] = useState(false);
   const [linkSocialToBlog, setLinkSocialToBlog] = useState(true);
+  const [appendUtmTracking, setAppendUtmTracking] = useState(false);
   const [includeImage, setIncludeImage] = useState(true);
 
   useEffect(() => {
@@ -135,6 +138,7 @@ export function ResearchStudio({
       const res = await api.generateContent(token, {
         niche,
         topic: topic.trim() || undefined,
+        sourceUrl: sourceUrl.trim() || undefined,
         customInstruction: customInstruction.trim() || undefined,
         imageUrl: initialImageUrl.trim() || undefined,
         autoAttachFreeImage,
@@ -217,6 +221,7 @@ export function ResearchStudio({
         platforms: readySelected,
         useXThread,
         linkSocialToBlog,
+        appendUtmTracking: linkSocialToBlog && appendUtmTracking,
         includeImage,
         smartLinkUrl: draft.smartLinkUrl?.trim() ?? '',
         smartLinkText: draft.smartLinkText?.trim() ?? '',
@@ -262,6 +267,13 @@ export function ResearchStudio({
     connections.some((c) => c.platform === p && c.hasCredentials && c.enabled)
   ).length;
   const validDraftImageUrl = draft?.imageUrl ? safeExternalHref(draft.imageUrl) : null;
+  const previewImageUrl = includeImage ? validDraftImageUrl : null;
+  const activeAccountLabel = useMemo(() => {
+    const enabled = connections
+      .filter((c) => c.platform === activeTab && c.hasCredentials && c.enabled)
+      .sort((a, b) => a.priority - b.priority);
+    return enabled[0]?.accountLabel;
+  }, [connections, activeTab]);
 
   return (
     <div className="space-y-6 min-w-0">
@@ -283,7 +295,7 @@ export function ResearchStudio({
               Live Topic Research &amp; Content Synthesis
             </h2>
             <p className="text-sm text-slate-500 mt-0.5 break-words">
-              Uses Gemini with Google Search Grounding (with automatic key failover) to fetch current facts and draft tailored posts.
+              Uses Gemini with Google Search Grounding to fetch current facts and draft tailored posts.
             </p>
           </div>
           <span className="text-xs text-slate-500 tabular-nums">
@@ -355,6 +367,22 @@ export function ResearchStudio({
                 Auto-find &amp; attach copyright-free photo (Wikimedia Commons / Openverse / Pexels / Pixabay)
               </span>
             </label>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+            Source Article URL or RSS Feed URL (Optional — synthesize directly from a link or feed)
+          </label>
+          <div className="relative">
+            <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="url"
+              value={sourceUrl}
+              onChange={(e) => setSourceUrl(e.target.value)}
+              placeholder="https://example.com/news-article or https://example.com/feed.xml"
+              className="w-full pl-10 pr-4 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 font-mono"
+            />
           </div>
         </div>
 
@@ -767,9 +795,13 @@ export function ResearchStudio({
                       className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   ) : (
-                    <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
-                      {draft.instagramCaption}
-                    </div>
+                    <SocialDraftPreviewCard
+                      platform="instagram"
+                      draft={draft}
+                      accountLabel={activeAccountLabel}
+                      imageUrl={previewImageUrl}
+                      linkSocialToBlog={linkSocialToBlog}
+                    />
                   )}
                 </div>
               )}
@@ -800,9 +832,13 @@ export function ResearchStudio({
                       className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   ) : (
-                    <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
-                      {draft.blueskyPost}
-                    </div>
+                    <SocialDraftPreviewCard
+                      platform="bluesky"
+                      draft={draft}
+                      accountLabel={activeAccountLabel}
+                      imageUrl={previewImageUrl}
+                      linkSocialToBlog={linkSocialToBlog}
+                    />
                   )}
                 </div>
               )}
@@ -823,9 +859,13 @@ export function ResearchStudio({
                       className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   ) : (
-                    <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
-                      {draft.facebookPost}
-                    </div>
+                    <SocialDraftPreviewCard
+                      platform="facebook"
+                      draft={draft}
+                      accountLabel={activeAccountLabel}
+                      imageUrl={previewImageUrl}
+                      linkSocialToBlog={linkSocialToBlog}
+                    />
                   )}
                 </div>
               )}
@@ -858,7 +898,16 @@ export function ResearchStudio({
                     </div>
                   </div>
 
-                  {!useXThread ? (
+                  {previewMode === 'preview' ? (
+                    <SocialDraftPreviewCard
+                      platform="x"
+                      draft={draft}
+                      accountLabel={activeAccountLabel}
+                      imageUrl={previewImageUrl}
+                      useXThread={useXThread}
+                      linkSocialToBlog={linkSocialToBlog}
+                    />
+                  ) : !useXThread ? (
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between text-xs text-slate-500">
                         <span>Single Post</span>
@@ -875,19 +924,13 @@ export function ResearchStudio({
                         max={280}
                         className="w-full h-1.5 rounded-full overflow-hidden [&::-webkit-progress-bar]:bg-slate-100 [&::-webkit-progress-value]:bg-blue-600 [&::-moz-progress-bar]:bg-blue-600"
                       />
-                      {previewMode === 'edit' ? (
-                        <textarea
-                          rows={4}
-                          maxLength={280}
-                          value={draft.xPost}
-                          onChange={(e) => setDraft({ ...draft, xPost: e.target.value })}
-                          className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
-                      ) : (
-                        <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap">
-                          {draft.xPost}
-                        </div>
-                      )}
+                      <textarea
+                        rows={4}
+                        maxLength={280}
+                        value={draft.xPost}
+                        onChange={(e) => setDraft({ ...draft, xPost: e.target.value })}
+                        className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -897,23 +940,17 @@ export function ResearchStudio({
                             <span>Post {idx + 1}</span>
                             <span className="font-mono tabular-nums">{part.length} / 280</span>
                           </div>
-                          {previewMode === 'edit' ? (
-                            <textarea
-                              rows={3}
-                              maxLength={280}
-                              value={part}
-                              onChange={(e) => {
-                                const next = [...(draft.xThread ?? [])];
-                                next[idx] = e.target.value;
-                                setDraft({ ...draft, xThread: next });
-                              }}
-                              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                            />
-                          ) : (
-                            <div className="p-4 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap">
-                              {part}
-                            </div>
-                          )}
+                          <textarea
+                            rows={3}
+                            maxLength={280}
+                            value={part}
+                            onChange={(e) => {
+                              const next = [...(draft.xThread ?? [])];
+                              next[idx] = e.target.value;
+                              setDraft({ ...draft, xThread: next });
+                            }}
+                            className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
                         </div>
                       ))}
                     </div>
@@ -938,9 +975,13 @@ export function ResearchStudio({
                       className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   ) : (
-                    <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
-                      {draft.linkedinPost}
-                    </div>
+                    <SocialDraftPreviewCard
+                      platform="linkedin"
+                      draft={draft}
+                      accountLabel={activeAccountLabel}
+                      imageUrl={previewImageUrl}
+                      linkSocialToBlog={linkSocialToBlog}
+                    />
                   )}
                 </div>
               )}
@@ -973,9 +1014,13 @@ export function ResearchStudio({
                       className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   ) : (
-                    <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
-                      {draft.threadsPost}
-                    </div>
+                    <SocialDraftPreviewCard
+                      platform="threads"
+                      draft={draft}
+                      accountLabel={activeAccountLabel}
+                      imageUrl={previewImageUrl}
+                      linkSocialToBlog={linkSocialToBlog}
+                    />
                   )}
                 </div>
               )}
@@ -1012,9 +1057,13 @@ export function ResearchStudio({
                             className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
                         ) : (
-                          <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
-                            {mastodonText}
-                          </div>
+                          <SocialDraftPreviewCard
+                            platform="mastodon"
+                            draft={draft}
+                            accountLabel={activeAccountLabel}
+                            imageUrl={previewImageUrl}
+                            linkSocialToBlog={linkSocialToBlog}
+                          />
                         )}
                       </>
                     );
@@ -1053,9 +1102,13 @@ export function ResearchStudio({
                             className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
                         ) : (
-                          <div className="p-5 border border-slate-200 rounded-lg bg-slate-50 text-sm text-slate-900 whitespace-pre-wrap leading-relaxed">
-                            {telegramText}
-                          </div>
+                          <SocialDraftPreviewCard
+                            platform="telegram"
+                            draft={draft}
+                            accountLabel={activeAccountLabel}
+                            imageUrl={previewImageUrl}
+                            linkSocialToBlog={linkSocialToBlog}
+                          />
                         )}
                       </>
                     );
@@ -1236,23 +1289,43 @@ export function ResearchStudio({
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={linkSocialToBlog}
-                  onChange={(e) => setLinkSocialToBlog(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
-                />
-                <div className="text-xs space-y-0.5 min-w-0">
-                  <div className="font-medium text-slate-900">
-                    Blog-first sequential publish &amp; link sharing
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={linkSocialToBlog}
+                    onChange={(e) => setLinkSocialToBlog(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                  />
+                  <div className="text-xs space-y-0.5 min-w-0">
+                    <div className="font-medium text-slate-900">
+                      Blog-first sequential publish &amp; link sharing
+                    </div>
+                    <div className="text-slate-500 leading-relaxed break-words">
+                      Publishes the full article to Blogger/WordPress first, captures its live URL,
+                      and shares Headline + 2-line teaser + Read More link across connected social apps.
+                    </div>
                   </div>
-                  <div className="text-slate-500 leading-relaxed break-words">
-                    Publishes the full article to Blogger/WordPress first, captures its live URL,
-                    and shares Headline + 2-line teaser + Read More link across connected social apps.
-                  </div>
-                </div>
-              </label>
+                </label>
+
+                {linkSocialToBlog && (
+                  <label className="flex items-start gap-2 pt-2 border-t border-slate-200/80 pl-6 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={appendUtmTracking}
+                      onChange={(e) => setAppendUtmTracking(e.target.checked)}
+                      className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                    />
+                    <div className="text-[11px] text-slate-600 leading-relaxed">
+                      <span className="font-medium text-slate-800">
+                        Append automatic UTM tracking links (Optional)
+                      </span>{' '}
+                      — Adds <span className="font-mono">utm_source=&lt;platform&gt;&amp;utm_medium=social</span>{' '}
+                      to shared blog links for Google Analytics / Search Console attribution.
+                    </div>
+                  </label>
+                )}
+              </div>
 
               <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
                 <input

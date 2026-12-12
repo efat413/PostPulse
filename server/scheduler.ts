@@ -17,6 +17,7 @@ import {
   publishWithFailover,
   sortPlatformsBlogFirst,
 } from './publishers.ts';
+import { fetchSourceFromUrl, type ExtractedSourceContext } from './sourceFetch.ts';
 import { appendLog, refreshDbFromD1, saveDb } from './store.ts';
 
 const FINISHED_PROGRESS_TTL_MS = 90_000;
@@ -76,6 +77,132 @@ export function getUserScheduleProgress(userId: string): ScheduleRunProgress[] {
 
 const runningScheduleIds = new Set<string>();
 
+export function isValidTimeZone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getHourInTimeZone(date: Date, timeZone?: string): number {
+  const safeTz = timeZone && isValidTimeZone(timeZone) ? timeZone : 'UTC';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: safeTz,
+      hour12: false,
+      hour: '2-digit',
+    }).formatToParts(date);
+    const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+    return rawHour === 24 ? 0 : rawHour;
+  } catch {
+    return date.getUTCHours();
+  }
+}
+
+export function isWithinPostingWindow(
+  date: Date,
+  schedule: Pick<AutomationSchedule, 'timezone' | 'activeStartHour' | 'activeEndHour'>
+): boolean {
+  const start = schedule.activeStartHour;
+  const end = schedule.activeEndHour;
+  if (
+    typeof start !== 'number' ||
+    typeof end !== 'number' ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start === end
+  ) {
+    return true;
+  }
+  const hour = getHourInTimeZone(date, schedule.timezone);
+  if (start < end) {
+    return hour >= start && hour < end;
+  }
+  // Overnight window (e.g. 22 -> 06)
+  return hour >= start || hour < end;
+}
+
+export function findNextWindowOpeningIso(
+  schedule: Pick<AutomationSchedule, 'timezone' | 'activeStartHour' | 'activeEndHour'>,
+  fromMs = Date.now()
+): string {
+  if (isWithinPostingWindow(new Date(fromMs), schedule)) {
+    return new Date(fromMs).toISOString();
+  }
+  // Step forward in 15-minute increments (handles half-hour/45-min timezone offsets cleanly)
+  const stepMs = 15 * 60 * 1000;
+  for (let i = 1; i <= 104; i += 1) {
+    const candidateMs = fromMs + i * stepMs;
+    if (isWithinPostingWindow(new Date(candidateMs), schedule)) {
+      return new Date(candidateMs).toISOString();
+    }
+  }
+  return new Date(fromMs + 3600 * 1000).toISOString();
+}
+
+export function computeNextRunAt(
+  schedule: Pick<AutomationSchedule, 'postsPerDay' | 'timezone' | 'activeStartHour' | 'activeEndHour'>,
+  fromMs = Date.now()
+): string {
+  const intervalMs = Math.round((24 / Math.max(1, schedule.postsPerDay)) * 3600 * 1000);
+  const candidateMs = fromMs + intervalMs;
+  return findNextWindowOpeningIso(schedule, candidateMs);
+}
+
+function normalizeTopicForDedupe(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\p{L}]+/gu, ' ')
+    .trim();
+}
+
+function filterFreshRssSourceContext(
+  extracted: ExtractedSourceContext,
+  recentTopics: string[]
+): ExtractedSourceContext {
+  const items = extracted.rssItems ?? [];
+  if (items.length === 0) return extracted;
+
+  const normalizedRecent = recentTopics
+    .map(normalizeTopicForDedupe)
+    .filter((t) => t.length >= 6);
+
+  const uncovered = items.filter((item) => {
+    const normTitle = normalizeTopicForDedupe(item.title);
+    if (!normTitle) return false;
+    return !normalizedRecent.some(
+      (prev) =>
+        prev === normTitle ||
+        (normTitle.length >= 12 && prev.includes(normTitle)) ||
+        (prev.length >= 12 && normTitle.includes(prev))
+    );
+  });
+
+  const selected = (uncovered.length > 0 ? uncovered : items).slice(0, 5);
+  const lines = selected.map((item, idx) => {
+    const metaParts = [item.date, item.link].filter(Boolean).join(' · ');
+    return `${idx + 1}. ${item.title}${metaParts ? ` (${metaParts})` : ''}\n${item.summary}`;
+  });
+
+  const relatedSources = [{ title: extracted.title, uri: extracted.url }];
+  for (const item of selected) {
+    if (item.link && relatedSources.length < 6) {
+      relatedSources.push({ title: item.title.slice(0, 120), uri: item.link });
+    }
+  }
+
+  return {
+    ...extracted,
+    summary: `RSS/Atom Feed: ${extracted.title}\n\n${
+      uncovered.length > 0 ? 'Fresh Uncovered Feed Stories' : 'Latest Feed Stories'
+    } (Pick the single best story not covered before):\n${lines.join('\n\n')}`.slice(0, 4800),
+    relatedSources,
+    rssItems: selected,
+  };
+}
+
 export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
   post: PostRecord | null;
   error?: string;
@@ -105,6 +232,20 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       ? decryptCredentials(storedUserKey.encryptedKey)?.apiKey?.trim() || null
       : null;
 
+    let sourceContext: ExtractedSourceContext | null = null;
+    if (freshSchedule.rssFeedUrl) {
+      updateScheduleProgress(freshSchedule, {
+        status: 'running',
+        percent: 12,
+        stepIndex: 1,
+        totalSteps: 5,
+        stageLabel: 'Step 1/5 · Reading configured RSS/Atom feed...',
+        detail: freshSchedule.rssFeedUrl,
+      });
+      const extracted = await fetchSourceFromUrl(freshSchedule.rssFeedUrl);
+      sourceContext = filterFreshRssSourceContext(extracted, freshSchedule.recentTopics);
+    }
+
     const result = await researchAndGenerateBundle({
       niche: freshSchedule.niche,
       topic: freshSchedule.customKeywords || undefined,
@@ -112,6 +253,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       autoAttachFreeImage: freshSchedule.autoAttachFreeImage !== false,
       avoidTopics: freshSchedule.recentTopics,
       userGeminiKey: decryptedUserKey,
+      sourceContext,
       onProgress: (evt) => {
         updateScheduleProgress(freshSchedule, {
           status: evt.stage === 'queued' ? 'queued' : 'running',
@@ -201,7 +343,11 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
       const contentForPlatform =
         useBlogFirst && !isBlogPlatform && liveBlogUrl
-          ? buildBlogLinkedSocialContent(result.content, liveBlogUrl)
+          ? buildBlogLinkedSocialContent(result.content, liveBlogUrl, {
+              appendUtm: Boolean(freshSchedule.appendUtmTracking),
+              targetPlatform: platform,
+              campaignHint: result.content.seoSlug,
+            })
           : result.content;
 
       const outcome = await publishWithFailover({
@@ -258,8 +404,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
     else if (failures > 0) status = 'failed';
 
     const nowIso = new Date().toISOString();
-    const intervalMs = Math.round((24 / Math.max(1, schedule.postsPerDay)) * 3600 * 1000);
-    const nextRunIso = new Date(Date.now() + intervalMs).toISOString();
+    const nextRunIso = computeNextRunAt(freshSchedule, Date.now());
 
     const post: PostRecord = {
       id: `post_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -282,7 +427,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       percent: 98,
       stepIndex: 5,
       totalSteps: 5,
-      stageLabel: 'Step 5/5 · Saving post & activity logs to D1...',
+      stageLabel: 'Step 5/5 · Saving post & activity logs...',
       detail: undefined,
       topic: result.chosenTopic,
     });
@@ -306,7 +451,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
         postId: post.id,
         scheduleId: schedule.id,
         status: failures > 0 && successes === 0 ? 'warning' : 'success',
-        message: `Automated schedule "${schedule.name}" generated "${result.chosenTopic}" via ${result.keySourceLabel} (${successes} published, ${failures} failed).`,
+        message: `Automated schedule "${schedule.name}" generated "${result.chosenTopic}" (${successes} published, ${failures} failed).`,
       });
     });
 
@@ -337,9 +482,8 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
     await saveDb((draft) => {
       const target = draft.schedules.find((s) => s.id === schedule.id);
       if (target) {
-        const intervalMs = Math.round((24 / Math.max(1, target.postsPerDay)) * 3600 * 1000);
         target.lastRunAt = new Date().toISOString();
-        target.nextRunAt = new Date(Date.now() + intervalMs).toISOString();
+        target.nextRunAt = computeNextRunAt(target, Date.now());
       }
       appendLog(draft, {
         userId: schedule.userId,
@@ -375,7 +519,8 @@ export async function runDueSchedules(userIdFilter?: string): Promise<{
   activeDueSweep = (async () => {
     const db = await refreshDbFromD1();
     const nowMs = Date.now();
-    const due = db.schedules
+    const nowDate = new Date(nowMs);
+    const rawDue = db.schedules
       .filter((s) => {
         if (!s.active) return false;
         if (userIdFilter && s.userId !== userIdFilter) return false;
@@ -383,6 +528,20 @@ export async function runDueSchedules(userIdFilter?: string): Promise<{
         return Number.isFinite(dueMs) && dueMs <= nowMs;
       })
       .sort((a, b) => new Date(a.nextRunAt).getTime() - new Date(b.nextRunAt).getTime());
+
+    const quietHoursDeferred = rawDue.filter((s) => !isWithinPostingWindow(nowDate, s));
+    if (quietHoursDeferred.length > 0) {
+      await saveDb((draft) => {
+        for (const deferred of quietHoursDeferred) {
+          const target = draft.schedules.find((item) => item.id === deferred.id);
+          if (target) {
+            target.nextRunAt = findNextWindowOpeningIso(target, nowMs);
+          }
+        }
+      }).catch(() => {});
+    }
+
+    const due = rawDue.filter((s) => isWithinPostingWindow(nowDate, s));
 
     // On Cloudflare Workers Free Plan, process at most 1 due rule per 5-minute cron tick
     // so external subrequests remain safely below the 50-subrequest per-invocation cap.

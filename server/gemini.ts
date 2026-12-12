@@ -2,6 +2,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import type { GeneratedContentBundle, GroundingSource } from '../src/types.ts';
 import { getEnv, getEnvEntries } from './env.ts';
 import { findBestFreeImageForTopic } from './images.ts';
+import type { ExtractedSourceContext } from './sourceFetch.ts';
 
 const GEMINI_STEP_TIMEOUT_MS = 60_000;
 const GEMINI_INTER_STEP_GAP_MS = 1_500;
@@ -123,12 +124,36 @@ export function getConfiguredGeminiKeys(): string[] {
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 
-function formatFriendlyGeminiError(err: unknown, slot: number, isUserKey = false): string {
+function formatFriendlyGeminiError(
+  err: unknown,
+  slot: number,
+  isUserKey = false,
+  includeInternalSlot = false
+): string {
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();
-  const keyLabel = isUserKey ? 'Personal Gemini API key' : `Gemini API key slot #${slot}`;
+  if (!isUserKey && !includeInternalSlot) {
+    if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+      return 'AI service is temporarily busy. Please add your own Gemini API key or try again in a moment.';
+    }
+    if (
+      lower.includes('api_key_invalid') ||
+      lower.includes('api key not valid') ||
+      lower.includes('401') ||
+      lower.includes('403') ||
+      lower.includes('permission_denied')
+    ) {
+      return 'AI service is temporarily unavailable. Please add your own Gemini API key or try again later.';
+    }
+    if (lower.includes('timed out')) {
+      return 'AI research took too long to respond. Please try again.';
+    }
+    return 'AI content generation failed. Please try again shortly.';
+  }
+
+  const keyLabel = isUserKey ? 'Your Gemini API key' : `Gemini API key slot #${slot}`;
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
-    return `${keyLabel} quota exhausted (HTTP 429 RESOURCE_EXHAUSTED). If you created a new key in the same Google Cloud project, all keys in that project share the same quota—create the key in a separate project or enable billing.`;
+    return `${keyLabel} quota is exhausted (HTTP 429). Please wait a moment, check your Google AI Studio billing/quota, or try another key.`;
   }
   if (
     lower.includes('api_key_invalid') ||
@@ -137,9 +162,9 @@ function formatFriendlyGeminiError(err: unknown, slot: number, isUserKey = false
     lower.includes('403') ||
     lower.includes('permission_denied')
   ) {
-    return `${keyLabel} was rejected by Google (${raw}). Please check your key in Google AI Studio.`;
+    return `${keyLabel} was rejected by Google. Please check that your key is valid in Google AI Studio.`;
   }
-  return raw;
+  return includeInternalSlot ? raw : 'AI request could not be completed with your Gemini API key.';
 }
 
 export function clearGeminiKeyCooldown(apiKey: string): void {
@@ -154,7 +179,7 @@ export function clearGeminiKeyCooldown(apiKey: string): void {
 
 export async function pingSingleGeminiKey(
   apiKey: string,
-  options?: { slot?: number; isUserKey?: boolean }
+  options?: { slot?: number; isUserKey?: boolean; includeInternalSlot?: boolean }
 ): Promise<{
   slot: number;
   ok: boolean;
@@ -164,7 +189,8 @@ export async function pingSingleGeminiKey(
 }> {
   const slot = options?.slot ?? 1;
   const isUserKey = Boolean(options?.isUserKey);
-  const label = isUserKey ? 'Personal Gemini API key' : `Gemini API key slot #${slot}`;
+  const includeInternalSlot = Boolean(options?.includeInternalSlot);
+  const label = isUserKey ? 'Your Gemini API key' : `Gemini API key slot #${slot}`;
   const checkedAt = new Date().toISOString();
   const trimmedKey = apiKey.trim();
   const startedAt = Date.now();
@@ -223,7 +249,7 @@ export async function pingSingleGeminiKey(
       slot,
       ok: false,
       latencyMs: Math.max(1, Date.now() - startedAt),
-      message: formatFriendlyGeminiError(err, slot, isUserKey),
+      message: formatFriendlyGeminiError(err, slot, isUserKey, includeInternalSlot),
       checkedAt,
     };
   }
@@ -248,7 +274,11 @@ export async function pingConfiguredGeminiKeys(): Promise<
   }> = [];
 
   for (let idx = 0; idx < keys.length; idx += 1) {
-    const result = await pingSingleGeminiKey(keys[idx], { slot: idx + 1, isUserKey: false });
+    const result = await pingSingleGeminiKey(keys[idx], {
+      slot: idx + 1,
+      isUserKey: false,
+      includeInternalSlot: true,
+    });
     results.push(result);
     if (idx < keys.length - 1) {
       await sleep(300);
@@ -316,7 +346,7 @@ function buildOrderedCandidateQueue(
     candidates.push({
       slot: 0,
       isUserKey: true,
-      label: 'Personal Gemini API key',
+      label: 'your Gemini API key',
       key: trimmedUserKey,
     });
   }
@@ -331,7 +361,7 @@ function buildOrderedCandidateQueue(
       candidates.push({
         slot: idx + 1,
         isUserKey: false,
-        label: `Server Gemini API key slot #${idx + 1}`,
+        label: 'workspace AI service',
         key,
       });
     }
@@ -372,7 +402,7 @@ async function runPacedGeminiStep<T>(
   const ordered = buildOrderedCandidateQueue(serverKeys, options?.userGeminiKey);
   if (ordered.length === 0) {
     throw new Error(
-      'No Gemini API key is configured. Add your personal Gemini API key in your workspace or ask an administrator to configure server secrets.'
+      'No Gemini API key is configured. Please paste and save your Gemini API key in the Add Gemini API Key box.'
     );
   }
 
@@ -482,25 +512,25 @@ async function runPacedGeminiStep<T>(
 
       if (failover && idx < attemptPairs.length - 1) {
         const nextPair = attemptPairs[idx + 1];
-        if (nextPair.key !== key) {
+        if (isUserKey && nextPair.key !== key) {
           failoverNotes.push(
-            `${stepLabel}: ${label} (${modelName}) hit quota/error (${errMsg.slice(0, 100)}); switching to ${nextPair.label}.`
+            `${stepLabel}: Your Gemini API key hit a quota limit; switched to backup AI service.`
           );
-        } else {
+        } else if (isUserKey) {
           failoverNotes.push(
-            `${stepLabel}: ${modelName} on ${label} hit quota limit; falling back to ${nextPair.modelName}.`
+            `${stepLabel}: Switched to a backup AI model due to rate limits.`
           );
         }
         await sleep(600);
         continue;
       }
 
-      throw new Error(formatFriendlyGeminiError(err, slot, isUserKey));
+      throw new Error(formatFriendlyGeminiError(err, slot, isUserKey, false));
     }
   }
 
   throw new Error(
-    formatFriendlyGeminiError(lastError, lastCandidate.slot, lastCandidate.isUserKey)
+    formatFriendlyGeminiError(lastError, lastCandidate.slot, lastCandidate.isUserKey, false)
   );
 }
 
@@ -593,6 +623,7 @@ export async function researchAndGenerateBundle(params: {
   autoAttachFreeImage?: boolean;
   avoidTopics?: string[];
   userGeminiKey?: string | null;
+  sourceContext?: ExtractedSourceContext | null;
   onProgress?: (event: GeminiWorkflowProgressEvent) => void;
 }): Promise<ResearchAndGenerateResult> {
   if ((geminiState.pendingWorkflowCount ?? 0) > 0) {
@@ -612,6 +643,7 @@ export async function researchAndGenerateBundle(params: {
     const customInstruction = params.customInstruction?.trim() || '';
     const avoidList = (params.avoidTopics ?? []).slice(0, 20);
     const userGeminiKey = params.userGeminiKey?.trim() || null;
+    const sourceContext = params.sourceContext ?? null;
 
     const avoidPrompt =
       avoidList.length > 0
@@ -622,9 +654,15 @@ export async function researchAndGenerateBundle(params: {
       ? `\nEditorial & Tone Directive from User:\n${customInstruction}`
       : '';
 
-    const researchPrompt = customTopic
-      ? `Research the latest real-time news, verified facts, key developments, dates, and public context about: "${customTopic}" within the "${niche}" category.${avoidPrompt}${instructionFocus}\n\nProvide a concise, well-organized factual briefing (250-400 words) with key statistics, attributed claims, and why this matters right now.`
-      : `Discover the single most important, fresh breaking story or trending development happening right now in the "${niche}" niche.${avoidPrompt}${instructionFocus}\n\nFirst state the exact specific headline/topic you selected, then provide a concise factual briefing (250-400 words) with verified facts, timelines, key stakeholders, and context.`;
+    const sourceBlock = sourceContext
+      ? `\nPrimary Source ${sourceContext.feedType === 'rss' ? 'RSS/Atom Feed' : 'Web Article'} (${sourceContext.url}):\n${sourceContext.summary}\n\nBase the factual briefing primarily on this source material${customTopic ? ` with special focus on "${customTopic}"` : ''}.`
+      : '';
+
+    const researchPrompt = sourceContext
+      ? `Synthesize a concise, accurate editorial briefing (250-400 words) from the provided ${sourceContext.feedType === 'rss' ? 'RSS feed stories' : 'source article'} within the "${niche}" category.${customTopic ? ` Focus Angle: "${customTopic}".` : ''}${avoidPrompt}${instructionFocus}${sourceBlock}\n\nState the exact headline/topic first, followed by verified facts, dates, key figures, and why it matters.`
+      : customTopic
+        ? `Research the latest real-time news, verified facts, key developments, dates, and public context about: "${customTopic}" within the "${niche}" category.${avoidPrompt}${instructionFocus}\n\nProvide a concise, well-organized factual briefing (250-400 words) with key statistics, attributed claims, and why this matters right now.`
+        : `Discover the single most important, fresh breaking story or trending development happening right now in the "${niche}" niche.${avoidPrompt}${instructionFocus}\n\nFirst state the exact specific headline/topic you selected, then provide a concise factual briefing (250-400 words) with verified facts, timelines, key stakeholders, and context.`;
 
     const allFailoverNotes: string[] = [];
 
@@ -655,14 +693,14 @@ export async function researchAndGenerateBundle(params: {
 
     if (searchOnCooldown) {
       allFailoverNotes.push(
-        'Step 1/2: Search Grounding on temporary Free-Tier cooldown; using standard AI briefing to conserve API quota & Worker subrequests.'
+        'Step 1/2: Using standard AI research briefing while live web search cools down.'
       );
       params.onProgress?.({
         stage: 'research',
         stepIndex: 1,
         percent: 28,
-        label: 'Step 1/5 · Running Free-Tier AI briefing...',
-        detail: 'Conserving quota & Worker subrequests by skipping rate-limited Search Grounding.',
+        label: 'Step 1/5 · Running standard AI briefing...',
+        detail: 'Using standard research briefing while web search cools down.',
       });
       step1 = await runPacedGeminiStep(
         'Step 1/2 (Standard Research Briefing)',
@@ -677,7 +715,7 @@ export async function researchAndGenerateBundle(params: {
           });
           const text = (res.text ?? '').trim();
           if (!text) {
-            throw new Error('Gemini returned an empty research briefing.');
+            throw new Error('AI returned an empty research briefing.');
           }
           return { text, sources: [] };
         },
@@ -699,7 +737,7 @@ export async function researchAndGenerateBundle(params: {
             });
             const text = (res.text ?? '').trim();
             if (!text) {
-              throw new Error('Gemini Search Grounding returned an empty research briefing.');
+              throw new Error('AI Search Grounding returned an empty research briefing.');
             }
             return { text, sources: extractGroundingSources(res) };
           },
@@ -716,14 +754,14 @@ export async function researchAndGenerateBundle(params: {
           );
         }
         allFailoverNotes.push(
-          'Step 1/2: Google Search Grounding is restricted or out of free-tier quota on this API key; continuing with standard AI briefing without live web search.'
+          'Step 1/2: Live web search is temporarily unavailable; continuing with standard AI research briefing.'
         );
         params.onProgress?.({
           stage: 'research',
           stepIndex: 1,
           percent: 28,
-          label: 'Step 1/5 · Running Free-Tier AI briefing...',
-          detail: 'Google Search Grounding rate-limited; switched to standard briefing.',
+          label: 'Step 1/5 · Running standard AI briefing...',
+          detail: 'Switched to standard research briefing.',
         });
         await sleep(600);
 
@@ -750,7 +788,15 @@ export async function researchAndGenerateBundle(params: {
     }
 
     allFailoverNotes.push(...step1.failoverNotes);
-    const { text: researchText, sources } = step1.result;
+    const { text: researchText, sources: groundedSources } = step1.result;
+    const sources: GroundingSource[] = [];
+    const seenSourceUris = new Set<string>();
+    for (const s of [...(sourceContext?.relatedSources ?? []), ...groundedSources]) {
+      if (s?.uri && !seenSourceUris.has(s.uri)) {
+        seenSourceUris.add(s.uri);
+        sources.push(s);
+      }
+    }
 
     // Workflow Step 2: Unified Long-Form Blog Article, SEO Metadata & Social Adaptations (1 API call saves Free-Tier quota & Worker subrequests)
     params.onProgress?.({

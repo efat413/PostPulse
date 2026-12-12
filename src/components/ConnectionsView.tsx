@@ -660,8 +660,8 @@ export function ConnectionsView({
                             <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2">
                               <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                               <span>
-                                Ephemeral encryption key changed on restart. Edit and re-save this
-                                account or set ENCRYPTION_KEY.
+                                Saved credentials need to be updated. Please edit and re-save this
+                                account.
                               </span>
                             </div>
                           )}
@@ -742,9 +742,9 @@ export function ConnectionsView({
                               </button>
                             </div>
                             <p className="text-[11px] text-blue-800/90 leading-relaxed">
-                              Your refresh token is encrypted in Cloudflare D1 and automatically
-                              renews expired access tokens before publishing. Update label, priority,
-                              or Blog ID below, or switch to the Manual tab to replace with a manual
+                              Your refresh token is securely encrypted and automatically renews
+                              expired access tokens before publishing. Update label, priority, or
+                              Blog ID below, or switch to the Manual tab to replace with a manual
                               token.
                             </p>
                           </div>
@@ -834,24 +834,17 @@ export function ConnectionsView({
                           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2 text-xs text-slate-600">
                             <p className="leading-relaxed">
                               Sign in with Google once to grant Blogger posting permission. Your
-                              blogs are detected automatically and an encrypted{' '}
-                              <span className="font-mono text-slate-800">refresh_token</span> is
-                              saved in Cloudflare D1 so 24/7 auto-publishing never expires.
+                              blogs are detected automatically and an encrypted token is saved
+                              securely so 24/7 auto-publishing keeps working.
                             </p>
                             {oauthStatus && !oauthStatus.configured && (
                               <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-900 space-y-1">
                                 <div className="font-semibold">
-                                  Admin Setup Needed for Google OAuth:
+                                  Google Sign-In is currently unavailable
                                 </div>
                                 <div>
-                                  Set <span className="font-mono">GOOGLE_CLIENT_ID</span> and{' '}
-                                  <span className="font-mono">GOOGLE_CLIENT_SECRET</span> in your
-                                  Environment Secrets and add callback URI{' '}
-                                  <span className="font-mono break-all">
-                                    {oauthStatus.redirectUri}
-                                  </span>{' '}
-                                  in Google Cloud Console, or use{' '}
-                                  <strong>Manual Blog ID &amp; Token</strong>.
+                                  Please use the <strong>Manual Blog ID &amp; Token</strong> tab
+                                  above to connect your Blogger account, or contact support.
                                 </div>
                               </div>
                             )}

@@ -11,6 +11,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Rss,
   Trash2,
 } from 'lucide-react';
 import { api, ApiError, formatShortTime, safeExternalHref } from '../lib/api';
@@ -24,6 +25,37 @@ import {
   type ScheduleRunProgress,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
+
+const COMMON_TIMEZONES = [
+  'UTC',
+  'Asia/Dhaka',
+  'Asia/Kolkata',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
+
+function getDefaultBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+function formatHourLabel(hour: number): string {
+  const padded = String(hour).padStart(2, '0');
+  const suffix = hour < 12 ? 'AM' : 'PM';
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  return `${padded}:00 (${h12} ${suffix})`;
+}
 
 interface SchedulesViewProps {
   token: string;
@@ -49,15 +81,27 @@ export function SchedulesView({
     [connections]
   );
 
+  const browserTimezone = useMemo(() => getDefaultBrowserTimezone(), []);
+  const timezoneOptions = useMemo(
+    () => Array.from(new Set([browserTimezone, ...COMMON_TIMEZONES])),
+    [browserTimezone]
+  );
+
   const [name, setName] = useState('');
   const [niche, setNiche] = useState<string>(availableNiches[0]);
   const [customKeywords, setCustomKeywords] = useState('');
+  const [rssFeedUrl, setRssFeedUrl] = useState('');
   const [customInstruction, setCustomInstruction] = useState('');
   const [postsPerDay, setPostsPerDay] = useState(3);
+  const [timezone, setTimezone] = useState<string>(browserTimezone);
+  const [usePostingWindow, setUsePostingWindow] = useState(false);
+  const [activeStartHour, setActiveStartHour] = useState(8);
+  const [activeEndHour, setActiveEndHour] = useState(22);
   const [allConnectedPlatforms, setAllConnectedPlatforms] = useState(true);
   const [targetPlatforms, setTargetPlatforms] = useState<PlatformId[]>(connectedPlatforms);
   const prevConnectedRef = useRef<PlatformId[]>(connectedPlatforms);
   const [publishBlogFirst, setPublishBlogFirst] = useState(true);
+  const [appendUtmTracking, setAppendUtmTracking] = useState(false);
   const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
   const [smartLinkUrl, setSmartLinkUrl] = useState('');
   const [smartLinkText, setSmartLinkText] = useState('');
@@ -70,11 +114,17 @@ export function SchedulesView({
   const [editRuleName, setEditRuleName] = useState('');
   const [editRuleNiche, setEditRuleNiche] = useState<string>(availableNiches[0]);
   const [editRuleKeywords, setEditRuleKeywords] = useState('');
+  const [editRuleRssFeedUrl, setEditRuleRssFeedUrl] = useState('');
   const [editRuleInstruction, setEditRuleInstruction] = useState('');
   const [editRulePostsPerDay, setEditRulePostsPerDay] = useState(3);
+  const [editRuleTimezone, setEditRuleTimezone] = useState<string>(browserTimezone);
+  const [editRuleUseWindow, setEditRuleUseWindow] = useState(false);
+  const [editRuleStartHour, setEditRuleStartHour] = useState(8);
+  const [editRuleEndHour, setEditRuleEndHour] = useState(22);
   const [editRuleAllConnected, setEditRuleAllConnected] = useState(true);
   const [editRulePlatforms, setEditRulePlatforms] = useState<PlatformId[]>([]);
   const [editRuleBlogFirst, setEditRuleBlogFirst] = useState(true);
+  const [editRuleUtmTracking, setEditRuleUtmTracking] = useState(false);
   const [editRuleAutoImage, setEditRuleAutoImage] = useState(true);
   const [editRuleSmartLinkUrl, setEditRuleSmartLinkUrl] = useState('');
   const [editRuleSmartLinkText, setEditRuleSmartLinkText] = useState('');
@@ -207,23 +257,33 @@ export function SchedulesView({
       setError('Select at least one connected app or enable "All connected apps".');
       return;
     }
+    if (usePostingWindow && activeStartHour === activeEndHour) {
+      setError('Active posting window start and end hours must be different.');
+      return;
+    }
     setCreating(true);
     try {
       await api.createSchedule(token, {
         name: name.trim() || `${niche} Daily Dispatch`,
         niche,
         customKeywords,
+        rssFeedUrl: rssFeedUrl.trim() || undefined,
         customInstruction: customInstruction.trim() || undefined,
         postsPerDay,
         targetPlatforms: allConnectedPlatforms ? connectedPlatforms : chosenConnected,
         allConnectedPlatforms,
         publishBlogFirst,
+        appendUtmTracking: publishBlogFirst && appendUtmTracking,
         autoAttachFreeImage,
         smartLinkUrl: smartLinkUrl.trim() || undefined,
         smartLinkText: smartLinkUrl.trim() && smartLinkText.trim() ? smartLinkText.trim() : undefined,
+        timezone,
+        activeStartHour: usePostingWindow ? activeStartHour : null,
+        activeEndHour: usePostingWindow ? activeEndHour : null,
       });
       setName('');
       setCustomKeywords('');
+      setRssFeedUrl('');
       setCustomInstruction('');
       setSmartLinkUrl('');
       setSmartLinkText('');
@@ -276,14 +336,22 @@ export function SchedulesView({
     setEditRuleName(sched.name);
     setEditRuleNiche(sched.niche);
     setEditRuleKeywords(sched.customKeywords ?? '');
+    setEditRuleRssFeedUrl(sched.rssFeedUrl ?? '');
     setEditRuleInstruction(sched.customInstruction ?? '');
     setEditRulePostsPerDay(Math.max(1, Math.min(24, sched.postsPerDay || 1)));
+    setEditRuleTimezone(sched.timezone || browserTimezone);
+    const hasWindow =
+      typeof sched.activeStartHour === 'number' && typeof sched.activeEndHour === 'number';
+    setEditRuleUseWindow(hasWindow);
+    setEditRuleStartHour(hasWindow ? (sched.activeStartHour as number) : 8);
+    setEditRuleEndHour(hasWindow ? (sched.activeEndHour as number) : 22);
     setEditRuleAllConnected(Boolean(sched.allConnectedPlatforms));
     const validTargets = sched.targetPlatforms.filter((p) => connectedPlatforms.includes(p));
     setEditRulePlatforms(
       validTargets.length > 0 ? validTargets : sched.allConnectedPlatforms ? connectedPlatforms : sched.targetPlatforms
     );
     setEditRuleBlogFirst(sched.publishBlogFirst !== false);
+    setEditRuleUtmTracking(Boolean(sched.appendUtmTracking));
     setEditRuleAutoImage(sched.autoAttachFreeImage !== false);
     setEditRuleSmartLinkUrl(sched.smartLinkUrl ?? '');
     setEditRuleSmartLinkText(sched.smartLinkText ?? '');
@@ -304,6 +372,10 @@ export function SchedulesView({
       setError('Select at least one connected app or enable "All connected apps".');
       return;
     }
+    if (editRuleUseWindow && editRuleStartHour === editRuleEndHour) {
+      setError('Active posting window start and end hours must be different.');
+      return;
+    }
 
     const clampedLimit = Math.max(1, Math.min(24, Math.round(editRulePostsPerDay)));
     setSavingRuleId(schedId);
@@ -312,11 +384,16 @@ export function SchedulesView({
         name: editRuleName.trim() || `${editRuleNiche} Daily Dispatch`,
         niche: editRuleNiche,
         customKeywords: editRuleKeywords.trim(),
+        rssFeedUrl: editRuleRssFeedUrl.trim() || null,
         customInstruction: editRuleInstruction.trim() || null,
         postsPerDay: clampedLimit,
+        timezone: editRuleTimezone,
+        activeStartHour: editRuleUseWindow ? editRuleStartHour : null,
+        activeEndHour: editRuleUseWindow ? editRuleEndHour : null,
         allConnectedPlatforms: editRuleAllConnected,
         targetPlatforms: editRuleAllConnected ? connectedPlatforms : chosenConnected,
         publishBlogFirst: editRuleBlogFirst,
+        appendUtmTracking: editRuleBlogFirst && editRuleUtmTracking,
         autoAttachFreeImage: editRuleAutoImage,
         smartLinkUrl: editRuleSmartLinkUrl.trim() || null,
         smartLinkText:
@@ -517,18 +594,113 @@ export function SchedulesView({
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1.5">
-            Custom AI Instructions for This Automation Rule (Optional)
-          </label>
-          <input
-            type="text"
-            maxLength={1000}
-            value={customInstruction}
-            onChange={(e) => setCustomInstruction(e.target.value)}
-            placeholder="e.g. Write in Bengali or English, highlight practical business impact, keep CTA concise..."
-            className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-          />
+        <div className="grid lg:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              RSS / Atom Feed URL (Optional — auto-pulls fresh stories from your feed)
+            </label>
+            <div className="relative">
+              <Rss className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="url"
+                value={rssFeedUrl}
+                onChange={(e) => setRssFeedUrl(e.target.value)}
+                placeholder="https://example.com/feed.xml"
+                className="w-full pl-9 pr-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Custom AI Instructions for This Automation Rule (Optional)
+            </label>
+            <input
+              type="text"
+              maxLength={1000}
+              value={customInstruction}
+              onChange={(e) => setCustomInstruction(e.target.value)}
+              placeholder="e.g. Write in Bengali or English, highlight practical business impact..."
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+        </div>
+
+        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-slate-900">
+                Timezone &amp; Active Posting Hours (Quiet Hours)
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Pick your timezone and optionally restrict automated posts to active hours (skips overnight quiet hours).
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={usePostingWindow}
+                onChange={(e) => setUsePostingWindow(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>Limit to active hours</span>
+            </label>
+          </div>
+
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Timezone</label>
+              <select
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                {timezoneOptions.map((tz) => (
+                  <option key={tz} value={tz}>
+                    {tz}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {usePostingWindow && (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Active From
+                  </label>
+                  <select
+                    value={activeStartHour}
+                    onChange={(e) => setActiveStartHour(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {Array.from({ length: 24 }, (_, h) => (
+                      <option key={h} value={h}>
+                        {formatHourLabel(h)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Active Until (Exclusive)
+                  </label>
+                  <select
+                    value={activeEndHour}
+                    onChange={(e) => setActiveEndHour(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {Array.from({ length: 24 }, (_, h) => (
+                      <option key={h} value={h}>
+                        {formatHourLabel(h)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
@@ -591,19 +763,35 @@ export function SchedulesView({
             </span>
           </label>
 
-          <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
-            <input
-              type="checkbox"
-              checked={publishBlogFirst}
-              onChange={(e) => setPublishBlogFirst(e.target.checked)}
-              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
-            />
-            <span className="text-xs text-slate-700 leading-relaxed">
-              <strong className="text-slate-900 block">Blog-first link sharing</strong>
-              Publish full article to Blogger/WordPress first, then post Headline + 2-line teaser +
-              live Blog link on connected social channels.
-            </span>
-          </label>
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={publishBlogFirst}
+                onChange={(e) => setPublishBlogFirst(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+              />
+              <span className="text-xs text-slate-700 leading-relaxed">
+                <strong className="text-slate-900 block">Blog-first link sharing</strong>
+                Publish full article to Blogger/WordPress first, then post Headline + 2-line teaser +
+                live Blog link on connected social channels.
+              </span>
+            </label>
+            {publishBlogFirst && (
+              <label className="flex items-start gap-2 pt-2 border-t border-slate-200/80 pl-6 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={appendUtmTracking}
+                  onChange={(e) => setAppendUtmTracking(e.target.checked)}
+                  className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                />
+                <span className="text-[11px] text-slate-600 leading-snug">
+                  <strong className="text-slate-800">Auto UTM tracking links</strong> (adds{' '}
+                  <span className="font-mono">utm_source=&lt;platform&gt;</span> for analytics)
+                </span>
+              </label>
+            )}
+          </div>
 
           <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
             <input
@@ -793,10 +981,19 @@ export function SchedulesView({
                       <span aria-hidden="true">·</span>
                       <span>
                         {sched.publishBlogFirst !== false ? 'Blog-first link sharing' : 'Independent captions'}
+                        {sched.publishBlogFirst !== false && sched.appendUtmTracking ? ' + UTM' : ''}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
                         {sched.autoAttachFreeImage !== false ? 'Auto free photo' : 'Manual photo only'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {sched.timezone || 'UTC'}
+                        {typeof sched.activeStartHour === 'number' &&
+                        typeof sched.activeEndHour === 'number'
+                          ? ` (${String(sched.activeStartHour).padStart(2, '0')}:00–${String(sched.activeEndHour).padStart(2, '0')}:00)`
+                          : ' (24/7)'}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{sched.totalRuns} total runs</span>
@@ -806,6 +1003,26 @@ export function SchedulesView({
                         AI Instruction: {sched.customInstruction}
                       </div>
                     )}
+                    {(() => {
+                      const validRssUrl = sched.rssFeedUrl
+                        ? safeExternalHref(sched.rssFeedUrl)
+                        : null;
+                      if (!validRssUrl) return null;
+                      return (
+                        <div className="text-xs text-slate-600 flex flex-wrap items-center gap-1.5 break-all">
+                          <Rss className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span className="font-medium text-slate-700">RSS Source:</span>
+                          <a
+                            href={validRssUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono text-blue-700 hover:underline"
+                          >
+                            {validRssUrl}
+                          </a>
+                        </div>
+                      );
+                    })()}
                     {(() => {
                       const validRuleSmartLink = sched.smartLinkUrl
                         ? safeExternalHref(sched.smartLinkUrl)
@@ -960,18 +1177,106 @@ export function SchedulesView({
                           </div>
                         </div>
 
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                            Custom AI Instructions (Optional)
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={1000}
-                            value={editRuleInstruction}
-                            onChange={(e) => setEditRuleInstruction(e.target.value)}
-                            placeholder="e.g. Write in Bengali or English, highlight practical business impact..."
-                            className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                          />
+                        <div className="grid sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              RSS / Atom Feed URL (Optional)
+                            </label>
+                            <input
+                              type="url"
+                              value={editRuleRssFeedUrl}
+                              onChange={(e) => setEditRuleRssFeedUrl(e.target.value)}
+                              placeholder="https://example.com/feed.xml (leave empty to remove)"
+                              className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Custom AI Instructions (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={1000}
+                              value={editRuleInstruction}
+                              onChange={(e) => setEditRuleInstruction(e.target.value)}
+                              placeholder="e.g. Write in Bengali or English, highlight practical business impact..."
+                              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-800">
+                              Timezone &amp; Active Hours
+                            </span>
+                            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editRuleUseWindow}
+                                onChange={(e) => setEditRuleUseWindow(e.target.checked)}
+                                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                              />
+                              <span>Limit to active hours</span>
+                            </label>
+                          </div>
+                          <div className="grid sm:grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Timezone
+                              </label>
+                              <select
+                                value={editRuleTimezone}
+                                onChange={(e) => setEditRuleTimezone(e.target.value)}
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              >
+                                {Array.from(new Set([editRuleTimezone, ...timezoneOptions])).map(
+                                  (tz) => (
+                                    <option key={tz} value={tz}>
+                                      {tz}
+                                    </option>
+                                  )
+                                )}
+                              </select>
+                            </div>
+                            {editRuleUseWindow && (
+                              <>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Active From
+                                  </label>
+                                  <select
+                                    value={editRuleStartHour}
+                                    onChange={(e) => setEditRuleStartHour(Number(e.target.value))}
+                                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                  >
+                                    {Array.from({ length: 24 }, (_, h) => (
+                                      <option key={h} value={h}>
+                                        {formatHourLabel(h)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Active Until
+                                  </label>
+                                  <select
+                                    value={editRuleEndHour}
+                                    onChange={(e) => setEditRuleEndHour(Number(e.target.value))}
+                                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                  >
+                                    {Array.from({ length: 24 }, (_, h) => (
+                                      <option key={h} value={h}>
+                                        {formatHourLabel(h)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </>
+                            )}
+                          </div>
                         </div>
 
                         <div className="grid sm:grid-cols-2 gap-2.5">
@@ -1016,18 +1321,33 @@ export function SchedulesView({
                             </span>
                           </label>
 
-                          <label className="flex items-start gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={editRuleBlogFirst}
-                              onChange={(e) => setEditRuleBlogFirst(e.target.checked)}
-                              className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
-                            />
-                            <span className="text-[11px] text-slate-700 leading-snug">
-                              <strong className="text-slate-900 block">Blog-first link sharing</strong>
-                              Publish blog post first, then share live link.
-                            </span>
-                          </label>
+                          <div className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-2">
+                            <label className="flex items-start gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editRuleBlogFirst}
+                                onChange={(e) => setEditRuleBlogFirst(e.target.checked)}
+                                className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                              />
+                              <span className="text-[11px] text-slate-700 leading-snug">
+                                <strong className="text-slate-900 block">Blog-first link sharing</strong>
+                                Publish blog post first, then share live link.
+                              </span>
+                            </label>
+                            {editRuleBlogFirst && (
+                              <label className="flex items-start gap-2 pt-1.5 border-t border-slate-200/80 pl-5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editRuleUtmTracking}
+                                  onChange={(e) => setEditRuleUtmTracking(e.target.checked)}
+                                  className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                                />
+                                <span className="text-[11px] text-slate-600 leading-snug">
+                                  <strong className="text-slate-800">Auto UTM tracking links</strong>
+                                </span>
+                              </label>
+                            )}
+                          </div>
 
                           <label className="flex items-start gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
                             <input

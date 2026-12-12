@@ -14,18 +14,24 @@ export function validatePublicWebUrl(rawUrl: string): URL | null {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
     if (parsed.username || parsed.password) return null;
+    if (parsed.port && parsed.port !== '80' && parsed.port !== '443') return null;
 
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().trim();
     if (
+      !host ||
+      !host.includes('.') ||
       host === 'localhost' ||
+      host.endsWith('.localhost') ||
       host.endsWith('.local') ||
       host.endsWith('.internal') ||
+      host.endsWith('.arpa') ||
       host === '0.0.0.0' ||
-      host === '::1' ||
+      host.includes(':') ||
       /^127\./.test(host) ||
       /^10\./.test(host) ||
       /^192\.168\./.test(host) ||
       /^169\.254\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
       /^\d+\.\d+\.\d+\.\d+$/.test(host)
     ) {
@@ -201,14 +207,51 @@ function fitTextWithTrailingLink(
   return `${cleanHeadline.slice(0, Math.max(1, available - 1)).trim()}…${suffix}`;
 }
 
+function appendUtmParamsToUrl(
+  rawUrl: string,
+  platform: PlatformId,
+  campaignHint?: string
+): string {
+  try {
+    const u = new URL(rawUrl);
+    if (!u.searchParams.has('utm_source')) {
+      u.searchParams.set('utm_source', platform);
+    }
+    if (!u.searchParams.has('utm_medium')) {
+      u.searchParams.set('utm_medium', 'social');
+    }
+    if (!u.searchParams.has('utm_campaign')) {
+      const cleanCampaign = (campaignHint || 'postpulse')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64);
+      u.searchParams.set('utm_campaign', cleanCampaign || 'postpulse');
+    }
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function buildBlogLinkedSocialContent(
   content: GeneratedContentBundle,
-  rawBlogUrl: string
+  rawBlogUrl: string,
+  options?: {
+    appendUtm?: boolean;
+    targetPlatform?: PlatformId;
+    campaignHint?: string;
+  }
 ): GeneratedContentBundle {
   const validBlogUrl = validatePublicHttpsUrl(rawBlogUrl);
   if (!validBlogUrl) return content;
 
-  const blogUrl = validBlogUrl.toString();
+  const baseBlogUrl = validBlogUrl.toString();
+  const campaignHint = options?.campaignHint || content.seoSlug || 'postpulse';
+  const urlFor = (platform: PlatformId): string =>
+    options?.appendUtm ? appendUtmParamsToUrl(baseBlogUrl, platform, campaignHint) : baseBlogUrl;
+  const activeBlogUrl = options?.targetPlatform ? urlFor(options.targetPlatform) : baseBlogUrl;
+
   const headline = (content.seoTitle || '').trim();
   const teaser = (content.socialTeaser || content.metaDescription || content.researchSummary || '').trim();
   const tagsLine =
@@ -220,8 +263,19 @@ export function buildBlogLinkedSocialContent(
           .join(' ')
       : '';
 
-  const longFormBase = `${headline}\n\n${teaser}\n\nRead the full article: ${blogUrl}`;
-  const instagramBase = `${headline}\n\n${teaser}\n\nRead full article: ${blogUrl}${
+  const fbUrl = urlFor('facebook');
+  const liUrl = urlFor('linkedin');
+  const igUrl = urlFor('instagram');
+  const bskyUrl = urlFor('bluesky');
+  const xUrl = urlFor('x');
+  const thUrl = urlFor('threads');
+  const mastUrl = urlFor('mastodon');
+  const tgUrl = urlFor('telegram');
+
+  const facebookBase = `${headline}\n\n${teaser}\n\nRead the full article: ${fbUrl}`;
+  const linkedinBase = `${headline}\n\n${teaser}\n\nRead the full article: ${liUrl}`;
+  const telegramBase = `${headline}\n\n${teaser}\n\nRead the full article: ${tgUrl}`;
+  const instagramBase = `${headline}\n\n${teaser}\n\nRead full article: ${igUrl}${
     tagsLine ? `\n\n${tagsLine}` : ''
   }`;
 
@@ -233,7 +287,7 @@ export function buildBlogLinkedSocialContent(
               String(part ?? '').replace(/\s*https?:\/\/\S+/g, '').trim(),
               '',
               'Full story:',
-              blogUrl,
+              xUrl,
               280
             );
           }
@@ -243,16 +297,16 @@ export function buildBlogLinkedSocialContent(
 
   return {
     ...content,
-    blogPostUrl: blogUrl,
-    facebookPost: longFormBase.slice(0, 4800),
-    linkedinPost: `${longFormBase}${tagsLine ? `\n\n${tagsLine}` : ''}`.slice(0, 3000),
+    blogPostUrl: activeBlogUrl,
+    facebookPost: facebookBase.slice(0, 4800),
+    linkedinPost: `${linkedinBase}${tagsLine ? `\n\n${tagsLine}` : ''}`.slice(0, 3000),
     instagramCaption: instagramBase.slice(0, 2200),
-    blueskyPost: fitTextWithTrailingLink(headline, teaser, 'Read more:', blogUrl, 300),
-    xPost: fitTextWithTrailingLink(headline, teaser, 'Read:', blogUrl, 280),
+    blueskyPost: fitTextWithTrailingLink(headline, teaser, 'Read more:', bskyUrl, 300),
+    xPost: fitTextWithTrailingLink(headline, teaser, 'Read:', xUrl, 280),
     xThread: xThreadBase,
-    threadsPost: fitTextWithTrailingLink(headline, teaser, 'Read full story:', blogUrl, 500),
-    mastodonPost: fitTextWithTrailingLink(headline, teaser, 'Read full story:', blogUrl, 500),
-    telegramPost: `${longFormBase}${tagsLine ? `\n\n${tagsLine}` : ''}`.slice(0, 4000),
+    threadsPost: fitTextWithTrailingLink(headline, teaser, 'Read full story:', thUrl, 500),
+    mastodonPost: fitTextWithTrailingLink(headline, teaser, 'Read full story:', mastUrl, 500),
+    telegramPost: `${telegramBase}${tagsLine ? `\n\n${tagsLine}` : ''}`.slice(0, 4000),
   };
 }
 

@@ -45,6 +45,7 @@ import {
   verifyPassword,
 } from './crypto.ts';
 import { d1Query, isD1Configured } from './d1.ts';
+import { isPasswordResetEmailConfigured, sendMemberPasswordResetEmail } from './email.ts';
 import { getEnv } from './env.ts';
 import {
   clearGeminiKeyCooldown,
@@ -68,7 +69,9 @@ import {
   validatePublicWebUrl,
 } from './publishers.ts';
 import {
+  computeNextRunAt,
   getUserScheduleProgress,
+  isValidTimeZone,
   runDueSchedules,
   runScheduleNow,
   validatePlatformsArray,
@@ -81,12 +84,14 @@ import {
   renderPublicLegalHtmlPage,
   resolveSiteOriginFromRequest,
 } from './seo.ts';
+import { fetchSourceFromUrl, type ExtractedSourceContext } from './sourceFetch.ts';
 import {
   appendLog,
   createDefaultSiteConfig,
   getDatabaseStatus,
   refreshDbFromD1,
   saveDb,
+  type StoredPasswordReset,
   type StoredUser,
 } from './store.ts';
 
@@ -256,22 +261,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
   try {
     // --- Health & Dynamic Site Config / SEO ---
     if (method === 'GET' && pathname === '/api/health') {
-      const geminiSlots = getConfiguredGeminiKeys().length;
       return jsonResponse({
         ok: true,
         timestamp: new Date().toISOString(),
-        database: getDatabaseStatus(),
-        secrets: {
-          adminEmailConfigured: Boolean(getEnv('ADMIN_EMAIL')?.trim()),
-          adminPasscodeConfigured: Boolean(getEnv('ADMIN_PASSCODE')?.trim()),
-          geminiKeySlots: geminiSlots,
-          pixabayConfigured: Boolean(getEnv('PIXABAY_API_KEY')?.trim()),
-          pexelsConfigured: Boolean(getEnv('PEXELS_API_KEY')?.trim()),
-          googleOAuthConfigured: getBloggerOAuthConfig().configured,
-          encryptionKeyConfigured: Boolean(getEnv('ENCRYPTION_KEY')?.trim()),
-          sessionSecretConfigured: Boolean(getEnv('SESSION_SECRET')?.trim()),
-          cronSecretConfigured: Boolean(getEnv('CRON_SECRET')?.trim()),
-        },
       });
     }
 
@@ -762,7 +754,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         (envEmail && email === envEmail) ||
         (db.adminCredential && db.adminCredential.email === email)
       ) {
-        return jsonResponse({ error: 'This email is reserved for administrator access.' }, 409);
+        return jsonResponse(
+          { error: 'Unable to register with this email address. Please use another email or sign in.' },
+          409
+        );
       }
 
       if (db.users.some((u) => u.email === email)) {
@@ -909,6 +904,350 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       return jsonResponse({ user: toPublicUser(auth.user) });
     }
 
+    if (method === 'PATCH' && pathname === '/api/auth/account') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+
+      const hasDisplayName = 'displayName' in body;
+      const nextDisplayName =
+        typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 80) : '';
+      if (hasDisplayName && !nextDisplayName) {
+        return jsonResponse({ error: 'Display name cannot be empty.' }, 400);
+      }
+
+      const currentPassword =
+        typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+      const wantsPasswordChange = newPassword.length > 0 || currentPassword.length > 0;
+
+      if (wantsPasswordChange) {
+        if (!currentPassword) {
+          return jsonResponse({ error: 'Current password is required.' }, 400);
+        }
+        if (newPassword.length < 8 || newPassword.length > 128) {
+          return jsonResponse(
+            { error: 'New password must be between 8 and 128 characters.' },
+            400
+          );
+        }
+      }
+
+      const db = await refreshDbFromD1();
+      const userId = auth.user.id;
+      const existing = db.users.find((u) => u.id === userId);
+      if (!existing) {
+        return jsonResponse({ error: 'User account not found.' }, 404);
+      }
+
+      const envPass = getEnv('ADMIN_PASSCODE')?.trim() ?? '';
+      let nextPasswordHash: string | null = null;
+      let updateClaimedAdminHash = false;
+
+      if (wantsPasswordChange) {
+        const hasDbUserHash = Boolean(existing.passwordHash);
+        const isClaimedAdmin =
+          existing.role === 'admin' &&
+          !envPass &&
+          db.adminCredential !== null &&
+          db.adminCredential.email === existing.email;
+
+        if (!hasDbUserHash && !isClaimedAdmin) {
+          return jsonResponse(
+            {
+              error:
+                'Password changes for this administrator account are managed externally.',
+            },
+            403
+          );
+        }
+
+        const expectedHash = hasDbUserHash
+          ? existing.passwordHash!
+          : db.adminCredential!.passwordHash;
+        if (!verifyPassword(currentPassword, expectedHash)) {
+          return jsonResponse({ error: 'Current password is incorrect.' }, 401);
+        }
+        nextPasswordHash = hashPassword(newPassword);
+        if (isClaimedAdmin) {
+          updateClaimedAdminHash = true;
+        }
+      }
+
+      let updatedUser: StoredUser | null = null;
+      await saveDb((draft) => {
+        const target = draft.users.find((u) => u.id === userId);
+        if (!target) return;
+        if (hasDisplayName) {
+          target.displayName = nextDisplayName;
+        }
+        if (nextPasswordHash) {
+          target.passwordHash = nextPasswordHash;
+          if (updateClaimedAdminHash && draft.adminCredential) {
+            draft.adminCredential.passwordHash = nextPasswordHash;
+          }
+        }
+        appendLog(draft, {
+          userId,
+          type: 'connection',
+          platform: 'system',
+          status: 'success',
+          message: nextPasswordHash
+            ? 'Updated account password.'
+            : 'Updated account profile name.',
+        });
+        updatedUser = target;
+      });
+
+      if (!updatedUser) {
+        return jsonResponse({ error: 'User account not found.' }, 404);
+      }
+
+      return jsonResponse({
+        user: toPublicUser(updatedUser),
+        message: nextPasswordHash
+          ? 'Account profile and password updated.'
+          : 'Display name updated.',
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/forgot-password') {
+      const body = await readJsonBody(request);
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      if (!isValidEmail(email)) {
+        return jsonResponse({ error: 'Please enter a valid email address.' }, 400);
+      }
+
+      if (!isPasswordResetEmailConfigured()) {
+        return jsonResponse(
+          {
+            error:
+              'Password reset email delivery is currently unavailable. Please contact your workspace administrator.',
+          },
+          503
+        );
+      }
+
+      const db = await refreshDbFromD1();
+      const envEmail = getEnv('ADMIN_EMAIL')?.trim().toLowerCase() ?? '';
+      const claimedAdminEmail = db.adminCredential?.email?.trim().toLowerCase() ?? '';
+      const user = db.users.find((u) => u.email.toLowerCase() === email);
+
+      // Strictly exclude admins, pending/rejected users, and unknown accounts without leaking account status
+      const isExcludedAdmin =
+        (envEmail && email === envEmail) ||
+        (claimedAdminEmail && email === claimedAdminEmail) ||
+        user?.role === 'admin';
+
+      if (!user || isExcludedAdmin || user.approvalStatus !== 'approved') {
+        return jsonResponse({
+          ok: true,
+          message:
+            'If an approved member account matches that email, a 6-digit reset code and link have been sent.',
+        });
+      }
+
+      const nowMs = Date.now();
+      const recentReset = (db.passwordResets ?? [])
+        .filter((r) => r.email === email && !r.usedAt)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
+      if (recentReset) {
+        const elapsedMs = nowMs - new Date(recentReset.createdAt).getTime();
+        if (Number.isFinite(elapsedMs) && elapsedMs < 60_000) {
+          return jsonResponse(
+            { error: 'Please wait 60 seconds before requesting another reset code.' },
+            429
+          );
+        }
+      }
+
+      const rawCode = String(crypto.randomInt(100000, 1000000));
+      const rawToken = crypto.randomBytes(24).toString('base64url');
+      const codeHash = crypto.createHash('sha256').update(rawCode).digest('hex');
+      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + 15 * 60 * 1000).toISOString();
+      const resetRecord: StoredPasswordReset = {
+        id: `rst_${crypto.randomUUID()}`,
+        userId: user.id,
+        email: user.email,
+        codeHash,
+        tokenHash,
+        expiresAt,
+        attempts: 0,
+        usedAt: null,
+        createdAt: nowIso,
+      };
+
+      const { origin: siteOrigin } = resolveSiteOriginFromRequest(request, db.siteConfig);
+      const resetUrl = `${siteOrigin}/?resetToken=${encodeURIComponent(rawToken)}`;
+
+      await saveDb((draft) => {
+        const cutoffMs = nowMs - 24 * 3600 * 1000;
+        draft.passwordResets = (draft.passwordResets ?? []).filter((r) => {
+          const createdMs = new Date(r.createdAt).getTime();
+          if (Number.isFinite(createdMs) && createdMs < cutoffMs) return false;
+          if (r.userId === user.id && !r.usedAt) {
+            r.usedAt = nowIso;
+          }
+          return true;
+        });
+        draft.passwordResets.unshift(resetRecord);
+      });
+
+      try {
+        await sendMemberPasswordResetEmail({
+          toEmail: user.email,
+          displayName: user.displayName,
+          appName: db.siteConfig.appName || 'PostPulse',
+          code: rawCode,
+          resetUrl,
+        });
+      } catch (err) {
+        console.error('Member password reset email error:', err);
+        await saveDb((draft) => {
+          draft.passwordResets = (draft.passwordResets ?? []).filter(
+            (r) => r.id !== resetRecord.id
+          );
+        }).catch(() => {});
+        return jsonResponse(
+          { error: 'Unable to send reset email right now. Please try again later.' },
+          502
+        );
+      }
+
+      return jsonResponse({
+        ok: true,
+        message:
+          'If an approved member account matches that email, a 6-digit reset code and link have been sent.',
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/reset-password') {
+      const body = await readJsonBody(request);
+      const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+      const rawEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return jsonResponse(
+          { error: 'New password must be between 8 and 128 characters.' },
+          400
+        );
+      }
+
+      if (!rawToken && (!isValidEmail(rawEmail) || !/^\d{6}$/.test(rawCode))) {
+        return jsonResponse(
+          { error: 'Provide either a valid reset link token or your email and 6-digit code.' },
+          400
+        );
+      }
+
+      const db = await refreshDbFromD1();
+      const nowMs = Date.now();
+      const envEmail = getEnv('ADMIN_EMAIL')?.trim().toLowerCase() ?? '';
+      const claimedAdminEmail = db.adminCredential?.email?.trim().toLowerCase() ?? '';
+
+      let matchedReset: StoredPasswordReset | undefined;
+
+      if (rawToken) {
+        const providedTokenBuf = crypto.createHash('sha256').update(rawToken).digest();
+        matchedReset = (db.passwordResets ?? []).find((r) => {
+          if (r.usedAt) return false;
+          const expMs = new Date(r.expiresAt).getTime();
+          if (!Number.isFinite(expMs) || expMs <= nowMs) return false;
+          const storedBuf = Buffer.from(r.tokenHash, 'hex');
+          return (
+            storedBuf.length === providedTokenBuf.length &&
+            crypto.timingSafeEqual(storedBuf, providedTokenBuf)
+          );
+        });
+        if (!matchedReset) {
+          return jsonResponse({ error: 'This reset link is invalid or has expired.' }, 400);
+        }
+      } else {
+        const candidateReset = (db.passwordResets ?? [])
+          .filter((r) => {
+            if (r.email.toLowerCase() !== rawEmail || r.usedAt) return false;
+            const expMs = new Date(r.expiresAt).getTime();
+            return Number.isFinite(expMs) && expMs > nowMs;
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
+
+        if (!candidateReset) {
+          return jsonResponse({ error: 'Invalid or expired verification code.' }, 400);
+        }
+        if (candidateReset.attempts >= 5) {
+          return jsonResponse(
+            { error: 'Too many incorrect attempts. Please request a new reset code.' },
+            429
+          );
+        }
+
+        const providedCodeBuf = crypto.createHash('sha256').update(rawCode).digest();
+        const storedCodeBuf = Buffer.from(candidateReset.codeHash, 'hex');
+        const codeMatches =
+          storedCodeBuf.length === providedCodeBuf.length &&
+          crypto.timingSafeEqual(storedCodeBuf, providedCodeBuf);
+
+        if (!codeMatches) {
+          await saveDb((draft) => {
+            const target = (draft.passwordResets ?? []).find((r) => r.id === candidateReset.id);
+            if (target) {
+              target.attempts += 1;
+            }
+          });
+          return jsonResponse({ error: 'Invalid verification code.' }, 400);
+        }
+        matchedReset = candidateReset;
+      }
+
+      const targetUser = db.users.find((u) => u.id === matchedReset!.userId);
+      const targetEmail = targetUser?.email.toLowerCase() ?? '';
+      if (
+        !targetUser ||
+        targetUser.role === 'admin' ||
+        (envEmail && targetEmail === envEmail) ||
+        (claimedAdminEmail && targetEmail === claimedAdminEmail)
+      ) {
+        return jsonResponse(
+          { error: 'Password reset is only available for member accounts.' },
+          403
+        );
+      }
+      if (targetUser.approvalStatus !== 'approved') {
+        return jsonResponse({ error: 'Account is not active for password reset.' }, 403);
+      }
+
+      const nextHash = hashPassword(newPassword);
+      const nowIso = new Date().toISOString();
+
+      await saveDb((draft) => {
+        const user = draft.users.find((u) => u.id === targetUser.id);
+        if (user) {
+          user.passwordHash = nextHash;
+        }
+        for (const r of draft.passwordResets ?? []) {
+          if (r.userId === targetUser.id && !r.usedAt) {
+            r.usedAt = nowIso;
+          }
+        }
+        appendLog(draft, {
+          userId: targetUser.id,
+          type: 'connection',
+          platform: 'system',
+          status: 'success',
+          message: 'Member password updated via email reset verification.',
+        });
+      });
+
+      return jsonResponse({
+        ok: true,
+        message: 'Your password has been updated. You can now log in with your new password.',
+      });
+    }
+
     // --- Blogger Continue-with-Google OAuth Routes ---
     if (method === 'GET' && pathname === '/api/oauth/blogger/status') {
       const auth = await requireUserFromRequest(request);
@@ -930,7 +1269,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         return jsonResponse(
           {
             error:
-              'Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Environment Secrets, or use Manual Setup (Blog ID + Access Token) below.',
+              'Google sign-in is currently unavailable. Please use Manual Setup (Blog ID + Access Token) below.',
             redirectUri,
           },
           400
@@ -1078,8 +1417,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             type: 'connection',
             platform: 'gemini',
             status: 'warning',
-            message:
-              'Removed personal Gemini API key. AI research & automation runs will use backend server keys.',
+            message: 'Removed Gemini API key from your account.',
           });
         }
       });
@@ -1327,7 +1665,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             accountLabel: existing.accountLabel,
             latencyMs: 1,
             message:
-              'Stored credentials could not be decrypted. Edit and re-save this account or set ENCRYPTION_KEY.',
+              'Stored credentials could not be verified. Please edit and re-save this account.',
             checkedAt: new Date().toISOString(),
           } satisfies ConnectionPingResult,
         });
@@ -1511,9 +1849,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         const images = await searchCopyrightFreeImages(query, 8);
         return jsonResponse({ images });
       } catch (err) {
+        console.error('Image search failed:', err);
         return jsonResponse(
           {
-            error: err instanceof Error ? err.message : 'Unable to search copyright-free images.',
+            error: 'Unable to search copyright-free images right now. Please try again.',
           },
           502
         );
@@ -1533,6 +1872,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           : '';
       const rawImageUrl =
         typeof body.imageUrl === 'string' ? body.imageUrl.trim().slice(0, 2048) : '';
+      const rawSourceUrl =
+        typeof body.sourceUrl === 'string' ? body.sourceUrl.trim().slice(0, 2048) : '';
       const autoAttachFreeImage = body.autoAttachFreeImage !== false;
 
       if (!niche) {
@@ -1546,6 +1887,23 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           return jsonResponse({ error: 'Post image URL must be a valid public HTTPS URL.' }, 400);
         }
         validImageUrl = parsed.toString();
+      }
+
+      let sourceContext: ExtractedSourceContext | null = null;
+      if (rawSourceUrl) {
+        try {
+          sourceContext = await fetchSourceFromUrl(rawSourceUrl);
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to fetch content from that source URL.',
+            },
+            400
+          );
+        }
       }
 
       const userId = auth.user.id;
@@ -1567,8 +1925,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           customInstruction: customInstruction || undefined,
           imageUrl: validImageUrl,
           autoAttachFreeImage,
-          avoidTopics: topic ? [] : recentUserTopics,
+          avoidTopics: topic || sourceContext ? [] : recentUserTopics,
           userGeminiKey: decryptedUserKey,
+          sourceContext,
         });
 
         const nowIso = new Date().toISOString();
@@ -1605,7 +1964,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             platform: 'gemini',
             postId: post.id,
             status: 'success',
-            message: `Researched "${post.topic}" via ${generated.keySourceLabel} with ${post.sources.length} Google Search grounding sources.`,
+            message: generated.usedUserKey
+              ? `Researched "${post.topic}" via your Gemini API key with ${post.sources.length} web grounding sources.`
+              : `Researched "${post.topic}" with ${post.sources.length} web grounding sources.`,
           });
         });
 
@@ -1613,8 +1974,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           {
             post,
             usedUserKey: generated.usedUserKey,
-            keySourceLabel: generated.keySourceLabel,
-            failoverNotes: generated.failoverNotes,
+            keySourceLabel: generated.usedUserKey ? 'your Gemini API key' : undefined,
+            failoverNotes: generated.usedUserKey ? generated.failoverNotes : [],
           },
           201
         );
@@ -1653,6 +2014,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const allConnectedPlatforms = Boolean(body.allConnectedPlatforms);
       const useXThread = Boolean(body.useXThread);
       const linkSocialToBlog = body.linkSocialToBlog !== false;
+      const appendUtmTracking = Boolean(body.appendUtmTracking);
       const includeImage = body.includeImage !== false;
       const hasSmartLinkOverride = typeof body.smartLinkUrl === 'string';
       let overrideSmartLinkUrl: string | undefined;
@@ -1738,7 +2100,11 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
         const baseContent =
           linkSocialToBlog && !isBlogPlatform && activeBlogUrl
-            ? buildBlogLinkedSocialContent(effectivePostContent, activeBlogUrl)
+            ? buildBlogLinkedSocialContent(effectivePostContent, activeBlogUrl, {
+                appendUtm: appendUtmTracking,
+                targetPlatform: platform,
+                campaignHint: effectivePostContent.seoSlug,
+              })
             : effectivePostContent;
         const contentForPlatform = includeImage
           ? baseContent
@@ -2027,7 +2393,22 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const targetPlatforms = validatePlatformsArray(body.targetPlatforms);
       const allConnectedPlatforms = Boolean(body.allConnectedPlatforms);
       const publishBlogFirst = body.publishBlogFirst !== false;
+      const appendUtmTracking = Boolean(body.appendUtmTracking);
       const autoAttachFreeImage = body.autoAttachFreeImage !== false;
+      const rawRssFeedUrl =
+        typeof body.rssFeedUrl === 'string' ? body.rssFeedUrl.trim().slice(0, 2048) : '';
+      let rssFeedUrl: string | undefined;
+      if (rawRssFeedUrl) {
+        const parsedRss = validatePublicWebUrl(rawRssFeedUrl);
+        if (!parsedRss) {
+          return jsonResponse(
+            { error: 'RSS feed URL must be a valid public http:// or https:// URL.' },
+            400
+          );
+        }
+        rssFeedUrl = parsedRss.toString();
+      }
+
       const rawSmartLinkUrl =
         typeof body.smartLinkUrl === 'string' ? body.smartLinkUrl.trim().slice(0, 2048) : '';
       const smartLinkText =
@@ -2043,6 +2424,46 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           );
         }
         smartLinkUrl = parsedSmartLink.toString();
+      }
+
+      const rawTimezone =
+        typeof body.timezone === 'string' ? body.timezone.trim().slice(0, 64) : '';
+      if (rawTimezone && !isValidTimeZone(rawTimezone)) {
+        return jsonResponse({ error: 'Please select a valid timezone.' }, 400);
+      }
+      const timezone = rawTimezone || 'UTC';
+
+      const hasStart = body.activeStartHour !== undefined && body.activeStartHour !== null && body.activeStartHour !== '';
+      const hasEnd = body.activeEndHour !== undefined && body.activeEndHour !== null && body.activeEndHour !== '';
+      let activeStartHour: number | null = null;
+      let activeEndHour: number | null = null;
+      if (hasStart || hasEnd) {
+        if (!hasStart || !hasEnd) {
+          return jsonResponse(
+            { error: 'Both start hour and end hour are required for an active posting window.' },
+            400
+          );
+        }
+        const sHour = Number(body.activeStartHour);
+        const eHour = Number(body.activeEndHour);
+        if (
+          !Number.isInteger(sHour) ||
+          sHour < 0 ||
+          sHour > 23 ||
+          !Number.isInteger(eHour) ||
+          eHour < 0 ||
+          eHour > 23
+        ) {
+          return jsonResponse({ error: 'Active hours must be integers between 0 and 23.' }, 400);
+        }
+        if (sHour === eHour) {
+          return jsonResponse(
+            { error: 'Active window start and end hours must be different.' },
+            400
+          );
+        }
+        activeStartHour = sHour;
+        activeEndHour = eHour;
       }
 
       if (!niche) {
@@ -2062,8 +2483,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       const nowIso = new Date().toISOString();
-      const intervalMs = Math.round((24 / postsPerDay) * 3600 * 1000);
-      const nextRunAt = new Date(Date.now() + intervalMs).toISOString();
+      const nextRunAt = computeNextRunAt(
+        { postsPerDay, timezone, activeStartHour, activeEndHour },
+        Date.now()
+      );
 
       const schedule = {
         id: `sched_${crypto.randomUUID()}`,
@@ -2071,14 +2494,19 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         name: name || `${niche} Auto-Dispatch`,
         niche,
         customKeywords,
+        rssFeedUrl,
         customInstruction: customInstruction || undefined,
         postsPerDay,
         targetPlatforms,
         allConnectedPlatforms,
         publishBlogFirst,
+        appendUtmTracking,
         autoAttachFreeImage,
         smartLinkUrl,
         smartLinkText: smartLinkUrl && smartLinkText ? smartLinkText : undefined,
+        timezone,
+        activeStartHour,
+        activeEndHour,
         active: true,
         lastRunAt: null,
         nextRunAt,
@@ -2175,8 +2603,28 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const hasPublishBlogFirst = 'publishBlogFirst' in body;
       const nextPublishBlogFirst = body.publishBlogFirst !== false;
 
+      const hasAppendUtmTracking = 'appendUtmTracking' in body;
+      const nextAppendUtmTracking = Boolean(body.appendUtmTracking);
+
       const hasAutoAttachFreeImage = 'autoAttachFreeImage' in body;
       const nextAutoAttachFreeImage = body.autoAttachFreeImage !== false;
+
+      let parsedRssFeedUrl: string | null | undefined;
+      if (body.rssFeedUrl === null || typeof body.rssFeedUrl === 'string') {
+        const raw = typeof body.rssFeedUrl === 'string' ? body.rssFeedUrl.trim().slice(0, 2048) : '';
+        if (!raw) {
+          parsedRssFeedUrl = null;
+        } else {
+          const valid = validatePublicWebUrl(raw);
+          if (!valid) {
+            return jsonResponse(
+              { error: 'RSS feed URL must be a valid public http:// or https:// URL.' },
+              400
+            );
+          }
+          parsedRssFeedUrl = valid.toString();
+        }
+      }
 
       let parsedSmartUrl: string | null | undefined;
       if (body.smartLinkUrl === null || typeof body.smartLinkUrl === 'string') {
@@ -2198,6 +2646,55 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const hasTextUpdate = body.smartLinkText === null || typeof body.smartLinkText === 'string';
       const nextSmartText =
         typeof body.smartLinkText === 'string' ? body.smartLinkText.trim().slice(0, 180) : '';
+
+      const hasTimezone = 'timezone' in body;
+      const nextTimezoneRaw =
+        typeof body.timezone === 'string' ? body.timezone.trim().slice(0, 64) : '';
+      if (hasTimezone && nextTimezoneRaw && !isValidTimeZone(nextTimezoneRaw)) {
+        return jsonResponse({ error: 'Please select a valid timezone.' }, 400);
+      }
+
+      const hasWindowUpdate = 'activeStartHour' in body || 'activeEndHour' in body;
+      let nextWindowStart: number | null | undefined;
+      let nextWindowEnd: number | null | undefined;
+      if (hasWindowUpdate) {
+        const sEmpty =
+          body.activeStartHour === null ||
+          body.activeStartHour === undefined ||
+          body.activeStartHour === '';
+        const eEmpty =
+          body.activeEndHour === null || body.activeEndHour === undefined || body.activeEndHour === '';
+        if (sEmpty && eEmpty) {
+          nextWindowStart = null;
+          nextWindowEnd = null;
+        } else if (sEmpty || eEmpty) {
+          return jsonResponse(
+            { error: 'Both start hour and end hour are required for an active posting window.' },
+            400
+          );
+        } else {
+          const sHour = Number(body.activeStartHour);
+          const eHour = Number(body.activeEndHour);
+          if (
+            !Number.isInteger(sHour) ||
+            sHour < 0 ||
+            sHour > 23 ||
+            !Number.isInteger(eHour) ||
+            eHour < 0 ||
+            eHour > 23
+          ) {
+            return jsonResponse({ error: 'Active hours must be integers between 0 and 23.' }, 400);
+          }
+          if (sHour === eHour) {
+            return jsonResponse(
+              { error: 'Active window start and end hours must be different.' },
+              400
+            );
+          }
+          nextWindowStart = sHour;
+          nextWindowEnd = eHour;
+        }
+      }
 
       let updated: Record<string, unknown> | null = null;
       let validationError: string | null = null;
@@ -2225,6 +2722,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         if (hasKeywords) {
           sched.customKeywords = nextKeywords;
         }
+        if (parsedRssFeedUrl !== undefined) {
+          sched.rssFeedUrl = parsedRssFeedUrl || undefined;
+        }
         if (hasInstruction) {
           sched.customInstruction = nextInstruction || undefined;
         }
@@ -2237,21 +2737,30 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         if (hasPublishBlogFirst) {
           sched.publishBlogFirst = nextPublishBlogFirst;
         }
+        if (hasAppendUtmTracking) {
+          sched.appendUtmTracking = nextAppendUtmTracking;
+        }
         if (hasAutoAttachFreeImage) {
           sched.autoAttachFreeImage = nextAutoAttachFreeImage;
         }
+        let timingChanged = false;
+        if (hasTimezone) {
+          sched.timezone = nextTimezoneRaw || 'UTC';
+          timingChanged = true;
+        }
+        if (hasWindowUpdate) {
+          sched.activeStartHour = nextWindowStart ?? null;
+          sched.activeEndHour = nextWindowEnd ?? null;
+          timingChanged = true;
+        }
         if (hasPostsPerDay && nextPostsPerDay !== sched.postsPerDay) {
           sched.postsPerDay = nextPostsPerDay;
-          const intervalMs = Math.round((24 / nextPostsPerDay) * 3600 * 1000);
-          if (sched.lastRunAt) {
-            const lastMs = new Date(sched.lastRunAt).getTime();
-            const targetNextMs = Number.isFinite(lastMs)
-              ? Math.max(Date.now(), lastMs + intervalMs)
-              : Date.now() + intervalMs;
-            sched.nextRunAt = new Date(targetNextMs).toISOString();
-          } else {
-            sched.nextRunAt = new Date(Date.now() + intervalMs).toISOString();
-          }
+          timingChanged = true;
+        }
+        if (timingChanged) {
+          const baseFromMs = sched.lastRunAt ? new Date(sched.lastRunAt).getTime() : Date.now();
+          const safeFromMs = Number.isFinite(baseFromMs) ? Math.max(Date.now(), baseFromMs) : Date.now();
+          sched.nextRunAt = computeNextRunAt(sched, safeFromMs);
         }
         if (parsedSmartUrl !== undefined) {
           sched.smartLinkUrl = parsedSmartUrl || undefined;
@@ -2933,6 +3442,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             pixabayApiKeyConfigured: Boolean(getEnv('PIXABAY_API_KEY')?.trim()),
             pexelsApiKeyConfigured: Boolean(getEnv('PEXELS_API_KEY')?.trim()),
             googleOAuthConfigured: getBloggerOAuthConfig().configured,
+            emailResetConfigured: isPasswordResetEmailConfigured(),
             encryptionKeyMode: getEnv('ENCRYPTION_KEY')?.trim() ? 'env' : 'ephemeral-memory',
             sessionSecretMode: getEnv('SESSION_SECRET')?.trim() ? 'env' : 'ephemeral-memory',
             cronSecretConfigured: Boolean(getEnv('CRON_SECRET')?.trim()),
@@ -3084,6 +3594,18 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           },
           {
             method: 'POST',
+            path: '/api/auth/forgot-password',
+            auth: 'Public (Members Only)',
+            purpose: 'Send a 6-digit password reset code and direct email link to approved member accounts',
+          },
+          {
+            method: 'POST',
+            path: '/api/auth/reset-password',
+            auth: 'Public (Members Only)',
+            purpose: 'Verify reset code or email link token and update a member password',
+          },
+          {
+            method: 'POST',
             path: '/api/cron/run',
             auth: 'CRON_SECRET / User',
             purpose: 'Execute due automation schedules',
@@ -3140,10 +3662,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       console.error(`API error on ${method} ${pathname}:`, err);
     }
     const message =
-      err instanceof Error && err.message
-        ? err.message
-        : status >= 500
-          ? 'Internal server error.'
+      status >= 500
+        ? 'Something went wrong on our end. Please try again shortly.'
+        : err instanceof Error && err.message
+          ? err.message
           : 'Invalid request.';
     return jsonResponse({ error: message }, status);
   }
