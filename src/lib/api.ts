@@ -287,6 +287,15 @@ export const api = {
     token: string,
     id: string,
     payload: {
+      name?: string;
+      niche?: string;
+      customKeywords?: string;
+      customInstruction?: string | null;
+      postsPerDay?: number;
+      targetPlatforms?: PlatformId[];
+      allConnectedPlatforms?: boolean;
+      publishBlogFirst?: boolean;
+      autoAttachFreeImage?: boolean;
       smartLinkUrl?: string | null;
       smartLinkText?: string | null;
     }

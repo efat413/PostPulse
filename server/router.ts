@@ -2048,8 +2048,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       if (!niche) {
         return jsonResponse({ error: 'Niche is required.' }, 400);
       }
-      if (!Number.isInteger(postsPerDay) || postsPerDay < 1 || postsPerDay > 12) {
-        return jsonResponse({ error: 'Posts per day must be an integer between 1 and 12.' }, 400);
+      if (!Number.isInteger(postsPerDay) || postsPerDay < 1 || postsPerDay > 24) {
+        return jsonResponse({ error: 'Posts per day must be an integer between 1 and 24.' }, 400);
       }
       if (!allConnectedPlatforms && targetPlatforms.length === 0) {
         return jsonResponse(
@@ -2136,6 +2136,48 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const schedId = decodeURIComponent(schedPatchMatch[1]);
       const body = await readJsonBody(request);
 
+      const hasName = 'name' in body;
+      const nextName = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
+
+      const hasNiche = 'niche' in body;
+      const nextNiche = typeof body.niche === 'string' ? body.niche.trim().slice(0, 80) : '';
+      if (hasNiche && !nextNiche) {
+        return jsonResponse({ error: 'Niche is required.' }, 400);
+      }
+
+      const hasKeywords = 'customKeywords' in body;
+      const nextKeywords =
+        typeof body.customKeywords === 'string' ? body.customKeywords.trim().slice(0, 180) : '';
+
+      const hasInstruction = 'customInstruction' in body;
+      const nextInstruction =
+        typeof body.customInstruction === 'string'
+          ? body.customInstruction.trim().slice(0, 1000)
+          : '';
+
+      const hasPostsPerDay = 'postsPerDay' in body;
+      const nextPostsPerDay = Number(body.postsPerDay);
+      if (
+        hasPostsPerDay &&
+        (!Number.isInteger(nextPostsPerDay) || nextPostsPerDay < 1 || nextPostsPerDay > 24)
+      ) {
+        return jsonResponse({ error: 'Posts per day must be an integer between 1 and 24.' }, 400);
+      }
+
+      const hasAllConnected = 'allConnectedPlatforms' in body;
+      const nextAllConnected = Boolean(body.allConnectedPlatforms);
+
+      const hasTargetPlatforms = 'targetPlatforms' in body;
+      const nextTargetPlatforms = hasTargetPlatforms
+        ? validatePlatformsArray(body.targetPlatforms)
+        : undefined;
+
+      const hasPublishBlogFirst = 'publishBlogFirst' in body;
+      const nextPublishBlogFirst = body.publishBlogFirst !== false;
+
+      const hasAutoAttachFreeImage = 'autoAttachFreeImage' in body;
+      const nextAutoAttachFreeImage = body.autoAttachFreeImage !== false;
+
       let parsedSmartUrl: string | null | undefined;
       if (body.smartLinkUrl === null || typeof body.smartLinkUrl === 'string') {
         const raw = typeof body.smartLinkUrl === 'string' ? body.smartLinkUrl.trim().slice(0, 2048) : '';
@@ -2157,10 +2199,60 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const nextSmartText =
         typeof body.smartLinkText === 'string' ? body.smartLinkText.trim().slice(0, 180) : '';
 
-      let updated = null;
+      let updated: Record<string, unknown> | null = null;
+      let validationError: string | null = null;
+
       await saveDb((draft) => {
         const sched = draft.schedules.find((s) => s.id === schedId && s.userId === userId);
         if (!sched) return;
+
+        const effectiveAllConnected = hasAllConnected
+          ? nextAllConnected
+          : Boolean(sched.allConnectedPlatforms);
+        const effectiveTargets = nextTargetPlatforms ?? sched.targetPlatforms;
+        if (!effectiveAllConnected && effectiveTargets.length === 0) {
+          validationError =
+            'Select at least one connected platform or enable auto-publish to all connected apps.';
+          return;
+        }
+
+        if (hasNiche) {
+          sched.niche = nextNiche;
+        }
+        if (hasName) {
+          sched.name = nextName || `${sched.niche} Auto-Dispatch`;
+        }
+        if (hasKeywords) {
+          sched.customKeywords = nextKeywords;
+        }
+        if (hasInstruction) {
+          sched.customInstruction = nextInstruction || undefined;
+        }
+        if (hasAllConnected) {
+          sched.allConnectedPlatforms = nextAllConnected;
+        }
+        if (nextTargetPlatforms !== undefined) {
+          sched.targetPlatforms = nextTargetPlatforms;
+        }
+        if (hasPublishBlogFirst) {
+          sched.publishBlogFirst = nextPublishBlogFirst;
+        }
+        if (hasAutoAttachFreeImage) {
+          sched.autoAttachFreeImage = nextAutoAttachFreeImage;
+        }
+        if (hasPostsPerDay && nextPostsPerDay !== sched.postsPerDay) {
+          sched.postsPerDay = nextPostsPerDay;
+          const intervalMs = Math.round((24 / nextPostsPerDay) * 3600 * 1000);
+          if (sched.lastRunAt) {
+            const lastMs = new Date(sched.lastRunAt).getTime();
+            const targetNextMs = Number.isFinite(lastMs)
+              ? Math.max(Date.now(), lastMs + intervalMs)
+              : Date.now() + intervalMs;
+            sched.nextRunAt = new Date(targetNextMs).toISOString();
+          } else {
+            sched.nextRunAt = new Date(Date.now() + intervalMs).toISOString();
+          }
+        }
         if (parsedSmartUrl !== undefined) {
           sched.smartLinkUrl = parsedSmartUrl || undefined;
           if (!sched.smartLinkUrl) {
@@ -2170,9 +2262,22 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         if (hasTextUpdate) {
           sched.smartLinkText = sched.smartLinkUrl && nextSmartText ? nextSmartText : undefined;
         }
-        updated = sched;
+
+        appendLog(draft, {
+          userId,
+          type: 'scheduler',
+          platform: 'system',
+          scheduleId: sched.id,
+          status: 'success',
+          message: `Updated schedule "${sched.name}" (${sched.postsPerDay} posts/day).`,
+        });
+
+        updated = sched as unknown as Record<string, unknown>;
       });
 
+      if (validationError) {
+        return jsonResponse({ error: validationError }, 400);
+      }
       if (!updated) {
         return jsonResponse({ error: 'Schedule not found.' }, 404);
       }

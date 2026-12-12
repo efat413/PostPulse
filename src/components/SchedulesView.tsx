@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarClock,
+  Check,
   CheckCircle2,
   Link2,
   Loader2,
+  Minus,
   Pause,
+  Pencil,
   Play,
   Plus,
   Trash2,
@@ -62,6 +65,22 @@ export function SchedulesView({
   const [editSmartLinkUrl, setEditSmartLinkUrl] = useState('');
   const [editSmartLinkText, setEditSmartLinkText] = useState('');
   const [savingSmartLinkId, setSavingSmartLinkId] = useState<string | null>(null);
+
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [editRuleName, setEditRuleName] = useState('');
+  const [editRuleNiche, setEditRuleNiche] = useState<string>(availableNiches[0]);
+  const [editRuleKeywords, setEditRuleKeywords] = useState('');
+  const [editRuleInstruction, setEditRuleInstruction] = useState('');
+  const [editRulePostsPerDay, setEditRulePostsPerDay] = useState(3);
+  const [editRuleAllConnected, setEditRuleAllConnected] = useState(true);
+  const [editRulePlatforms, setEditRulePlatforms] = useState<PlatformId[]>([]);
+  const [editRuleBlogFirst, setEditRuleBlogFirst] = useState(true);
+  const [editRuleAutoImage, setEditRuleAutoImage] = useState(true);
+  const [editRuleSmartLinkUrl, setEditRuleSmartLinkUrl] = useState('');
+  const [editRuleSmartLinkText, setEditRuleSmartLinkText] = useState('');
+  const [savingRuleId, setSavingRuleId] = useState<string | null>(null);
+  const [updatingLimitId, setUpdatingLimitId] = useState<string | null>(null);
+
   const [creating, setCreating] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [progressByScheduleId, setProgressByScheduleId] = useState<
@@ -220,6 +239,7 @@ export function SchedulesView({
   function startEditSmartLink(sched: AutomationSchedule) {
     setError(null);
     setNotice(null);
+    setEditingRuleId(null);
     setEditingSmartLinkId(sched.id);
     setEditSmartLinkUrl(sched.smartLinkUrl ?? '');
     setEditSmartLinkText(sched.smartLinkText ?? '');
@@ -245,6 +265,92 @@ export function SchedulesView({
       setError(err instanceof ApiError ? err.message : 'Unable to update Smartlink.');
     } finally {
       setSavingSmartLinkId(null);
+    }
+  }
+
+  function startEditRule(sched: AutomationSchedule) {
+    setError(null);
+    setNotice(null);
+    setEditingSmartLinkId(null);
+    setEditingRuleId(sched.id);
+    setEditRuleName(sched.name);
+    setEditRuleNiche(sched.niche);
+    setEditRuleKeywords(sched.customKeywords ?? '');
+    setEditRuleInstruction(sched.customInstruction ?? '');
+    setEditRulePostsPerDay(Math.max(1, Math.min(24, sched.postsPerDay || 1)));
+    setEditRuleAllConnected(Boolean(sched.allConnectedPlatforms));
+    const validTargets = sched.targetPlatforms.filter((p) => connectedPlatforms.includes(p));
+    setEditRulePlatforms(
+      validTargets.length > 0 ? validTargets : sched.allConnectedPlatforms ? connectedPlatforms : sched.targetPlatforms
+    );
+    setEditRuleBlogFirst(sched.publishBlogFirst !== false);
+    setEditRuleAutoImage(sched.autoAttachFreeImage !== false);
+    setEditRuleSmartLinkUrl(sched.smartLinkUrl ?? '');
+    setEditRuleSmartLinkText(sched.smartLinkText ?? '');
+  }
+
+  function toggleEditRulePlatform(p: PlatformId) {
+    if (!connectedPlatforms.includes(p)) return;
+    setEditRulePlatforms((prev) =>
+      prev.includes(p) ? prev.filter((item) => item !== p) : [...prev, p]
+    );
+  }
+
+  async function handleSaveRule(schedId: string) {
+    setError(null);
+    setNotice(null);
+    const chosenConnected = editRulePlatforms.filter((p) => connectedPlatforms.includes(p));
+    if (!editRuleAllConnected && chosenConnected.length === 0) {
+      setError('Select at least one connected app or enable "All connected apps".');
+      return;
+    }
+
+    const clampedLimit = Math.max(1, Math.min(24, Math.round(editRulePostsPerDay)));
+    setSavingRuleId(schedId);
+    try {
+      await api.updateSchedule(token, schedId, {
+        name: editRuleName.trim() || `${editRuleNiche} Daily Dispatch`,
+        niche: editRuleNiche,
+        customKeywords: editRuleKeywords.trim(),
+        customInstruction: editRuleInstruction.trim() || null,
+        postsPerDay: clampedLimit,
+        allConnectedPlatforms: editRuleAllConnected,
+        targetPlatforms: editRuleAllConnected ? connectedPlatforms : chosenConnected,
+        publishBlogFirst: editRuleBlogFirst,
+        autoAttachFreeImage: editRuleAutoImage,
+        smartLinkUrl: editRuleSmartLinkUrl.trim() || null,
+        smartLinkText:
+          editRuleSmartLinkUrl.trim() && editRuleSmartLinkText.trim()
+            ? editRuleSmartLinkText.trim()
+            : null,
+      });
+      setEditingRuleId(null);
+      await onRefresh();
+      setNotice('Daily automation rule updated.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update automation rule.');
+    } finally {
+      setSavingRuleId(null);
+    }
+  }
+
+  async function handleAdjustDailyLimit(sched: AutomationSchedule, delta: number) {
+    const nextLimit = Math.max(1, Math.min(24, sched.postsPerDay + delta));
+    if (nextLimit === sched.postsPerDay) return;
+    setError(null);
+    setNotice(null);
+    setUpdatingLimitId(sched.id);
+    try {
+      await api.updateSchedule(token, sched.id, { postsPerDay: nextLimit });
+      if (editingRuleId === sched.id) {
+        setEditRulePostsPerDay(nextLimit);
+      }
+      await onRefresh();
+      setNotice(`Daily post limit for "${sched.name}" updated to ${nextLimit}/day.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update daily post limit.');
+    } finally {
+      setUpdatingLimitId(null);
     }
   }
 
@@ -378,16 +484,36 @@ export function SchedulesView({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Cadence ({postsPerDay}/day · every {intervalHours}h)
+              Daily Limit ({postsPerDay}/day · every {intervalHours}h)
             </label>
-            <input
-              type="range"
-              min={1}
-              max={12}
-              value={postsPerDay}
-              onChange={(e) => setPostsPerDay(Number(e.target.value))}
-              className="w-full mt-2 accent-blue-600"
-            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Decrease daily posts"
+                disabled={postsPerDay <= 1}
+                onClick={() => setPostsPerDay((v) => Math.max(1, v - 1))}
+                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="range"
+                min={1}
+                max={24}
+                value={postsPerDay}
+                onChange={(e) => setPostsPerDay(Number(e.target.value))}
+                className="flex-1 accent-blue-600"
+              />
+              <button
+                type="button"
+                aria-label="Increase daily posts"
+                disabled={postsPerDay >= 24}
+                onClick={() => setPostsPerDay((v) => Math.min(24, v + 1))}
+                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -637,8 +763,32 @@ export function SchedulesView({
                         </>
                       )}
                       <span aria-hidden="true">·</span>
-                      <span>
-                        {sched.postsPerDay} posts / 24h (every {spacingHrs}h)
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>
+                          {sched.postsPerDay} posts / 24h (every {spacingHrs}h)
+                        </span>
+                        <span className="inline-flex items-center border border-slate-200 rounded-md bg-slate-50 overflow-hidden">
+                          <button
+                            type="button"
+                            disabled={sched.postsPerDay <= 1 || updatingLimitId === sched.id}
+                            onClick={() => handleAdjustDailyLimit(sched, -1)}
+                            title="Decrease daily post limit"
+                            aria-label={`Decrease daily post limit for ${sched.name}`}
+                            className="px-1.5 py-0.5 text-slate-600 hover:bg-slate-200/70 disabled:opacity-40 transition-colors"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sched.postsPerDay >= 24 || updatingLimitId === sched.id}
+                            onClick={() => handleAdjustDailyLimit(sched, 1)}
+                            title="Increase daily post limit"
+                            aria-label={`Increase daily post limit for ${sched.name}`}
+                            className="px-1.5 py-0.5 border-l border-slate-200 text-slate-600 hover:bg-slate-200/70 disabled:opacity-40 transition-colors"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </span>
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
@@ -714,6 +864,229 @@ export function SchedulesView({
                             type="button"
                             onClick={() => setEditingSmartLinkId(null)}
                             className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg transition-colors"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {editingRuleId === sched.id && (
+                      <div className="mt-3 p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
+                        <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                          <div className="text-xs font-semibold text-slate-900">
+                            Edit Automation Rule
+                          </div>
+                          <span className="text-[11px] text-slate-500 tabular-nums">
+                            {editRulePostsPerDay}/day · every{' '}
+                            {(24 / Math.max(1, editRulePostsPerDay)).toFixed(1).replace(/\.0$/, '')}h
+                          </span>
+                        </div>
+
+                        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Rule Name
+                            </label>
+                            <input
+                              type="text"
+                              value={editRuleName}
+                              onChange={(e) => setEditRuleName(e.target.value)}
+                              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Niche
+                            </label>
+                            <select
+                              value={editRuleNiche}
+                              onChange={(e) => setEditRuleNiche(e.target.value)}
+                              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            >
+                              {Array.from(new Set([editRuleNiche, ...availableNiches])).map((item) => (
+                                <option key={item} value={item}>
+                                  {item}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Focus Keywords (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              value={editRuleKeywords}
+                              onChange={(e) => setEditRuleKeywords(e.target.value)}
+                              placeholder="e.g. AI chips, robotics"
+                              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Daily Post Limit (1–24/day)
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                aria-label="Decrease rule daily limit"
+                                disabled={editRulePostsPerDay <= 1}
+                                onClick={() => setEditRulePostsPerDay((v) => Math.max(1, v - 1))}
+                                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <input
+                                type="range"
+                                min={1}
+                                max={24}
+                                value={editRulePostsPerDay}
+                                onChange={(e) => setEditRulePostsPerDay(Number(e.target.value))}
+                                className="flex-1 accent-blue-600"
+                              />
+                              <button
+                                type="button"
+                                aria-label="Increase rule daily limit"
+                                disabled={editRulePostsPerDay >= 24}
+                                onClick={() => setEditRulePostsPerDay((v) => Math.min(24, v + 1))}
+                                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            Custom AI Instructions (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={1000}
+                            value={editRuleInstruction}
+                            onChange={(e) => setEditRuleInstruction(e.target.value)}
+                            placeholder="e.g. Write in Bengali or English, highlight practical business impact..."
+                            className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
+
+                        <div className="grid sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Blogger Smartlink URL (Optional)
+                            </label>
+                            <input
+                              type="url"
+                              value={editRuleSmartLinkUrl}
+                              onChange={(e) => setEditRuleSmartLinkUrl(e.target.value)}
+                              placeholder="https://... (leave empty to remove)"
+                              className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Smartlink CTA Text (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={180}
+                              value={editRuleSmartLinkText}
+                              onChange={(e) => setEditRuleSmartLinkText(e.target.value)}
+                              placeholder="Linked CTA text"
+                              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid sm:grid-cols-3 gap-2.5">
+                          <label className="flex items-start gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editRuleAllConnected}
+                              onChange={(e) => setEditRuleAllConnected(e.target.checked)}
+                              className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                            />
+                            <span className="text-[11px] text-slate-700 leading-snug">
+                              <strong className="text-slate-900 block">Auto-sync all connected</strong>
+                              Publish to every connected app automatically.
+                            </span>
+                          </label>
+
+                          <label className="flex items-start gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editRuleBlogFirst}
+                              onChange={(e) => setEditRuleBlogFirst(e.target.checked)}
+                              className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                            />
+                            <span className="text-[11px] text-slate-700 leading-snug">
+                              <strong className="text-slate-900 block">Blog-first link sharing</strong>
+                              Publish blog post first, then share live link.
+                            </span>
+                          </label>
+
+                          <label className="flex items-start gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editRuleAutoImage}
+                              onChange={(e) => setEditRuleAutoImage(e.target.checked)}
+                              className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                            />
+                            <span className="text-[11px] text-slate-700 leading-snug">
+                              <strong className="text-slate-900 block">Auto free photo</strong>
+                              Attach copyright-free cover image automatically.
+                            </span>
+                          </label>
+                        </div>
+
+                        {!editRuleAllConnected && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-medium text-slate-600 mr-1">
+                              Target Channels:
+                            </span>
+                            {ALL_PLATFORMS.map((p) => {
+                              const isConnected = connectedPlatforms.includes(p);
+                              const active = isConnected && editRulePlatforms.includes(p);
+                              return (
+                                <button
+                                  key={p}
+                                  type="button"
+                                  disabled={!isConnected}
+                                  onClick={() => toggleEditRulePlatform(p)}
+                                  className={`px-2.5 py-1 text-[11px] font-medium rounded-lg border inline-flex items-center gap-1 transition-colors ${
+                                    active
+                                      ? 'bg-slate-900 text-white border-slate-900'
+                                      : isConnected
+                                        ? 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                        : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                  }`}
+                                >
+                                  <PlatformIcon platform={p} className="w-3 h-3" />
+                                  <span>{PLATFORM_META[p].shortName}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={savingRuleId === sched.id}
+                            onClick={() => handleSaveRule(sched.id)}
+                            className="px-3.5 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{savingRuleId === sched.id ? 'Saving...' : 'Save Changes'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingRuleId(null)}
+                            className="px-3.5 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg transition-colors"
                           >
                             Cancel
                           </button>
@@ -823,6 +1196,21 @@ export function SchedulesView({
                           <span>Trigger Now</span>
                         </>
                       )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editingRuleId === sched.id ? setEditingRuleId(null) : startEditRule(sched)
+                      }
+                      className={`px-3 py-2 text-xs font-medium border rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                        editingRuleId === sched.id
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white border-slate-300 hover:bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{editingRuleId === sched.id ? 'Close Edit' : 'Edit Rule'}</span>
                     </button>
 
                     <button
