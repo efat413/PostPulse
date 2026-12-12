@@ -10,7 +10,6 @@ import {
   KeyRound,
   Save,
   ShieldAlert,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { api, ApiError, formatShortTime } from '../lib/api';
@@ -69,7 +68,7 @@ export function UserGeminiKeyCard({
       onStatusChange(updated);
       setApiKeyInput(updated.apiKey ?? trimmedInput);
       setNotice(
-        'Personal Gemini API key saved to your account. All your AI tasks will now prioritize this key first.'
+        'Gemini API key saved to your account. Your AI tasks will now prioritize this key first.'
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save Gemini API key.');
@@ -88,11 +87,7 @@ export function UserGeminiKeyCard({
       onStatusChange(updated);
       setApiKeyInput('');
       setShowKey(false);
-      setNotice(
-        serverKeysConfigured > 0
-          ? 'Personal Gemini key removed. Your workspace will now use the backend server Gemini key.'
-          : 'Personal Gemini key removed.'
-      );
+      setNotice('Gemini API key removed.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to remove Gemini API key.');
     } finally {
@@ -138,21 +133,13 @@ export function UserGeminiKeyCard({
         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
           <span>
-            Personal Key Active{status.maskedHint ? ` (${status.maskedHint})` : ''}
+            Gemini API Key Active{status.maskedHint ? ` (${status.maskedHint})` : ''}
           </span>
         </span>
       );
     }
     if (serverKeysConfigured > 0) {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-blue-50 text-blue-800 border border-blue-200">
-          <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-          <span>
-            Backend Server Key Active ({serverKeysConfigured}{' '}
-            {serverKeysConfigured === 1 ? 'slot' : 'slots'})
-          </span>
-        </span>
-      );
+      return null;
     }
     return (
       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-amber-50 text-amber-800 border border-amber-200">
@@ -172,16 +159,14 @@ export function UserGeminiKeyCard({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-slate-900">
-                Personal Gemini API Key
+                Add Gemini API Key
               </h3>
               {renderStatusBadge()}
             </div>
             <p className="text-xs text-slate-500 leading-relaxed break-words">
               {hasSavedKey
-                ? 'Your saved Gemini API key runs first for all research, generation, and scheduled posts. Backend server keys act as automatic backup failover.'
-                : serverKeysConfigured > 0
-                  ? 'Currently using the backend server Gemini key. Paste and save your own Gemini API key anytime to use your own quota first.'
-                  : 'Paste and save your personal Gemini API key to enable live Google Search Grounding and AI article generation.'}
+                ? 'Your saved Gemini API key is active for research, article generation, and scheduled posts.'
+                : 'Paste and save your Gemini API key here to enable live Google Search Grounding and AI article generation.'}
             </p>
           </div>
         </div>
@@ -194,7 +179,7 @@ export function UserGeminiKeyCard({
               className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <KeyRound className="w-3.5 h-3.5" />
-              <span>{expanded ? 'Hide Key Box' : hasSavedKey ? 'View / Edit Key' : 'Add My Gemini Key'}</span>
+              <span>{expanded ? 'Hide Key Box' : hasSavedKey ? 'View / Edit Key' : 'Add Gemini API Key'}</span>
               {expanded ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
