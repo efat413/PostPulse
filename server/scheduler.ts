@@ -233,7 +233,13 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       : null;
 
     let sourceContext: ExtractedSourceContext | null = null;
+    let allowedSourceHost: string | null = null;
     if (freshSchedule.rssFeedUrl) {
+      try {
+        allowedSourceHost = new URL(freshSchedule.rssFeedUrl).hostname;
+      } catch {
+        allowedSourceHost = null;
+      }
       updateScheduleProgress(freshSchedule, {
         status: 'running',
         percent: 12,
@@ -254,6 +260,8 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       avoidTopics: freshSchedule.recentTopics,
       userGeminiKey: decryptedUserKey,
       sourceContext,
+      requireTrustedVerification: freshSchedule.trustedSourcesOnly !== false,
+      allowedSourceHost,
       onProgress: (evt) => {
         updateScheduleProgress(freshSchedule, {
           status: evt.stage === 'queued' ? 'queued' : 'running',
@@ -471,12 +479,13 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
     return { post };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Automated schedule run failed.';
+    const isVerificationSkip = /fact-check|trusted|skipped auto-publish|unverified/i.test(message);
     updateScheduleProgress(schedule, {
       status: 'failed',
       percent: 100,
       stepIndex: 5,
       totalSteps: 5,
-      stageLabel: 'Run failed',
+      stageLabel: isVerificationSkip ? 'Skipped · Verification guard' : 'Run failed',
       error: message,
     });
     await saveDb((draft) => {

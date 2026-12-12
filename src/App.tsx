@@ -354,6 +354,11 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const tokenFromUrl = params.get('resetToken')?.trim();
       if (tokenFromUrl) {
+        clearPersistedSession();
+        setToken(null);
+        setUser(null);
+        setAdminToken(null);
+        setSessionExpiresAt(null);
         setPendingResetToken(tokenFromUrl);
         setAuthModalTab('login');
         setAuthModalOpen(true);

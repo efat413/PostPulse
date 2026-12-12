@@ -475,6 +475,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       publish_blog_first: number;
       append_utm_tracking: number;
       auto_attach_free_image: number;
+      trusted_sources_only: number | null;
       smart_link_url: string | null;
       smart_link_text: string | null;
       timezone: string | null;
@@ -487,7 +488,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       total_runs: number;
       created_at: string;
     }>(
-      'SELECT id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC'
+      'SELECT id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, trusted_sources_only, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC'
     ),
     d1Query<{
       id: string;
@@ -622,6 +623,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     publishBlogFirst: Boolean(r.publish_blog_first),
     appendUtmTracking: Boolean(r.append_utm_tracking),
     autoAttachFreeImage: Boolean(r.auto_attach_free_image),
+    trustedSourcesOnly: r.trusted_sources_only !== 0,
     smartLinkUrl: r.smart_link_url ?? undefined,
     smartLinkText: r.smart_link_text ?? undefined,
     timezone: r.timezone ?? undefined,
@@ -910,8 +912,8 @@ async function persistDiffToD1(
   for (const s of db.schedules) {
     if (before.schedules.get(s.id) !== JSON.stringify(s)) {
       statements.push({
-        sql: `INSERT OR REPLACE INTO schedules (id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT OR REPLACE INTO schedules (id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, trusted_sources_only, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
           s.id,
           s.userId,
@@ -926,6 +928,7 @@ async function persistDiffToD1(
           s.publishBlogFirst !== false ? 1 : 0,
           s.appendUtmTracking ? 1 : 0,
           s.autoAttachFreeImage !== false ? 1 : 0,
+          s.trustedSourcesOnly !== false ? 1 : 0,
           s.smartLinkUrl ?? null,
           s.smartLinkText ?? null,
           s.timezone ?? null,

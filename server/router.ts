@@ -141,6 +141,30 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 160;
 }
 
+function resolvePasswordResetOrigin(request: Request, siteConfig: SiteConfig): string {
+  for (const candidate of [siteConfig.canonicalUrl, getEnv('APP_URL')]) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      try {
+        const parsed = new URL(candidate.trim());
+        if (
+          (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          !parsed.username &&
+          !parsed.password
+        ) {
+          return parsed.origin;
+        }
+      } catch {
+        // Ignore malformed configured URL
+      }
+    }
+  }
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return 'https://postpulse.online';
+  }
+}
+
 function validateAndSanitizeCredentials(
   platform: PlatformId,
   rawCreds: unknown
@@ -760,7 +784,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         );
       }
 
-      if (db.users.some((u) => u.email === email)) {
+      if (db.users.some((u) => u.email.toLowerCase() === email)) {
         return jsonResponse({ error: 'An account with this email already exists.' }, 409);
       }
 
@@ -865,7 +889,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         }
       }
 
-      const user = db.users.find((u) => u.email === email);
+      const user = db.users.find((u) => u.email.toLowerCase() === email);
       if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
         return jsonResponse({ error: 'Invalid email or password.' }, 401);
       }
@@ -1049,7 +1073,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       const nowMs = Date.now();
       const recentReset = (db.passwordResets ?? [])
-        .filter((r) => r.email === email && !r.usedAt)
+        .filter((r) => r.email.toLowerCase() === email && !r.usedAt)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
       if (recentReset) {
         const elapsedMs = nowMs - new Date(recentReset.createdAt).getTime();
@@ -1079,8 +1103,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         createdAt: nowIso,
       };
 
-      const { origin: siteOrigin } = resolveSiteOriginFromRequest(request, db.siteConfig);
+      const siteOrigin = resolvePasswordResetOrigin(request, db.siteConfig);
       const resetUrl = `${siteOrigin}/?resetToken=${encodeURIComponent(rawToken)}`;
+      const inactivatedPreviousIds: string[] = [];
 
       await saveDb((draft) => {
         const cutoffMs = nowMs - 24 * 3600 * 1000;
@@ -1089,6 +1114,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           if (Number.isFinite(createdMs) && createdMs < cutoffMs) return false;
           if (r.userId === user.id && !r.usedAt) {
             r.usedAt = nowIso;
+            inactivatedPreviousIds.push(r.id);
           }
           return true;
         });
@@ -1109,6 +1135,14 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           draft.passwordResets = (draft.passwordResets ?? []).filter(
             (r) => r.id !== resetRecord.id
           );
+          if (inactivatedPreviousIds.length > 0) {
+            const restoreSet = new Set(inactivatedPreviousIds);
+            for (const r of draft.passwordResets) {
+              if (restoreSet.has(r.id)) {
+                r.usedAt = null;
+              }
+            }
+          }
         }).catch(() => {});
         return jsonResponse(
           { error: 'Unable to send reset email right now. Please try again later.' },
@@ -1192,12 +1226,24 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           crypto.timingSafeEqual(storedCodeBuf, providedCodeBuf);
 
         if (!codeMatches) {
+          let lockedOut = false;
+          const lockIso = new Date().toISOString();
           await saveDb((draft) => {
             const target = (draft.passwordResets ?? []).find((r) => r.id === candidateReset.id);
             if (target) {
               target.attempts += 1;
+              if (target.attempts >= 5) {
+                target.usedAt = lockIso;
+                lockedOut = true;
+              }
             }
           });
+          if (lockedOut) {
+            return jsonResponse(
+              { error: 'Too many incorrect attempts. Please request a new reset code.' },
+              429
+            );
+          }
           return jsonResponse({ error: 'Invalid verification code.' }, 400);
         }
         matchedReset = candidateReset;
@@ -1222,17 +1268,21 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       const nextHash = hashPassword(newPassword);
       const nowIso = new Date().toISOString();
+      const cutoffMs = Date.now() - 24 * 3600 * 1000;
 
       await saveDb((draft) => {
         const user = draft.users.find((u) => u.id === targetUser.id);
         if (user) {
           user.passwordHash = nextHash;
         }
-        for (const r of draft.passwordResets ?? []) {
+        draft.passwordResets = (draft.passwordResets ?? []).filter((r) => {
+          const createdMs = new Date(r.createdAt).getTime();
+          if (Number.isFinite(createdMs) && createdMs < cutoffMs) return false;
           if (r.userId === targetUser.id && !r.usedAt) {
             r.usedAt = nowIso;
           }
-        }
+          return true;
+        });
         appendLog(draft, {
           userId: targetUser.id,
           type: 'connection',
@@ -2395,6 +2445,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const publishBlogFirst = body.publishBlogFirst !== false;
       const appendUtmTracking = Boolean(body.appendUtmTracking);
       const autoAttachFreeImage = body.autoAttachFreeImage !== false;
+      const trustedSourcesOnly = body.trustedSourcesOnly !== false;
       const rawRssFeedUrl =
         typeof body.rssFeedUrl === 'string' ? body.rssFeedUrl.trim().slice(0, 2048) : '';
       let rssFeedUrl: string | undefined;
@@ -2502,6 +2553,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         publishBlogFirst,
         appendUtmTracking,
         autoAttachFreeImage,
+        trustedSourcesOnly,
         smartLinkUrl,
         smartLinkText: smartLinkUrl && smartLinkText ? smartLinkText : undefined,
         timezone,
@@ -2608,6 +2660,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       const hasAutoAttachFreeImage = 'autoAttachFreeImage' in body;
       const nextAutoAttachFreeImage = body.autoAttachFreeImage !== false;
+
+      const hasTrustedSourcesOnly = 'trustedSourcesOnly' in body;
+      const nextTrustedSourcesOnly = body.trustedSourcesOnly !== false;
 
       let parsedRssFeedUrl: string | null | undefined;
       if (body.rssFeedUrl === null || typeof body.rssFeedUrl === 'string') {
@@ -2742,6 +2797,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         }
         if (hasAutoAttachFreeImage) {
           sched.autoAttachFreeImage = nextAutoAttachFreeImage;
+        }
+        if (hasTrustedSourcesOnly) {
+          sched.trustedSourcesOnly = nextTrustedSourcesOnly;
         }
         let timingChanged = false;
         if (hasTimezone) {

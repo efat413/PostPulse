@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
   Link2,
   Loader2,
   Minus,
@@ -12,6 +13,7 @@ import {
   Play,
   Plus,
   Rss,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { api, ApiError, formatShortTime, safeExternalHref } from '../lib/api';
@@ -26,25 +28,51 @@ import {
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 
+const EXCLUDED_TIMEZONES = new Set([
+  'Asia/Kolkata',
+  'Asia/Calcutta',
+  'Asia/Jerusalem',
+  'Asia/Tel_Aviv',
+  'Israel',
+]);
+
 const COMMON_TIMEZONES = [
   'UTC',
   'Asia/Dhaka',
-  'Asia/Kolkata',
+  'Asia/Karachi',
+  'Asia/Riyadh',
   'Asia/Dubai',
+  'Asia/Qatar',
+  'Asia/Kuala_Lumpur',
+  'Asia/Jakarta',
+  'Asia/Bangkok',
   'Asia/Singapore',
   'Asia/Tokyo',
+  'Asia/Seoul',
+  'Asia/Shanghai',
   'Europe/London',
+  'Europe/Paris',
   'Europe/Berlin',
+  'Europe/Istanbul',
+  'Africa/Cairo',
   'America/New_York',
   'America/Chicago',
   'America/Denver',
   'America/Los_Angeles',
+  'America/Toronto',
+  'America/Sao_Paulo',
   'Australia/Sydney',
+  'Pacific/Auckland',
 ];
+
+function isAllowedTimezone(tz: string | null | undefined): tz is string {
+  return Boolean(tz && !EXCLUDED_TIMEZONES.has(tz));
+}
 
 function getDefaultBrowserTimezone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    return isAllowedTimezone(detected) ? detected : 'UTC';
   } catch {
     return 'UTC';
   }
@@ -83,7 +111,10 @@ export function SchedulesView({
 
   const browserTimezone = useMemo(() => getDefaultBrowserTimezone(), []);
   const timezoneOptions = useMemo(
-    () => Array.from(new Set([browserTimezone, ...COMMON_TIMEZONES])),
+    () =>
+      Array.from(new Set([browserTimezone, ...COMMON_TIMEZONES])).filter((tz) =>
+        isAllowedTimezone(tz)
+      ),
     [browserTimezone]
   );
 
@@ -103,6 +134,7 @@ export function SchedulesView({
   const [publishBlogFirst, setPublishBlogFirst] = useState(true);
   const [appendUtmTracking, setAppendUtmTracking] = useState(false);
   const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
+  const [trustedSourcesOnly, setTrustedSourcesOnly] = useState(true);
   const [smartLinkUrl, setSmartLinkUrl] = useState('');
   const [smartLinkText, setSmartLinkText] = useState('');
   const [editingSmartLinkId, setEditingSmartLinkId] = useState<string | null>(null);
@@ -126,10 +158,12 @@ export function SchedulesView({
   const [editRuleBlogFirst, setEditRuleBlogFirst] = useState(true);
   const [editRuleUtmTracking, setEditRuleUtmTracking] = useState(false);
   const [editRuleAutoImage, setEditRuleAutoImage] = useState(true);
+  const [editRuleTrustedOnly, setEditRuleTrustedOnly] = useState(true);
   const [editRuleSmartLinkUrl, setEditRuleSmartLinkUrl] = useState('');
   const [editRuleSmartLinkText, setEditRuleSmartLinkText] = useState('');
   const [savingRuleId, setSavingRuleId] = useState<string | null>(null);
   const [updatingLimitId, setUpdatingLimitId] = useState<string | null>(null);
+  const [expandedRuleIds, setExpandedRuleIds] = useState<string[]>([]);
 
   const [creating, setCreating] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
@@ -275,6 +309,7 @@ export function SchedulesView({
         publishBlogFirst,
         appendUtmTracking: publishBlogFirst && appendUtmTracking,
         autoAttachFreeImage,
+        trustedSourcesOnly,
         smartLinkUrl: smartLinkUrl.trim() || undefined,
         smartLinkText: smartLinkUrl.trim() && smartLinkText.trim() ? smartLinkText.trim() : undefined,
         timezone,
@@ -339,7 +374,7 @@ export function SchedulesView({
     setEditRuleRssFeedUrl(sched.rssFeedUrl ?? '');
     setEditRuleInstruction(sched.customInstruction ?? '');
     setEditRulePostsPerDay(Math.max(1, Math.min(24, sched.postsPerDay || 1)));
-    setEditRuleTimezone(sched.timezone || browserTimezone);
+    setEditRuleTimezone(isAllowedTimezone(sched.timezone) ? sched.timezone : browserTimezone);
     const hasWindow =
       typeof sched.activeStartHour === 'number' && typeof sched.activeEndHour === 'number';
     setEditRuleUseWindow(hasWindow);
@@ -353,6 +388,7 @@ export function SchedulesView({
     setEditRuleBlogFirst(sched.publishBlogFirst !== false);
     setEditRuleUtmTracking(Boolean(sched.appendUtmTracking));
     setEditRuleAutoImage(sched.autoAttachFreeImage !== false);
+    setEditRuleTrustedOnly(sched.trustedSourcesOnly !== false);
     setEditRuleSmartLinkUrl(sched.smartLinkUrl ?? '');
     setEditRuleSmartLinkText(sched.smartLinkText ?? '');
   }
@@ -395,6 +431,7 @@ export function SchedulesView({
         publishBlogFirst: editRuleBlogFirst,
         appendUtmTracking: editRuleBlogFirst && editRuleUtmTracking,
         autoAttachFreeImage: editRuleAutoImage,
+        trustedSourcesOnly: editRuleTrustedOnly,
         smartLinkUrl: editRuleSmartLinkUrl.trim() || null,
         smartLinkText:
           editRuleSmartLinkUrl.trim() && editRuleSmartLinkText.trim()
@@ -441,9 +478,16 @@ export function SchedulesView({
     }
   }
 
+  function toggleRuleExpanded(ruleId: string) {
+    setExpandedRuleIds((prev) =>
+      prev.includes(ruleId) ? prev.filter((id) => id !== ruleId) : [...prev, ruleId]
+    );
+  }
+
   async function handleRunNow(sched: AutomationSchedule) {
     setError(null);
     setNotice(null);
+    setExpandedRuleIds((prev) => (prev.includes(sched.id) ? prev : [...prev, sched.id]));
     setRunningId(sched.id);
     const nowIso = new Date().toISOString();
     prevStatusRef.current[sched.id] = 'running';
@@ -746,7 +790,7 @@ export function SchedulesView({
           </div>
         </div>
 
-        <div className="grid sm:grid-cols-3 gap-3 pt-1">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
           <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
             <input
               type="checkbox"
@@ -806,6 +850,23 @@ export function SchedulesView({
               </strong>
               Automatically attaches a public-domain / Creative Commons image across connected blogs
               and social channels (uncheck for text + link only).
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg cursor-pointer">
+            <input
+              type="checkbox"
+              checked={trustedSourcesOnly}
+              onChange={(e) => setTrustedSourcesOnly(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-600 shrink-0"
+            />
+            <span className="text-xs text-slate-700 leading-relaxed">
+              <strong className="text-emerald-950 flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Trusted sources &amp; fact-check only</span>
+              </strong>
+              Collects strictly from verified news outlets, official (.gov/.edu) &amp; reputable
+              media; blocks forums, rumors &amp; unverified third-party sites.
             </span>
           </label>
         </div>
@@ -874,12 +935,27 @@ export function SchedulesView({
         )}
       </form>
 
-      {/* Active Rules Table */}
+      {/* Active Rules Accordion List */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-slate-900">
-            Configured Daily Rules ({schedules.length})
-          </h3>
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Configured Daily Rules ({schedules.length})
+            </h3>
+            {schedules.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedRuleIds((prev) =>
+                    prev.length === schedules.length ? [] : schedules.map((s) => s.id)
+                  )
+                }
+                className="text-xs font-medium text-blue-600 hover:underline"
+              >
+                {expandedRuleIds.length === schedules.length ? 'Collapse all' : 'Expand all'}
+              </button>
+            )}
+          </div>
           <span className="text-xs text-slate-500">
             Background cron evaluates due rules every 60 seconds
           </span>
@@ -901,6 +977,11 @@ export function SchedulesView({
                 runningId === sched.id ||
                 liveProgress?.status === 'running' ||
                 liveProgress?.status === 'queued';
+              const isExpanded =
+                expandedRuleIds.includes(sched.id) ||
+                editingRuleId === sched.id ||
+                editingSmartLinkId === sched.id ||
+                isActivelyRunning;
               const pct = liveProgress ? Math.max(0, Math.min(100, liveProgress.percent)) : 0;
               const spacingHrs = (24 / Math.max(1, sched.postsPerDay))
                 .toFixed(1)
@@ -925,23 +1006,58 @@ export function SchedulesView({
                       : '[&::-webkit-progress-value]:bg-blue-600 [&::-moz-progress-bar]:bg-blue-600';
 
               return (
-                <div
-                  key={sched.id}
-                  className="p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1.5 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <h4 className="text-sm font-semibold text-slate-900 break-words">
-                        {sched.name}
-                      </h4>
+                <div key={sched.id} className="transition-colors">
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleRuleExpanded(sched.id)}
+                    className={`w-full px-4 sm:px-6 py-3 flex items-center justify-between gap-3 text-left transition-colors ${
+                      isExpanded ? 'bg-slate-50/80' : 'hover:bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <span
-                        className={`text-xs font-medium ${
+                        aria-hidden="true"
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          sched.active ? 'bg-emerald-500' : 'bg-slate-300'
+                        }`}
+                      />
+                      <span className="text-sm font-semibold text-slate-900 truncate">
+                        {sched.name}
+                      </span>
+                      <span
+                        className={`text-xs font-medium shrink-0 ${
                           sched.active ? 'text-emerald-700' : 'text-slate-500'
                         }`}
                       >
                         {sched.active ? 'Active' : 'Paused'}
                       </span>
+                      <span className="hidden md:inline text-xs text-slate-500 truncate tabular-nums">
+                        · {sched.niche} · {sched.postsPerDay}/day · {sched.totalRuns} runs
+                      </span>
                     </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {isActivelyRunning && (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 tabular-nums">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>{pct || 5}%</span>
+                        </span>
+                      )}
+                      <span className="text-[11px] font-medium text-slate-400 hidden sm:inline">
+                        {isExpanded ? 'Hide' : 'Details'}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
+                          isExpanded ? 'rotate-180 text-slate-900' : ''
+                        }`}
+                      />
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="px-4 sm:px-6 pb-5 pt-3.5 border-t border-slate-100 bg-slate-50/40 flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                      <div className="space-y-1.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
                       <span>{sched.niche}</span>
                       {sched.customKeywords && (
@@ -986,6 +1102,21 @@ export function SchedulesView({
                       <span aria-hidden="true">·</span>
                       <span>
                         {sched.autoAttachFreeImage !== false ? 'Auto free photo' : 'Manual photo only'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={`inline-flex items-center gap-1 ${
+                          sched.trustedSourcesOnly !== false ? 'text-emerald-700 font-medium' : ''
+                        }`}
+                      >
+                        {sched.trustedSourcesOnly !== false && (
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {sched.trustedSourcesOnly !== false
+                            ? 'Trusted sources & fact-checked'
+                            : 'Broad web sources'}
+                        </span>
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
@@ -1231,13 +1362,17 @@ export function SchedulesView({
                                 onChange={(e) => setEditRuleTimezone(e.target.value)}
                                 className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                               >
-                                {Array.from(new Set([editRuleTimezone, ...timezoneOptions])).map(
-                                  (tz) => (
-                                    <option key={tz} value={tz}>
-                                      {tz}
-                                    </option>
+                                {Array.from(
+                                  new Set(
+                                    [editRuleTimezone, ...timezoneOptions].filter((tz) =>
+                                      isAllowedTimezone(tz)
+                                    )
                                   )
-                                )}
+                                ).map((tz) => (
+                                  <option key={tz} value={tz}>
+                                    {tz}
+                                  </option>
+                                ))}
                               </select>
                             </div>
                             {editRuleUseWindow && (
@@ -1307,7 +1442,7 @@ export function SchedulesView({
                           </div>
                         </div>
 
-                        <div className="grid sm:grid-cols-3 gap-2.5">
+                        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                           <label className="flex items-start gap-2 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
                             <input
                               type="checkbox"
@@ -1359,6 +1494,19 @@ export function SchedulesView({
                             <span className="text-[11px] text-slate-700 leading-snug">
                               <strong className="text-slate-900 block">Auto free photo</strong>
                               Attach copyright-free cover image automatically.
+                            </span>
+                          </label>
+
+                          <label className="flex items-start gap-2 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-lg cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editRuleTrustedOnly}
+                              onChange={(e) => setEditRuleTrustedOnly(e.target.checked)}
+                              className="mt-0.5 w-3.5 h-3.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-600 shrink-0"
+                            />
+                            <span className="text-[11px] text-slate-700 leading-snug">
+                              <strong className="text-emerald-950 block">Trusted &amp; fact-checked only</strong>
+                              Block third-party blogs, forums, rumors &amp; fake posts.
                             </span>
                           </label>
                         </div>
@@ -1573,6 +1721,8 @@ export function SchedulesView({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+                </div>
+                  )}
                 </div>
               );
             })}

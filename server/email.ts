@@ -25,10 +25,16 @@ export async function sendMemberPasswordResetEmail(params: {
     throw new Error('Password reset email service is not configured.');
   }
 
-  const fromEmail =
-    getEnv('RESEND_FROM_EMAIL')?.trim() || `${params.appName} <noreply@postpulse.online>`;
-  const safeAppName = escapeHtml(params.appName);
-  const safeName = escapeHtml(params.displayName || 'Member');
+  const cleanAppName = params.appName.replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim() || 'PostPulse';
+  const rawFrom = getEnv('RESEND_FROM_EMAIL')?.replace(/[\r\n]/g, '').trim() ?? '';
+  const fromEmail = rawFrom
+    ? rawFrom.includes('<') && rawFrom.includes('>')
+      ? rawFrom
+      : `"${cleanAppName}" <${rawFrom}>`
+    : `"${cleanAppName}" <noreply@postpulse.online>`;
+
+  const safeAppName = escapeHtml(cleanAppName);
+  const safeName = escapeHtml((params.displayName || 'Member').trim());
   const safeCode = escapeHtml(params.code);
   const safeUrl = escapeHtml(params.resetUrl);
 
@@ -58,9 +64,9 @@ export async function sendMemberPasswordResetEmail(params: {
   `;
 
   const text = [
-    `Reset your ${params.appName} password`,
+    `Reset your ${cleanAppName} password`,
     '',
-    `Hi ${params.displayName || 'Member'},`,
+    `Hi ${(params.displayName || 'Member').trim()},`,
     `Use this 6-digit verification code (expires in 15 minutes): ${params.code}`,
     '',
     `Or open this link directly to set a new password:`,
@@ -77,8 +83,8 @@ export async function sendMemberPasswordResetEmail(params: {
     },
     body: JSON.stringify({
       from: fromEmail,
-      to: [params.toEmail],
-      subject: `${params.appName} — Password Reset Code (${params.code})`,
+      to: [params.toEmail.trim()],
+      subject: `${cleanAppName} — Password Reset Code (${params.code})`,
       html,
       text,
     }),

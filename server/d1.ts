@@ -348,6 +348,7 @@ const SCHEMA_STATEMENTS: string[] = [
     publish_blog_first INTEGER NOT NULL DEFAULT 1,
     append_utm_tracking INTEGER NOT NULL DEFAULT 0,
     auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
+    trusted_sources_only INTEGER NOT NULL DEFAULT 1,
     smart_link_url TEXT,
     smart_link_text TEXT,
     timezone TEXT,
@@ -456,6 +457,12 @@ export async function ensureD1Schema(): Promise<void> {
     if (!colNames.has('append_utm_tracking')) {
       await d1Query(
         'ALTER TABLE schedules ADD COLUMN append_utm_tracking INTEGER NOT NULL DEFAULT 0',
+        []
+      );
+    }
+    if (!colNames.has('trusted_sources_only')) {
+      await d1Query(
+        'ALTER TABLE schedules ADD COLUMN trusted_sources_only INTEGER NOT NULL DEFAULT 1',
         []
       );
     }

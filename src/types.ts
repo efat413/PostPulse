@@ -120,6 +120,7 @@ export interface AutomationSchedule {
   publishBlogFirst?: boolean;
   appendUtmTracking?: boolean;
   autoAttachFreeImage?: boolean;
+  trustedSourcesOnly?: boolean;
   smartLinkUrl?: string;
   smartLinkText?: string;
   timezone?: string;

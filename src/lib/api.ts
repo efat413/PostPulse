@@ -304,6 +304,7 @@ export const api = {
       publishBlogFirst?: boolean;
       appendUtmTracking?: boolean;
       autoAttachFreeImage?: boolean;
+      trustedSourcesOnly?: boolean;
       smartLinkUrl?: string;
       smartLinkText?: string;
       timezone?: string;
@@ -332,6 +333,7 @@ export const api = {
       publishBlogFirst?: boolean;
       appendUtmTracking?: boolean;
       autoAttachFreeImage?: boolean;
+      trustedSourcesOnly?: boolean;
       smartLinkUrl?: string | null;
       smartLinkText?: string | null;
       timezone?: string;

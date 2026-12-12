@@ -51,22 +51,33 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const wasOpenRef = React.useRef(false);
 
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (!open) return;
-    setShowPassword(false);
-    setShowNewPassword(false);
-    setError(null);
-    setPendingNotice(null);
-    setResetNotice(null);
 
     if (initialResetToken?.trim()) {
+      setShowPassword(false);
+      setShowNewPassword(false);
+      setError(null);
+      setPendingNotice(null);
+      setResetNotice(null);
       setResetToken(initialResetToken.trim());
       setResetCode('');
       setNewPassword('');
       setConfirmNewPassword('');
       setView('forgot-verify');
-    } else {
+      return;
+    }
+
+    if (justOpened) {
+      setShowPassword(false);
+      setShowNewPassword(false);
+      setError(null);
+      setPendingNotice(null);
+      setResetNotice(null);
       setResetToken('');
       setView(initialTab);
     }

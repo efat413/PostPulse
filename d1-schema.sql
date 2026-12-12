@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   publish_blog_first INTEGER NOT NULL DEFAULT 1,
   append_utm_tracking INTEGER NOT NULL DEFAULT 0,
   auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
+  trusted_sources_only INTEGER NOT NULL DEFAULT 1,
   smart_link_url TEXT,
   smart_link_text TEXT,
   timezone TEXT,
