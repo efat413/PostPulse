@@ -98,6 +98,9 @@ async function startServer() {
       '/site.webmanifest',
       '/llms.txt',
       '/favicon.ico',
+      '/favicon-48x48.png',
+      '/favicon-192x192.png',
+      '/apple-touch-icon.png',
     ],
     workerBridgeMiddleware
   );

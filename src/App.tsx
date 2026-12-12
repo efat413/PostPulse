@@ -60,10 +60,10 @@ const INITIAL_SITE_CONFIG: SiteConfig = {
   navChannelsLabel: 'Channels',
   navArchitectureLabel: 'Architecture',
   loginButtonLabel: 'Login / Register',
-  heroKicker: 'PostPulse · AI Content Research & Auto-Publishing Platform',
+  heroKicker: 'PostPulse Online · AI Content Research & Auto-Publishing Platform',
   heroHeadline: 'Research live news and publish everywhere with PostPulse.',
   heroSubtitle:
-    'PostPulse pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
+    'PostPulse (PostPulse Online) pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
   heroPrimaryCta: 'Login / Register',
   heroHighlights: [
     'Live Google Search Grounding',
@@ -134,9 +134,9 @@ const INITIAL_SITE_CONFIG: SiteConfig = {
   faqHeading: 'Frequently asked questions about PostPulse.',
   faqItems: [
     {
-      question: 'What is PostPulse (Post Pulse) and how does AI content research work?',
+      question: 'What is PostPulse (PostPulse Online) and how does AI content research work?',
       answer:
-        'PostPulse (also searched as Post Pulse) is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured AI synthesis to draft cited SEO blog articles and platform-tailored social posts.',
+        'PostPulse (also searched as PostPulse Online, Post Pulse, or postpulse.online) is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured AI synthesis to draft cited SEO blog articles and platform-tailored social posts.',
     },
     {
       question: 'Which blogging and social media platforms does PostPulse support?',
@@ -199,11 +199,11 @@ While Google Search Grounding provides cited context for drafts, you remain resp
 4. Service Availability
 Workspace administrators reserve the right to approve, suspend, or manage member access and site configuration.`,
   siteIconDataUrl: '',
-  seoTitle: 'PostPulse — AI Content Research & Auto-Publishing',
+  seoTitle: 'PostPulse — PostPulse Online | AI Content Research & Auto-Publishing',
   seoDescription:
-    'PostPulse (Post Pulse) uses Google Search Grounding and AI to research live news, write SEO blog articles, and auto-publish across 10 platforms.',
+    'PostPulse (PostPulse Online · postpulse.online) uses Google Search Grounding and AI to research live news, write SEO blog articles, and auto-publish across 10 platforms.',
   seoKeywords:
-    'PostPulse, Post Pulse, postpulse.online, PostPulse AI, Post Pulse AI, AI content research, AI SEO article generator, Google Search Grounding, live news AI writer, multi-platform auto-publishing, AI social media scheduler, blog to social automation, Blogger auto post, WordPress AI auto publisher, Instagram caption scheduler, X thread scheduler, Facebook Page auto poster, LinkedIn AI scheduler, Bluesky auto post, Threads scheduler, Mastodon auto poster, Telegram channel auto publisher, multi-account failover',
+    'postpulse online, PostPulse Online, Post Pulse Online, postpulse.online, PostPulse, Post Pulse, PostPulse AI, Post Pulse AI, AI content research, AI SEO article generator, Google Search Grounding, live news AI writer, multi-platform auto-publishing, AI social media scheduler, blog to social automation, Blogger auto post, WordPress AI auto publisher, Instagram caption scheduler, X thread scheduler, Facebook Page auto poster, LinkedIn AI scheduler, Bluesky auto post, Threads scheduler, Mastodon auto poster, Telegram channel auto publisher, multi-account failover',
   canonicalUrl: 'https://postpulse.online',
   googleSiteVerification: '',
   bingSiteVerification: '',
@@ -379,7 +379,12 @@ export default function App() {
       }
     }
     const ogImageHref = `${canonicalOrigin}/og-image.jpg`;
-    const siteIconHref = `${canonicalOrigin}/api/site-icon`;
+    const isCustomNonPng =
+      Boolean(siteConfig.siteIconDataUrl) &&
+      !/^data:image\/png;base64,/i.test(siteConfig.siteIconDataUrl);
+    const siteIconHref = isCustomNonPng
+      ? `${canonicalOrigin}/api/site-icon`
+      : `${canonicalOrigin}/favicon-192x192.png`;
 
     document.title = title;
 
@@ -431,7 +436,9 @@ export default function App() {
       new Set(
         [
           brandName,
-          ...(spacedBrand ? [spacedBrand, `${spacedBrand} AI`] : []),
+          `${brandName} Online`,
+          `${brandName.toLowerCase()} online`,
+          ...(spacedBrand ? [spacedBrand, `${spacedBrand} Online`, `${spacedBrand} AI`] : []),
           canonicalHost,
           `${brandName} AI`,
           `${brandName} Auto-Publisher`,
@@ -460,6 +467,7 @@ export default function App() {
         logo: {
           '@type': 'ImageObject',
           url: siteIconHref,
+          ...(isCustomNonPng ? {} : { width: 192, height: 192 }),
         },
       },
       {
@@ -476,6 +484,7 @@ export default function App() {
         '@type': 'WebApplication',
         '@id': `${canonicalOrigin}/#webapp`,
         name: brandName,
+        alternateName: altNames,
         url: canonicalHref,
         headline: title,
         description,
@@ -538,9 +547,19 @@ export default function App() {
 
   useEffect(() => {
     const version = siteConfig.updatedAt ? `?v=${encodeURIComponent(siteConfig.updatedAt)}` : '';
-    const targetHref = siteConfig.siteIconDataUrl
-      ? siteConfig.siteIconDataUrl
+    const isCustomNonPng =
+      Boolean(siteConfig.siteIconDataUrl) &&
+      !/^data:image\/png;base64,/i.test(siteConfig.siteIconDataUrl);
+    const isCustomPng =
+      Boolean(siteConfig.siteIconDataUrl) &&
+      /^data:image\/png;base64,/i.test(siteConfig.siteIconDataUrl);
+
+    const targetHref = isCustomPng
+      ? `/favicon-48x48.png${version}`
       : `/api/site-icon${version}`;
+    const appleHref = isCustomNonPng
+      ? `/api/site-icon${version}`
+      : `/apple-touch-icon.png${version}`;
 
     let link = document.querySelector<HTMLLinkElement>('link#app-favicon');
     if (!link) {
@@ -560,7 +579,7 @@ export default function App() {
       appleLink.rel = 'apple-touch-icon';
       document.head.appendChild(appleLink);
     }
-    appleLink.href = targetHref;
+    appleLink.href = appleHref;
   }, [siteConfig.siteIconDataUrl, siteConfig.updatedAt]);
 
   const refreshAll = useCallback(async (activeToken: string) => {

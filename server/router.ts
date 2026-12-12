@@ -53,7 +53,11 @@ import {
   pingSingleGeminiKey,
   researchAndGenerateBundle,
 } from './gemini.ts';
-import { decodeSiteIconForResponse, validateSiteIconDataUrl } from './icon.ts';
+import {
+  resolveSiteIconVariant,
+  validateSiteIconDataUrl,
+  type SiteIconVariant,
+} from './icon.ts';
 import { searchCopyrightFreeImages } from './images.ts';
 import {
   buildBlogLinkedSocialContent,
@@ -276,9 +280,26 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       return jsonResponse({ siteConfig }, 200, { 'Cache-Control': 'no-store' });
     }
 
-    if (method === 'GET' && (pathname === '/api/site-icon' || pathname === '/favicon.ico')) {
+    if (
+      method === 'GET' &&
+      (pathname === '/api/site-icon' ||
+        pathname === '/favicon.ico' ||
+        pathname === '/favicon-48x48.png' ||
+        pathname === '/favicon-192x192.png' ||
+        pathname === '/apple-touch-icon.png')
+    ) {
       const siteConfig = await loadSiteConfigLive().catch(() => createDefaultSiteConfig());
-      const icon = decodeSiteIconForResponse(siteConfig.siteIconDataUrl);
+      const variant: SiteIconVariant =
+        pathname === '/favicon.ico'
+          ? 'ico'
+          : pathname === '/favicon-48x48.png'
+            ? 'png48'
+            : pathname === '/favicon-192x192.png'
+              ? 'png192'
+              : pathname === '/apple-touch-icon.png'
+                ? 'apple180'
+                : 'default';
+      const icon = resolveSiteIconVariant(siteConfig.siteIconDataUrl, variant);
       const dl = url.searchParams.get('download');
       const isDownload = dl === '1' || dl === 'true';
 
@@ -286,7 +307,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         'Content-Type': icon.contentType,
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-        'Cache-Control': 'no-cache, must-revalidate',
+        'Cache-Control': isDownload ? 'no-cache, must-revalidate' : 'public, max-age=3600, must-revalidate',
       };
 
       if (isDownload) {

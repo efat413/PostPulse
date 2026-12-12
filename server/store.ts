@@ -77,10 +77,10 @@ export function createDefaultSiteConfig(): SiteConfig {
     navChannelsLabel: 'Channels',
     navArchitectureLabel: 'Architecture',
     loginButtonLabel: 'Login / Register',
-    heroKicker: 'PostPulse · AI Content Research & Auto-Publishing Platform',
+    heroKicker: 'PostPulse Online · AI Content Research & Auto-Publishing Platform',
     heroHeadline: 'Research live news and publish everywhere with PostPulse.',
     heroSubtitle:
-      'PostPulse pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
+      'PostPulse (PostPulse Online) pairs Google Search Grounding with structured Gemini synthesis to turn breaking stories into verified SEO articles and social updates across Blogger, Instagram, Bluesky, Facebook, X, LinkedIn, Threads, Mastodon, Telegram, and WordPress.',
     heroPrimaryCta: 'Login / Register',
     heroHighlights: [
       'Live Google Search Grounding',
@@ -151,9 +151,9 @@ export function createDefaultSiteConfig(): SiteConfig {
     faqHeading: 'Frequently asked questions about PostPulse.',
     faqItems: [
       {
-        question: 'What is PostPulse (Post Pulse) and how does AI content research work?',
+        question: 'What is PostPulse (PostPulse Online) and how does AI content research work?',
         answer:
-          'PostPulse (also searched as Post Pulse) is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured AI synthesis to draft cited SEO blog articles and platform-tailored social posts.',
+          'PostPulse (also searched as PostPulse Online, Post Pulse, or postpulse.online) is an AI content research and multi-platform auto-publishing workspace that uses real-time Google Search Grounding and structured AI synthesis to draft cited SEO blog articles and platform-tailored social posts.',
       },
       {
         question: 'Which blogging and social media platforms does PostPulse support?',
@@ -216,11 +216,11 @@ While Google Search Grounding provides cited context for drafts, you remain resp
 4. Service Availability
 Workspace administrators reserve the right to approve, suspend, or manage member access and site configuration.`,
     siteIconDataUrl: '',
-    seoTitle: 'PostPulse — AI Content Research & Auto-Publishing',
+    seoTitle: 'PostPulse — PostPulse Online | AI Content Research & Auto-Publishing',
     seoDescription:
-      'PostPulse (Post Pulse) uses Google Search Grounding and AI to research live news, write SEO blog articles, and auto-publish across 10 platforms.',
+      'PostPulse (PostPulse Online · postpulse.online) uses Google Search Grounding and AI to research live news, write SEO blog articles, and auto-publish across 10 platforms.',
     seoKeywords:
-      'PostPulse, Post Pulse, postpulse.online, PostPulse AI, Post Pulse AI, AI content research, AI SEO article generator, Google Search Grounding, live news AI writer, multi-platform auto-publishing, AI social media scheduler, blog to social automation, Blogger auto post, WordPress AI auto publisher, Instagram caption scheduler, X thread scheduler, Facebook Page auto poster, LinkedIn AI scheduler, Bluesky auto post, Threads scheduler, Mastodon auto poster, Telegram channel auto publisher, multi-account failover',
+      'postpulse online, PostPulse Online, Post Pulse Online, postpulse.online, PostPulse, Post Pulse, PostPulse AI, Post Pulse AI, AI content research, AI SEO article generator, Google Search Grounding, live news AI writer, multi-platform auto-publishing, AI social media scheduler, blog to social automation, Blogger auto post, WordPress AI auto publisher, Instagram caption scheduler, X thread scheduler, Facebook Page auto poster, LinkedIn AI scheduler, Bluesky auto post, Threads scheduler, Mastodon auto poster, Telegram channel auto publisher, multi-account failover',
     canonicalUrl: 'https://postpulse.online',
     googleSiteVerification: '',
     bingSiteVerification: '',
@@ -310,23 +310,37 @@ function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined):
     loadedSiteConfig.faqItems = defaults.faqItems;
   } else if (
     loadedSiteConfig.faqItems[0]?.question ===
-    'What is PostPulse and how does AI content research work?'
+      'What is PostPulse and how does AI content research work?' ||
+    loadedSiteConfig.faqItems[0]?.question ===
+      'What is PostPulse (Post Pulse) and how does AI content research work?'
   ) {
     loadedSiteConfig.faqItems = [defaults.faqItems[0], ...loadedSiteConfig.faqItems.slice(1)];
   }
 
+  if (loadedSiteConfig.seoTitle === 'PostPulse — AI Content Research & Auto-Publishing') {
+    loadedSiteConfig.seoTitle = defaults.seoTitle;
+  }
+
   if (
     loadedSiteConfig.seoDescription ===
-    'PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms.'
+      'PostPulse (postpulse.online) researches live news with AI and auto-publishes SEO articles across 10 blog and social platforms.' ||
+    loadedSiteConfig.seoDescription ===
+      'PostPulse (Post Pulse) uses Google Search Grounding and AI to research live news, write SEO blog articles, and auto-publish across 10 platforms.'
   ) {
     loadedSiteConfig.seoDescription = defaults.seoDescription;
   }
 
   if (
     loadedSiteConfig.seoKeywords ===
-    'PostPulse, postpulse.online, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram'
+      'PostPulse, postpulse.online, PostPulse AI, AI content research, auto-publishing, Google Search Grounding, multi-platform social scheduler, SEO article generator, Blogger automation, WordPress auto post, X thread scheduler, Instagram Bluesky LinkedIn Threads Mastodon Telegram' ||
+    loadedSiteConfig.seoKeywords ===
+      'PostPulse, Post Pulse, postpulse.online, PostPulse AI, Post Pulse AI, AI content research, AI SEO article generator, Google Search Grounding, live news AI writer, multi-platform auto-publishing, AI social media scheduler, blog to social automation, Blogger auto post, WordPress AI auto publisher, Instagram caption scheduler, X thread scheduler, Facebook Page auto poster, LinkedIn AI scheduler, Bluesky auto post, Threads scheduler, Mastodon auto poster, Telegram channel auto publisher, multi-account failover'
   ) {
     loadedSiteConfig.seoKeywords = defaults.seoKeywords;
+  }
+
+  if (loadedSiteConfig.heroKicker === 'PostPulse · AI Content Research & Auto-Publishing Platform') {
+    loadedSiteConfig.heroKicker = defaults.heroKicker;
   }
 
   if (typeof loadedSiteConfig.supportLabel !== 'string' || !loadedSiteConfig.supportLabel.trim()) {
