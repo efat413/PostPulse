@@ -159,7 +159,7 @@ const INITIAL_SITE_CONFIG: SiteConfig = {
   footerTagline: 'PostPulse — AI Content Research & Multi-Platform Auto-Publishing',
   copyrightText: '© 2026 PostPulse. All rights reserved.',
   supportLabel: 'Support',
-  supportEmail: '',
+  supportEmail: 'support.postpulse@gmail.com',
   supportUrl: '',
   supportHours: '24/7 Self-Service · Admin Response within 24h',
   supportContent: `Need help with your PostPulse workspace, account approval, or platform API connections?

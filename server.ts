@@ -21,8 +21,15 @@ function asyncHandler(
 }
 
 function toWebRequest(req: express.Request): Request {
-  const proto = req.protocol || 'http';
-  const host = req.get('host') || `localhost:${PORT}`;
+  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const proto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? forwardedProto
+      : req.protocol || 'http';
+  const host =
+    req.get('x-forwarded-host')?.split(',')[0]?.trim() ||
+    req.get('host') ||
+    `localhost:${PORT}`;
   const fullUrl = `${proto}://${host}${req.originalUrl}`;
 
   const headers = new Headers();

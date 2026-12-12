@@ -142,7 +142,15 @@ function isValidEmail(email: string): boolean {
 }
 
 function resolvePasswordResetOrigin(request: Request, siteConfig: SiteConfig): string {
-  for (const candidate of [siteConfig.canonicalUrl, getEnv('APP_URL')]) {
+  const candidates: Array<string | undefined> = [getEnv('APP_URL')];
+  try {
+    candidates.push(new URL(request.url).origin);
+  } catch {
+    // Ignore malformed request URL
+  }
+  candidates.push(siteConfig.canonicalUrl);
+
+  for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim()) {
       try {
         const parsed = new URL(candidate.trim());
@@ -158,11 +166,7 @@ function resolvePasswordResetOrigin(request: Request, siteConfig: SiteConfig): s
       }
     }
   }
-  try {
-    return new URL(request.url).origin;
-  } catch {
-    return 'https://postpulse.online';
-  }
+  return 'https://postpulse.online';
 }
 
 function validateAndSanitizeCredentials(
@@ -1294,6 +1298,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       return jsonResponse({
         ok: true,
+        email: targetUser.email,
         message: 'Your password has been updated. You can now log in with your new password.',
       });
     }

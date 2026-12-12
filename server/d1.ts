@@ -249,7 +249,7 @@ export async function d1Query<T = Record<string, unknown>>(
     cfg.apiToken,
     {
       method: 'POST',
-      body: JSON.stringify({ sql, params }),
+      body: JSON.stringify({ sql, params: safeParams }),
     }
   );
 

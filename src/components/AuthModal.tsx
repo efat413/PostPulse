@@ -155,6 +155,9 @@ export function AuthModal({
         setNewPassword('');
         setConfirmNewPassword('');
         setPassword('');
+        if (res.email) {
+          setEmail(res.email);
+        }
         onResetTokenConsumed?.();
         setResetNotice(res.message);
         setView('login');

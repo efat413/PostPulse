@@ -187,7 +187,7 @@ export function createDefaultSiteConfig(): SiteConfig {
     footerTagline: 'PostPulse — AI Content Research & Multi-Platform Auto-Publishing',
     copyrightText: '© 2026 PostPulse. All rights reserved.',
     supportLabel: 'Support',
-    supportEmail: '',
+    supportEmail: 'support.postpulse@gmail.com',
     supportUrl: '',
     supportHours: '24/7 Self-Service · Admin Response within 24h',
     supportContent: `Need help with your PostPulse workspace, account approval, or platform API connections?
@@ -360,8 +360,8 @@ function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined):
   if (typeof loadedSiteConfig.supportLabel !== 'string' || !loadedSiteConfig.supportLabel.trim()) {
     loadedSiteConfig.supportLabel = defaults.supportLabel;
   }
-  if (typeof loadedSiteConfig.supportEmail !== 'string') {
-    loadedSiteConfig.supportEmail = '';
+  if (typeof loadedSiteConfig.supportEmail !== 'string' || !loadedSiteConfig.supportEmail.trim()) {
+    loadedSiteConfig.supportEmail = defaults.supportEmail;
   }
   if (typeof loadedSiteConfig.supportUrl !== 'string') {
     loadedSiteConfig.supportUrl = '';

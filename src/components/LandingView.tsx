@@ -567,6 +567,17 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                 </span>
               </div>
               <p className="text-xs text-slate-500 break-words">{siteConfig.footerTagline}</p>
+              {siteConfig.supportEmail && (
+                <p className="text-xs text-slate-500 break-all">
+                  Contact:{' '}
+                  <a
+                    href={`mailto:${siteConfig.supportEmail}`}
+                    className="font-medium text-slate-700 hover:text-blue-600 hover:underline transition-colors"
+                  >
+                    {siteConfig.supportEmail}
+                  </a>
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-4 sm:gap-6 text-xs font-medium text-slate-600">

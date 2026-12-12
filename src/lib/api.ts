@@ -82,7 +82,7 @@ export const api = {
     code?: string;
     newPassword: string;
   }) {
-    return requestJson<{ ok: boolean; message: string }>('/api/auth/reset-password', {
+    return requestJson<{ ok: boolean; email?: string; message: string }>('/api/auth/reset-password', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

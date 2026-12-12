@@ -27,10 +27,14 @@ export async function sendMemberPasswordResetEmail(params: {
 
   const cleanAppName = params.appName.replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim() || 'PostPulse';
   const rawFrom = getEnv('RESEND_FROM_EMAIL')?.replace(/[\r\n]/g, '').trim() ?? '';
-  const fromEmail = rawFrom
-    ? rawFrom.includes('<') && rawFrom.includes('>')
-      ? rawFrom
-      : `"${cleanAppName}" <${rawFrom}>`
+  const unquotedFrom =
+    rawFrom.startsWith('"') && rawFrom.endsWith('"') && !rawFrom.includes('<')
+      ? rawFrom.slice(1, -1).trim()
+      : rawFrom;
+  const fromEmail = unquotedFrom
+    ? unquotedFrom.includes('<') && unquotedFrom.includes('>')
+      ? unquotedFrom
+      : `"${cleanAppName}" <${unquotedFrom}>`
     : `"${cleanAppName}" <noreply@postpulse.online>`;
 
   const safeAppName = escapeHtml(cleanAppName);

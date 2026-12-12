@@ -1336,11 +1336,18 @@ export async function researchAndGenerateBundle(params: {
       : `\nFact-Check Note:
 - Stay faithful to the research briefing and do not invent statistics or quotes. Set "factCheckPassed": true if grounded in factual context, or false if the briefing describes satire/hoax/unverified rumor, and note it in "factCheckNote".`;
 
+    const hookEditorialMandate = `
+SCROLL-STOPPING HOOK & HEADLINE MANDATE (Critical for Audience Retention):
+- Treat the headline and the very first 1-2 lines of every post like the opening 3 seconds of a viral hook video: immediately capture attention so readers cannot scroll past.
+- Use high-impact, curiosity-driven, breaking-news, or striking-contrast framing rooted strictly in verified facts (e.g., surprising scale, urgent shift, unexpected consequence, or "what just changed and why it matters now").
+- NEVER start any headline, article opening, or social post with dull, generic filler (avoid bland openings like "In recent news...", "Today we look at...", or flat encyclopedic summaries).
+- Keep every hook 100% truthful to the verified research briefing — compelling and dramatic, never fabricated clickbait.`;
+
     const combinedPrompt = `Based strictly on the verified research briefing below, verify factual integrity and write BOTH the core SEO blog article/metadata AND tailored social media posts for every channel in one JSON payload.
 
 Niche: ${niche}
 Requested Topic: ${customTopic || 'Trending story discovered in briefing'}
-${customInstruction ? `\nCustom User AI Instructions (Follow carefully for tone, language, style, or CTA):\n${customInstruction}\n` : ''}${factVerificationDirectives}
+${customInstruction ? `\nCustom User AI Instructions (Follow carefully for tone, language, style, or CTA):\n${customInstruction}\n` : ''}${factVerificationDirectives}${hookEditorialMandate}
 
 Verified Sources:
 ${verifiedSourcesSummary}
@@ -1351,25 +1358,25 @@ ${researchText}
 Output requirements:
 1. factCheckPassed: Boolean indicating whether every claim is factually grounded in reputable sources (false if rumor, satire, hoax, or unsupported).
 2. factCheckNote: Short 1-sentence verification note summarizing source backing or why verification failed.
-3. chosenTopic: A crisp 5-12 word topic headline summarizing the story.
-4. seoTitle: Compelling SEO blog title (50-65 characters).
+3. chosenTopic: A crisp, punchy 5-12 word attention-grabbing headline summarizing the story.
+4. seoTitle: Irresistible, scroll-stopping SEO headline (50-65 characters) with breaking-news urgency, clear stakes, or sharp curiosity hook.
 5. seoSlug: URL-safe lowercase hyphenated slug.
-6. metaDescription: SEO meta description (135-158 characters).
-7. bloggerArticleText: Detailed, well-structured, SEO-friendly long-form article (480-720 words) written in clean paragraphs with clear section headings prefixed by "## ". Do NOT include raw HTML tags.
+6. metaDescription: Curiosity-sparking SEO meta description (135-158 characters) that makes readers want to click immediately.
+7. bloggerArticleText: Detailed, well-structured, SEO-friendly long-form article (480-720 words) written in clean paragraphs with engaging, curiosity-driven section headings prefixed by "## ". The VERY FIRST paragraph must open with a magnetic 1-2 sentence hook (striking verified fact, urgent shift, or compelling tension) that locks the reader in before unpacking the full story. Do NOT include raw HTML tags.
 8. bloggerTags: 4-6 concise topical tags without commas.
-9. researchSummary: 2-3 sentence executive summary of what changed and why it matters.
+9. researchSummary: 2-3 sentence high-impact executive summary highlighting the biggest shift and why it matters right now.
 10. imagePrompt: Detailed visual description (20-35 words) for an editorial cover image without overlaid text.
 11. imageSearchQuery: 2-4 concise English photography keywords (no punctuation or quotes, e.g. "solar panel farm sunset") for finding a real copyright-free photo.
-12. blueskyPost: Engaging post strictly <= 290 characters including 2 relevant hashtags.
-13. facebookPost: Conversational, high-engagement Facebook Page post (110-200 words) with a clear takeaway and discussion question.
-14. instagramCaption: Engaging visual-storytelling Instagram caption (85-160 words) with a strong hook and 5-8 relevant hashtags at the bottom.
-15. xPost: Punchy single X (Twitter) post strictly <= 270 characters with 1-2 hashtags.
-16. xThread: Array of 3 connected thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3.
-17. linkedinPost: Thoughtful professional LinkedIn post (110-180 words) highlighting key industry takeaways.
-18. threadsPost: Conversational Meta Threads update strictly <= 460 characters.
-19. mastodonPost: Engaging Mastodon status update strictly <= 460 characters with 2-3 relevant hashtags.
-20. telegramPost: Formatted Telegram channel news broadcast (headline + 2-3 concise takeaway lines + key context, 250-700 characters).
-21. socialTeaser: 1-2 engaging sentences (110-180 characters) highlighting the main hook to drive clicks to the full blog article.`;
+12. blueskyPost: Starts on line 1 with a short, punchy hook headline, followed by a sharp takeaway strictly <= 290 characters including 2 relevant hashtags.
+13. facebookPost: Starts on line 1 with a bold, thumb-stopping hook headline, then a line break and a conversational, high-engagement Facebook Page post (110-200 words) with key insights and a discussion question.
+14. instagramCaption: Starts on line 1 with an immediate scroll-stopping hook line, then a line break and engaging storytelling (85-160 words) with 5-8 relevant hashtags at the bottom.
+15. xPost: Opens with a punchy breaking/hook headline strictly <= 270 characters with 1-2 hashtags.
+16. xThread: Array of 3 connected thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3 — tweet 1/3 MUST be a magnetic hook that compels readers to open the thread.
+17. linkedinPost: Starts on line 1 with a bold, attention-grabbing industry hook headline, then a line break and thoughtful professional analysis (110-180 words) highlighting key takeaways.
+18. threadsPost: Starts with an instant conversation-sparking hook line strictly <= 460 characters.
+19. mastodonPost: Starts with a sharp, attention-grabbing headline/hook line strictly <= 460 characters with 2-3 relevant hashtags.
+20. telegramPost: Formatted Telegram channel news broadcast starting with a bold breaking-style headline on line 1 + 2-3 concise takeaway lines + key context (250-700 characters).
+21. socialTeaser: 1-2 high-retention hook sentences (110-180 characters) packed with curiosity and stakes to pull readers straight into the full blog article.`;
 
     const step2 = await runPacedGeminiStep(
       'Step 2/2 (Article, SEO & Social Pack)',
@@ -1379,7 +1386,7 @@ Output requirements:
           contents: combinedPrompt,
           config: {
             systemInstruction:
-              'You are a senior digital editor, fact-checker, SEO writer, and social media strategist. Follow character limits strictly, obey any custom user instructions for tone/language, never fabricate facts, and set factCheckPassed=false if claims are unverified or dubious.',
+              'You are a senior viral digital editor, fact-checker, SEO writer, and social media strategist. Every headline and opening line must immediately hook the audience like the first 3 seconds of an engaging video—vivid, urgent, and scroll-stopping—while remaining 100% grounded in verified facts. Follow character limits strictly, obey any custom user instructions for tone/language, never fabricate facts, and set factCheckPassed=false if claims are unverified or dubious.',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
