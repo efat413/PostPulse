@@ -346,6 +346,8 @@ const SCHEMA_STATEMENTS: string[] = [
     all_connected_platforms INTEGER NOT NULL DEFAULT 0,
     publish_blog_first INTEGER NOT NULL DEFAULT 1,
     auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
+    smart_link_url TEXT,
+    smart_link_text TEXT,
     active INTEGER NOT NULL DEFAULT 1,
     last_run_at TEXT,
     next_run_at TEXT NOT NULL,
@@ -388,6 +390,7 @@ export async function ensureD1Schema(): Promise<void> {
     return;
   }
 
+  let tablesAlreadyExist = false;
   try {
     const existingTables = await d1Query<{ name: string }>(
       `SELECT name FROM sqlite_master
@@ -396,25 +399,30 @@ export async function ensureD1Schema(): Promise<void> {
       []
     );
     if (existingTables.results.length >= 8) {
-      schemaInitializedForDbId = databaseId;
-      return;
+      tablesAlreadyExist = true;
     }
   } catch {
     // Fall back to full schema initialization if sqlite_master check is unavailable
   }
 
-  await d1Batch(SCHEMA_STATEMENTS.map((sql) => ({ sql, params: [] })));
+  if (!tablesAlreadyExist) {
+    await d1Batch(SCHEMA_STATEMENTS.map((sql) => ({ sql, params: [] })));
+  }
 
   try {
     const scheduleCols = await d1Query<{ name: string }>('PRAGMA table_info(schedules)', []);
-    const hasAllConnected = scheduleCols.results.some(
-      (col) => col.name === 'all_connected_platforms'
-    );
-    if (!hasAllConnected) {
+    const colNames = new Set(scheduleCols.results.map((col) => col.name));
+    if (!colNames.has('all_connected_platforms')) {
       await d1Query(
         'ALTER TABLE schedules ADD COLUMN all_connected_platforms INTEGER NOT NULL DEFAULT 0',
         []
       );
+    }
+    if (!colNames.has('smart_link_url')) {
+      await d1Query('ALTER TABLE schedules ADD COLUMN smart_link_url TEXT', []);
+    }
+    if (!colNames.has('smart_link_text')) {
+      await d1Query('ALTER TABLE schedules ADD COLUMN smart_link_text TEXT', []);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

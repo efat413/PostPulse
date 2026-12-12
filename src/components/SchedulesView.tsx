@@ -3,13 +3,14 @@ import {
   AlertCircle,
   CalendarClock,
   CheckCircle2,
+  Link2,
   Loader2,
   Pause,
   Play,
   Plus,
   Trash2,
 } from 'lucide-react';
-import { api, ApiError, formatShortTime } from '../lib/api';
+import { api, ApiError, formatShortTime, safeExternalHref } from '../lib/api';
 import {
   ALL_PLATFORMS,
   PLATFORM_META,
@@ -55,6 +56,12 @@ export function SchedulesView({
   const prevConnectedRef = useRef<PlatformId[]>(connectedPlatforms);
   const [publishBlogFirst, setPublishBlogFirst] = useState(true);
   const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
+  const [smartLinkUrl, setSmartLinkUrl] = useState('');
+  const [smartLinkText, setSmartLinkText] = useState('');
+  const [editingSmartLinkId, setEditingSmartLinkId] = useState<string | null>(null);
+  const [editSmartLinkUrl, setEditSmartLinkUrl] = useState('');
+  const [editSmartLinkText, setEditSmartLinkText] = useState('');
+  const [savingSmartLinkId, setSavingSmartLinkId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [progressByScheduleId, setProgressByScheduleId] = useState<
@@ -193,16 +200,51 @@ export function SchedulesView({
         allConnectedPlatforms,
         publishBlogFirst,
         autoAttachFreeImage,
+        smartLinkUrl: smartLinkUrl.trim() || undefined,
+        smartLinkText: smartLinkUrl.trim() && smartLinkText.trim() ? smartLinkText.trim() : undefined,
       });
       setName('');
       setCustomKeywords('');
       setCustomInstruction('');
+      setSmartLinkUrl('');
+      setSmartLinkText('');
       await onRefresh();
       setNotice('24-hour automated schedule created.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to create schedule.');
     } finally {
       setCreating(false);
+    }
+  }
+
+  function startEditSmartLink(sched: AutomationSchedule) {
+    setError(null);
+    setNotice(null);
+    setEditingSmartLinkId(sched.id);
+    setEditSmartLinkUrl(sched.smartLinkUrl ?? '');
+    setEditSmartLinkText(sched.smartLinkText ?? '');
+  }
+
+  async function handleSaveRuleSmartLink(schedId: string) {
+    setError(null);
+    setNotice(null);
+    setSavingSmartLinkId(schedId);
+    try {
+      await api.updateSchedule(token, schedId, {
+        smartLinkUrl: editSmartLinkUrl.trim() || null,
+        smartLinkText: editSmartLinkUrl.trim() && editSmartLinkText.trim() ? editSmartLinkText.trim() : null,
+      });
+      setEditingSmartLinkId(null);
+      await onRefresh();
+      setNotice(
+        editSmartLinkUrl.trim()
+          ? 'Blogger Smartlink updated for this automation rule.'
+          : 'Blogger Smartlink removed from this automation rule.'
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update Smartlink.');
+    } finally {
+      setSavingSmartLinkId(null);
     }
   }
 
@@ -361,6 +403,49 @@ export function SchedulesView({
             placeholder="e.g. Write in Bengali or English, highlight practical business impact, keep CTA concise..."
             className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
           />
+        </div>
+
+        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+          <div className="flex items-start gap-2">
+            <Link2 className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900">
+                Blogger Smartlink — Adsterra / Monetag (Optional)
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5 break-words">
+                When this rule posts to Blogger, your Smartlink is automatically wrapped behind the post cover image, lead summary text, and mid/end article text links.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Smartlink URL (http:// or https://)
+              </label>
+              <input
+                type="url"
+                value={smartLinkUrl}
+                onChange={(e) => setSmartLinkUrl(e.target.value)}
+                placeholder="https://... (paste your Adsterra / Monetag Smartlink)"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Linked Text / CTA Label (Optional)
+              </label>
+              <input
+                type="text"
+                maxLength={180}
+                value={smartLinkText}
+                onChange={(e) => setSmartLinkText(e.target.value)}
+                placeholder="e.g. 👉 Read Full Story & Exclusive Update →"
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="grid sm:grid-cols-3 gap-3 pt-1">
@@ -571,6 +656,70 @@ export function SchedulesView({
                         AI Instruction: {sched.customInstruction}
                       </div>
                     )}
+                    {(() => {
+                      const validRuleSmartLink = sched.smartLinkUrl
+                        ? safeExternalHref(sched.smartLinkUrl)
+                        : null;
+                      if (!validRuleSmartLink) return null;
+                      return (
+                        <div className="text-xs text-blue-700 flex flex-wrap items-center gap-1.5 break-all">
+                          <Link2 className="w-3.5 h-3.5 shrink-0" />
+                          <span className="font-medium text-slate-700">Blogger Smartlink:</span>
+                          <a
+                            href={validRuleSmartLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono hover:underline"
+                          >
+                            {validRuleSmartLink}
+                          </a>
+                          {sched.smartLinkText && (
+                            <span className="text-slate-500">· Text: “{sched.smartLinkText}”</span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    {editingSmartLinkId === sched.id && (
+                      <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                        <div className="text-xs font-semibold text-slate-800">
+                          Edit Blogger Smartlink (Image &amp; Text Link)
+                        </div>
+                        <div className="grid sm:grid-cols-2 gap-2.5">
+                          <input
+                            type="url"
+                            value={editSmartLinkUrl}
+                            onChange={(e) => setEditSmartLinkUrl(e.target.value)}
+                            placeholder="https://... (leave empty to remove)"
+                            className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                          <input
+                            type="text"
+                            maxLength={180}
+                            value={editSmartLinkText}
+                            onChange={(e) => setEditSmartLinkText(e.target.value)}
+                            placeholder="Linked CTA text (optional)"
+                            className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={savingSmartLinkId === sched.id}
+                            onClick={() => handleSaveRuleSmartLink(sched.id)}
+                            className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors"
+                          >
+                            {savingSmartLinkId === sched.id ? 'Saving...' : 'Save Smartlink'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSmartLinkId(null)}
+                            className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg transition-colors"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
                       <span className="break-words">
                         Channels:{' '}
@@ -674,6 +823,19 @@ export function SchedulesView({
                           <span>Trigger Now</span>
                         </>
                       )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        editingSmartLinkId === sched.id
+                          ? setEditingSmartLinkId(null)
+                          : startEditSmartLink(sched)
+                      }
+                      className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>{sched.smartLinkUrl ? 'Edit Smartlink' : 'Add Smartlink'}</span>
                     </button>
 
                     <button

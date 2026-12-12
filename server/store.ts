@@ -445,6 +445,8 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       all_connected_platforms: number;
       publish_blog_first: number;
       auto_attach_free_image: number;
+      smart_link_url: string | null;
+      smart_link_text: string | null;
       active: number;
       last_run_at: string | null;
       next_run_at: string;
@@ -452,7 +454,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       total_runs: number;
       created_at: string;
     }>(
-      'SELECT id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, auto_attach_free_image, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC'
+      'SELECT id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, auto_attach_free_image, smart_link_url, smart_link_text, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC'
     ),
     d1Query<{
       id: string;
@@ -572,6 +574,8 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     allConnectedPlatforms: Boolean(r.all_connected_platforms),
     publishBlogFirst: Boolean(r.publish_blog_first),
     autoAttachFreeImage: Boolean(r.auto_attach_free_image),
+    smartLinkUrl: r.smart_link_url ?? undefined,
+    smartLinkText: r.smart_link_text ?? undefined,
     active: Boolean(r.active),
     lastRunAt: r.last_run_at,
     nextRunAt: r.next_run_at,
@@ -841,8 +845,8 @@ async function persistDiffToD1(
   for (const s of db.schedules) {
     if (before.schedules.get(s.id) !== JSON.stringify(s)) {
       statements.push({
-        sql: `INSERT OR REPLACE INTO schedules (id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, auto_attach_free_image, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT OR REPLACE INTO schedules (id, user_id, name, niche, custom_keywords, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, auto_attach_free_image, smart_link_url, smart_link_text, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
           s.id,
           s.userId,
@@ -855,6 +859,8 @@ async function persistDiffToD1(
           s.allConnectedPlatforms ? 1 : 0,
           s.publishBlogFirst !== false ? 1 : 0,
           s.autoAttachFreeImage !== false ? 1 : 0,
+          s.smartLinkUrl ?? null,
+          s.smartLinkText ?? null,
           s.active ? 1 : 0,
           s.lastRunAt,
           s.nextRunAt,

@@ -60,6 +60,8 @@ export interface GeneratedContentBundle {
   imageLicense?: string;
   imageAttribution?: string;
   blogPostUrl?: string;
+  smartLinkUrl?: string;
+  smartLinkText?: string;
 }
 
 export interface PlatformPublishResult {
@@ -116,6 +118,8 @@ export interface AutomationSchedule {
   allConnectedPlatforms?: boolean;
   publishBlogFirst?: boolean;
   autoAttachFreeImage?: boolean;
+  smartLinkUrl?: string;
+  smartLinkText?: string;
   active: boolean;
   lastRunAt: string | null;
   nextRunAt: string;

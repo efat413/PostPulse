@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Globe,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Save,
   Search,
@@ -217,6 +218,8 @@ export function ResearchStudio({
         useXThread,
         linkSocialToBlog,
         includeImage,
+        smartLinkUrl: draft.smartLinkUrl?.trim() ?? '',
+        smartLinkText: draft.smartLinkText?.trim() ?? '',
       });
       onPostCreatedOrUpdated(res.post);
       await onRefreshData();
@@ -586,55 +589,150 @@ export function ResearchStudio({
                             className="w-full px-3.5 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                           />
                         </div>
+                        <div className="sm:col-span-2 p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+                          <div className="flex items-start gap-2">
+                            <Link2 className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-900">
+                                Blogger Smartlink — Adsterra / Monetag (Optional)
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-0.5 break-words">
+                                Automatically links your Smartlink behind the Blogger cover image, lead summary text, and mid/end article CTA links when publishing to Blogger.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="grid sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
+                                Smartlink URL
+                              </label>
+                              <input
+                                type="url"
+                                value={draft.smartLinkUrl ?? ''}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, smartLinkUrl: e.target.value })
+                                }
+                                placeholder="https://... (Adsterra / Monetag Smartlink)"
+                                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
+                                Linked Text / CTA Label (Optional)
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={180}
+                                value={draft.smartLinkText ?? ''}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, smartLinkText: e.target.value })
+                                }
+                                placeholder="👉 Read Full Story & Exclusive Update →"
+                                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              />
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     </>
                   ) : (
-                    <article className="max-w-none space-y-4">
-                      {validDraftImageUrl && (
-                        <img
-                          src={validDraftImageUrl}
-                          alt={draft.seoTitle}
-                          referrerPolicy="no-referrer"
-                          className="w-full max-h-72 object-cover rounded-lg border border-slate-200"
-                        />
-                      )}
-                      <div className="text-xs text-slate-500 font-mono break-words">
-                        /{draft.seoSlug} · {(draft.bloggerTags ?? []).join(' · ')}
-                      </div>
-                      <h2 className="text-2xl font-bold text-slate-900 leading-snug">
-                        {draft.seoTitle}
-                      </h2>
-                      <p className="text-sm text-slate-600 italic border-b border-slate-200 pb-4">
-                        {draft.metaDescription}
-                      </p>
-                      <div className="space-y-3 text-sm text-slate-800 leading-relaxed">
-                        {draft.bloggerArticleText.split(/\r?\n/).map((line, idx) => {
-                          const trimmed = line.trim();
-                          if (!trimmed) return null;
-                          if (trimmed.startsWith('## ')) {
-                            return (
-                              <h3
-                                key={idx}
-                                className="text-lg font-semibold text-slate-900 pt-2"
+                    (() => {
+                      const validSmartLink = draft.smartLinkUrl
+                        ? safeExternalHref(draft.smartLinkUrl)
+                        : null;
+                      const smartLabel =
+                        draft.smartLinkText?.trim() || '👉 Read Full Story & Exclusive Update →';
+                      return (
+                        <article className="max-w-none space-y-4">
+                          {validDraftImageUrl &&
+                            (validSmartLink ? (
+                              <a
+                                href={validSmartLink}
+                                target="_blank"
+                                rel="noopener noreferrer nofollow sponsored"
+                                title="Linked to your Smartlink on Blogger"
+                                className="block group relative"
                               >
-                                {trimmed.slice(3)}
-                              </h3>
-                            );
-                          }
-                          if (trimmed.startsWith('### ')) {
-                            return (
-                              <h4
-                                key={idx}
-                                className="text-base font-semibold text-slate-900 pt-1"
+                                <img
+                                  src={validDraftImageUrl}
+                                  alt={draft.seoTitle}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full max-h-72 object-cover rounded-lg border border-blue-300 group-hover:opacity-95 transition-opacity"
+                                />
+                                <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-blue-700">
+                                  <Link2 className="w-3 h-3" /> Cover image linked to Smartlink
+                                </span>
+                              </a>
+                            ) : (
+                              <img
+                                src={validDraftImageUrl}
+                                alt={draft.seoTitle}
+                                referrerPolicy="no-referrer"
+                                className="w-full max-h-72 object-cover rounded-lg border border-slate-200"
+                              />
+                            ))}
+                          <div className="text-xs text-slate-500 font-mono break-words">
+                            /{draft.seoSlug} · {(draft.bloggerTags ?? []).join(' · ')}
+                          </div>
+                          <h2 className="text-2xl font-bold text-slate-900 leading-snug">
+                            {draft.seoTitle}
+                          </h2>
+                          <p className="text-sm italic border-b border-slate-200 pb-4">
+                            {validSmartLink ? (
+                              <a
+                                href={validSmartLink}
+                                target="_blank"
+                                rel="noopener noreferrer nofollow sponsored"
+                                className="text-blue-700 underline"
                               >
-                                {trimmed.slice(4)}
-                              </h4>
-                            );
-                          }
-                          return <p key={idx}>{trimmed}</p>;
-                        })}
-                      </div>
-                    </article>
+                                {draft.metaDescription}
+                              </a>
+                            ) : (
+                              <span className="text-slate-600">{draft.metaDescription}</span>
+                            )}
+                          </p>
+                          <div className="space-y-3 text-sm text-slate-800 leading-relaxed">
+                            {draft.bloggerArticleText.split(/\r?\n/).map((line, idx) => {
+                              const trimmed = line.trim();
+                              if (!trimmed) return null;
+                              if (trimmed.startsWith('## ')) {
+                                return (
+                                  <h3
+                                    key={idx}
+                                    className="text-lg font-semibold text-slate-900 pt-2"
+                                  >
+                                    {trimmed.slice(3)}
+                                  </h3>
+                                );
+                              }
+                              if (trimmed.startsWith('### ')) {
+                                return (
+                                  <h4
+                                    key={idx}
+                                    className="text-base font-semibold text-slate-900 pt-1"
+                                  >
+                                    {trimmed.slice(4)}
+                                  </h4>
+                                );
+                              }
+                              return <p key={idx}>{trimmed}</p>;
+                            })}
+                          </div>
+                          {validSmartLink && (
+                            <div className="pt-2">
+                              <a
+                                href={validSmartLink}
+                                target="_blank"
+                                rel="noopener noreferrer nofollow sponsored"
+                                className="inline-block px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg"
+                              >
+                                {smartLabel}
+                              </a>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })()
                   )}
                 </div>
               )}

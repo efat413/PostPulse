@@ -61,6 +61,7 @@ import {
   publishWithFailover,
   sortPlatformsBlogFirst,
   validatePublicHttpsUrl,
+  validatePublicWebUrl,
 } from './publishers.ts';
 import {
   getUserScheduleProgress,
@@ -1632,6 +1633,27 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const useXThread = Boolean(body.useXThread);
       const linkSocialToBlog = body.linkSocialToBlog !== false;
       const includeImage = body.includeImage !== false;
+      const hasSmartLinkOverride = typeof body.smartLinkUrl === 'string';
+      let overrideSmartLinkUrl: string | undefined;
+      if (hasSmartLinkOverride) {
+        const rawSmartLink = (body.smartLinkUrl as string).trim();
+        if (rawSmartLink) {
+          const parsedSmartLink = validatePublicWebUrl(rawSmartLink);
+          if (!parsedSmartLink) {
+            return jsonResponse(
+              { error: 'Smartlink URL must be a valid public http:// or https:// URL.' },
+              400
+            );
+          }
+          overrideSmartLinkUrl = parsedSmartLink.toString();
+        } else {
+          overrideSmartLinkUrl = '';
+        }
+      }
+      const hasSmartLinkTextOverride = typeof body.smartLinkText === 'string';
+      const overrideSmartLinkText = hasSmartLinkTextOverride
+        ? (body.smartLinkText as string).trim().slice(0, 180)
+        : undefined;
 
       const db = await refreshDbFromD1();
       const post = db.posts.find((p) => p.id === postId && p.userId === userId);
@@ -1681,12 +1703,22 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       );
       let activeBlogUrl = post.content.blogPostUrl || priorBlogResult?.remoteUrl || '';
 
+      const effectivePostContent = {
+        ...post.content,
+        ...(hasSmartLinkOverride
+          ? { smartLinkUrl: overrideSmartLinkUrl || undefined }
+          : {}),
+        ...(hasSmartLinkTextOverride
+          ? { smartLinkText: overrideSmartLinkText || undefined }
+          : {}),
+      };
+
       for (const platform of orderedPlatforms) {
         const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
         const baseContent =
           linkSocialToBlog && !isBlogPlatform && activeBlogUrl
-            ? buildBlogLinkedSocialContent(post.content, activeBlogUrl)
-            : post.content;
+            ? buildBlogLinkedSocialContent(effectivePostContent, activeBlogUrl)
+            : effectivePostContent;
         const contentForPlatform = includeImage
           ? baseContent
           : {
@@ -1755,6 +1787,12 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         target.publishResults = merged;
         if (activeBlogUrl) {
           target.content.blogPostUrl = activeBlogUrl;
+        }
+        if (hasSmartLinkOverride) {
+          target.content.smartLinkUrl = overrideSmartLinkUrl || undefined;
+        }
+        if (hasSmartLinkTextOverride) {
+          target.content.smartLinkText = overrideSmartLinkText || undefined;
         }
 
         const successes = merged.filter((m) => m.status === 'success').length;
@@ -1884,6 +1922,25 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             }
           }
         }
+        if (contentUpdate.smartLinkUrl === null || typeof contentUpdate.smartLinkUrl === 'string') {
+          const trimmedSmartUrl =
+            typeof contentUpdate.smartLinkUrl === 'string' ? contentUpdate.smartLinkUrl.trim() : '';
+          if (!trimmedSmartUrl) {
+            post.content.smartLinkUrl = undefined;
+          } else {
+            const validSmart = validatePublicWebUrl(trimmedSmartUrl);
+            if (validSmart) {
+              post.content.smartLinkUrl = validSmart.toString();
+            }
+          }
+        }
+        if (contentUpdate.smartLinkText === null || typeof contentUpdate.smartLinkText === 'string') {
+          const trimmedSmartText =
+            typeof contentUpdate.smartLinkText === 'string'
+              ? contentUpdate.smartLinkText.trim().slice(0, 180)
+              : '';
+          post.content.smartLinkText = trimmedSmartText || undefined;
+        }
         post.updatedAt = new Date().toISOString();
         updatedPost = post;
       });
@@ -1950,6 +2007,22 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const allConnectedPlatforms = Boolean(body.allConnectedPlatforms);
       const publishBlogFirst = body.publishBlogFirst !== false;
       const autoAttachFreeImage = body.autoAttachFreeImage !== false;
+      const rawSmartLinkUrl =
+        typeof body.smartLinkUrl === 'string' ? body.smartLinkUrl.trim().slice(0, 2048) : '';
+      const smartLinkText =
+        typeof body.smartLinkText === 'string' ? body.smartLinkText.trim().slice(0, 180) : '';
+
+      let smartLinkUrl: string | undefined;
+      if (rawSmartLinkUrl) {
+        const parsedSmartLink = validatePublicWebUrl(rawSmartLinkUrl);
+        if (!parsedSmartLink) {
+          return jsonResponse(
+            { error: 'Smartlink URL must be a valid public http:// or https:// URL.' },
+            400
+          );
+        }
+        smartLinkUrl = parsedSmartLink.toString();
+      }
 
       if (!niche) {
         return jsonResponse({ error: 'Niche is required.' }, 400);
@@ -1983,6 +2056,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         allConnectedPlatforms,
         publishBlogFirst,
         autoAttachFreeImage,
+        smartLinkUrl,
+        smartLinkText: smartLinkUrl && smartLinkText ? smartLinkText : undefined,
         active: true,
         lastRunAt: null,
         nextRunAt,
@@ -2024,6 +2099,57 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           sched.active = active;
           updated = sched;
         }
+      });
+
+      if (!updated) {
+        return jsonResponse({ error: 'Schedule not found.' }, 404);
+      }
+      return jsonResponse({ schedule: updated });
+    }
+
+    const schedPatchMatch = pathname.match(/^\/api\/schedules\/([^/]+)$/);
+    if (method === 'PATCH' && schedPatchMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const userId = auth.user.id;
+      const schedId = decodeURIComponent(schedPatchMatch[1]);
+      const body = await readJsonBody(request);
+
+      let parsedSmartUrl: string | null | undefined;
+      if (body.smartLinkUrl === null || typeof body.smartLinkUrl === 'string') {
+        const raw = typeof body.smartLinkUrl === 'string' ? body.smartLinkUrl.trim().slice(0, 2048) : '';
+        if (!raw) {
+          parsedSmartUrl = null;
+        } else {
+          const valid = validatePublicWebUrl(raw);
+          if (!valid) {
+            return jsonResponse(
+              { error: 'Smartlink URL must be a valid public http:// or https:// URL.' },
+              400
+            );
+          }
+          parsedSmartUrl = valid.toString();
+        }
+      }
+
+      const hasTextUpdate = body.smartLinkText === null || typeof body.smartLinkText === 'string';
+      const nextSmartText =
+        typeof body.smartLinkText === 'string' ? body.smartLinkText.trim().slice(0, 180) : '';
+
+      let updated = null;
+      await saveDb((draft) => {
+        const sched = draft.schedules.find((s) => s.id === schedId && s.userId === userId);
+        if (!sched) return;
+        if (parsedSmartUrl !== undefined) {
+          sched.smartLinkUrl = parsedSmartUrl || undefined;
+          if (!sched.smartLinkUrl) {
+            sched.smartLinkText = undefined;
+          }
+        }
+        if (hasTextUpdate) {
+          sched.smartLinkText = sched.smartLinkUrl && nextSmartText ? nextSmartText : undefined;
+        }
+        updated = sched;
       });
 
       if (!updated) {

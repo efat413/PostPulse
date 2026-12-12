@@ -232,6 +232,8 @@ export const api = {
       linkSocialToBlog?: boolean;
       includeImage?: boolean;
       allConnectedPlatforms?: boolean;
+      smartLinkUrl?: string;
+      smartLinkText?: string;
     }
   ) {
     return requestJson<{
@@ -271,10 +273,26 @@ export const api = {
       allConnectedPlatforms?: boolean;
       publishBlogFirst?: boolean;
       autoAttachFreeImage?: boolean;
+      smartLinkUrl?: string;
+      smartLinkText?: string;
     }
   ) {
     return requestJson<{ schedule: AutomationSchedule }>('/api/schedules', {
       method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSchedule(
+    token: string,
+    id: string,
+    payload: {
+      smartLinkUrl?: string | null;
+      smartLinkText?: string | null;
+    }
+  ) {
+    return requestJson<{ schedule: AutomationSchedule }>(`/api/schedules/${id}`, {
+      method: 'PATCH',
       token,
       body: JSON.stringify(payload),
     });

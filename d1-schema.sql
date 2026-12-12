@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS schedules (
   all_connected_platforms INTEGER NOT NULL DEFAULT 0,
   publish_blog_first INTEGER NOT NULL DEFAULT 1,
   auto_attach_free_image INTEGER NOT NULL DEFAULT 1,
+  smart_link_url TEXT,
+  smart_link_text TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   last_run_at TEXT,
   next_run_at TEXT NOT NULL,

@@ -154,6 +154,13 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       ? sortPlatformsBlogFirst(selectedTargets)
       : selectedTargets;
 
+    if (freshSchedule.smartLinkUrl) {
+      result.content.smartLinkUrl = freshSchedule.smartLinkUrl;
+    }
+    if (freshSchedule.smartLinkText) {
+      result.content.smartLinkText = freshSchedule.smartLinkText;
+    }
+
     let liveBlogUrl = result.content.blogPostUrl || '';
 
     if (orderedPlatforms.length === 0) {

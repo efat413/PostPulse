@@ -9,10 +9,10 @@ import { saveDb, type StoredConnection } from './store.ts';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_.-]{1,128}$/;
 
-export function validatePublicHttpsUrl(rawUrl: string): URL | null {
+export function validatePublicWebUrl(rawUrl: string): URL | null {
   try {
     const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== 'https:') return null;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
     if (parsed.username || parsed.password) return null;
 
     const host = parsed.hostname.toLowerCase();
@@ -38,6 +38,12 @@ export function validatePublicHttpsUrl(rawUrl: string): URL | null {
   }
 }
 
+export function validatePublicHttpsUrl(rawUrl: string): URL | null {
+  const parsed = validatePublicWebUrl(rawUrl);
+  if (!parsed || parsed.protocol !== 'https:') return null;
+  return parsed;
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -53,45 +59,79 @@ export function articleTextToSafeHtml(
   sources: { title: string; uri: string }[],
   imageUrl?: string,
   imageAlt?: string,
-  imageAttribution?: string
+  imageAttribution?: string,
+  options?: {
+    smartLinkUrl?: string;
+    smartLinkText?: string;
+  }
 ): string {
   const lines = articleText.split(/\r?\n/);
   const htmlBlocks: string[] = [];
 
+  const validSmartLink = options?.smartLinkUrl ? validatePublicWebUrl(options.smartLinkUrl) : null;
+  const safeSmartHref = validSmartLink ? escapeHtml(validSmartLink.toString()) : null;
+  const safeSmartLabel = escapeHtml(
+    options?.smartLinkText?.trim() || '👉 Read Full Story & Exclusive Update →'
+  );
+
   const validHeroImage = imageUrl ? validatePublicHttpsUrl(imageUrl) : null;
   if (validHeroImage) {
+    const imgTag = `<img src="${escapeHtml(
+      validHeroImage.toString()
+    )}" alt="${escapeHtml(
+      imageAlt || 'Article cover image'
+    )}" style="max-width:100%;height:auto;border-radius:8px;display:block;" />`;
+    const wrappedImg = safeSmartHref
+      ? `<a href="${safeSmartHref}" target="_blank" rel="noopener noreferrer nofollow sponsored" style="display:block;text-decoration:none;">${imgTag}</a>`
+      : imgTag;
     const captionHtml = imageAttribution?.trim()
       ? `<figcaption style="font-size:12px;color:#64748b;margin-top:6px;">${escapeHtml(
           imageAttribution.trim()
         )}</figcaption>`
       : '';
-    htmlBlocks.push(
-      `<figure style="margin:0 0 18px 0;"><img src="${escapeHtml(
-        validHeroImage.toString()
-      )}" alt="${escapeHtml(
-        imageAlt || 'Article cover image'
-      )}" style="max-width:100%;height:auto;border-radius:8px;display:block;" />${captionHtml}</figure>`
-    );
+    htmlBlocks.push(`<figure style="margin:0 0 18px 0;">${wrappedImg}${captionHtml}</figure>`);
   }
 
   if (metaDescription.trim()) {
-    htmlBlocks.push(`<p><em>${escapeHtml(metaDescription.trim())}</em></p>`);
+    const safeMeta = escapeHtml(metaDescription.trim());
+    if (safeSmartHref) {
+      htmlBlocks.push(
+        `<p><em><a href="${safeSmartHref}" target="_blank" rel="noopener noreferrer nofollow sponsored" style="color:#1d4ed8;text-decoration:underline;">${safeMeta}</a></em></p>`
+      );
+    } else {
+      htmlBlocks.push(`<p><em>${safeMeta}</em></p>`);
+    }
   }
 
+  const bodyBlocks: string[] = [];
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
     if (line.startsWith('### ')) {
-      htmlBlocks.push(`<h3>${escapeHtml(line.slice(4).trim())}</h3>`);
+      bodyBlocks.push(`<h3>${escapeHtml(line.slice(4).trim())}</h3>`);
     } else if (line.startsWith('## ')) {
-      htmlBlocks.push(`<h2>${escapeHtml(line.slice(3).trim())}</h2>`);
+      bodyBlocks.push(`<h2>${escapeHtml(line.slice(3).trim())}</h2>`);
     } else if (line.startsWith('# ')) {
-      htmlBlocks.push(`<h2>${escapeHtml(line.slice(2).trim())}</h2>`);
+      bodyBlocks.push(`<h2>${escapeHtml(line.slice(2).trim())}</h2>`);
     } else if (line.startsWith('- ') || line.startsWith('* ')) {
-      htmlBlocks.push(`<p>&bull; ${escapeHtml(line.slice(2).trim())}</p>`);
+      bodyBlocks.push(`<p>&bull; ${escapeHtml(line.slice(2).trim())}</p>`);
     } else {
-      htmlBlocks.push(`<p>${escapeHtml(line)}</p>`);
+      bodyBlocks.push(`<p>${escapeHtml(line)}</p>`);
     }
+  }
+
+  if (safeSmartHref && bodyBlocks.length > 0) {
+    const midIndex = Math.max(1, Math.floor(bodyBlocks.length / 2));
+    const midCta = `<p style="margin:16px 0;"><a href="${safeSmartHref}" target="_blank" rel="noopener noreferrer nofollow sponsored" style="color:#1d4ed8;font-weight:700;text-decoration:underline;">${safeSmartLabel}</a></p>`;
+    bodyBlocks.splice(midIndex, 0, midCta);
+  }
+
+  htmlBlocks.push(...bodyBlocks);
+
+  if (safeSmartHref) {
+    htmlBlocks.push(
+      `<p style="margin:18px 0;"><a href="${safeSmartHref}" target="_blank" rel="noopener noreferrer nofollow sponsored" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#ffffff;font-weight:700;border-radius:8px;text-decoration:none;">${safeSmartLabel}</a></p>`
+    );
   }
 
   if (sources.length > 0) {
@@ -425,7 +465,11 @@ async function publishSingleAccount(params: {
         sources,
         content.imageUrl,
         content.seoTitle,
-        content.imageAttribution
+        content.imageAttribution,
+        {
+          smartLinkUrl: content.smartLinkUrl,
+          smartLinkText: content.smartLinkText,
+        }
       );
 
       const safeTitle = (content.seoTitle ?? '').trim() || 'Untitled Post';
