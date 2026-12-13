@@ -1,14 +1,18 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { GeneratedContentBundle, GroundingSource } from '../src/types.ts';
 import { getEnv, getEnvEntries } from './env.ts';
 import { findBestFreeImageForTopic } from './images.ts';
 import type { ExtractedSourceContext } from './sourceFetch.ts';
 
 const GEMINI_STEP_TIMEOUT_MS = 60_000;
-const GEMINI_INTER_STEP_GAP_MS = 1_500;
-const RATE_LIMIT_COOLDOWN_MS = 65_000;
-const MODEL_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
-const SEARCH_GROUNDING_COOLDOWN_MS = 10 * 60_000;
+const GEMINI_INTER_STEP_GAP_MS = 2_500;
+const GEMINI_GLOBAL_GAP_MS = 1_000;
+const SAME_KEY_RETRY_GAP_MS = 2_500;
+const CROSS_KEY_FAILOVER_GAP_MS = 800;
+const SINGLE_KEY_TRANSIENT_RETRY_GAP_MS = 3_500;
+const RATE_LIMIT_COOLDOWN_MS = 45_000;
+const MODEL_RATE_LIMIT_COOLDOWN_MS = 60_000;
+const SEARCH_GROUNDING_COOLDOWN_MS = 2 * 60_000;
 const AUTH_ERROR_COOLDOWN_MS = 5 * 60_000;
 const MAX_WAIT_ALL_COOLDOWN_MS = 12_000;
 
@@ -124,6 +128,30 @@ export function getConfiguredGeminiKeys(): string[] {
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 
+class GeminiStepError extends Error {
+  readonly failover: boolean;
+  readonly cooldownMs: number;
+  readonly rawMessage: string;
+  readonly userKeyError: string | null;
+
+  constructor(
+    message: string,
+    options: {
+      failover: boolean;
+      cooldownMs: number;
+      rawMessage: string;
+      userKeyError?: string | null;
+    }
+  ) {
+    super(message);
+    this.name = 'GeminiStepError';
+    this.failover = options.failover;
+    this.cooldownMs = options.cooldownMs;
+    this.rawMessage = options.rawMessage;
+    this.userKeyError = options.userKeyError ?? null;
+  }
+}
+
 function formatFriendlyGeminiError(
   err: unknown,
   slot: number,
@@ -153,7 +181,7 @@ function formatFriendlyGeminiError(
 
   const keyLabel = isUserKey ? 'Your Gemini API key' : `Gemini API key slot #${slot}`;
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
-    return `${keyLabel} quota is exhausted (HTTP 429). Please wait a moment, check your Google AI Studio billing/quota, or try another key.`;
+    return `${keyLabel} quota or rate limit was reached (HTTP 429). Please wait a moment, check your Google AI Studio billing/quota, or try another key.`;
   }
   if (
     lower.includes('api_key_invalid') ||
@@ -163,6 +191,12 @@ function formatFriendlyGeminiError(
     lower.includes('permission_denied')
   ) {
     return `${keyLabel} was rejected by Google. Please check that your key is valid in Google AI Studio.`;
+  }
+  if (lower.includes('404') || lower.includes('not_found')) {
+    return `${keyLabel} could not access the requested Gemini model. Please verify your API key permissions.`;
+  }
+  if (lower.includes('timed out')) {
+    return `AI research timed out while using ${isUserKey ? 'your Gemini API key' : keyLabel}. Please try again.`;
   }
   return includeInternalSlot ? raw : 'AI request could not be completed with your Gemini API key.';
 }
@@ -216,7 +250,12 @@ export async function pingSingleGeminiKey(
           ai.models.generateContent({
             model: candidateModel,
             contents: 'Reply with OK.',
-            config: { maxOutputTokens: 4 },
+            config: {
+              systemInstruction: 'Reply only with OK.',
+              ...(candidateModel === PRIMARY_GEMINI_MODEL
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
           }),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error('Gemini API ping timed out after 12s.')), 12000)
@@ -303,6 +342,9 @@ function classifyKeyError(err: unknown): {
   failover: boolean;
   cooldownMs: number;
 } {
+  if (err instanceof GeminiStepError) {
+    return { failover: err.failover, cooldownMs: err.cooldownMs };
+  }
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (
     msg.includes('401') ||
@@ -318,11 +360,22 @@ function classifyKeyError(err: unknown): {
     msg.includes('resource_exhausted') ||
     msg.includes('quota') ||
     msg.includes('rate') ||
+    msg.includes('500') ||
+    msg.includes('502') ||
     msg.includes('503') ||
+    msg.includes('504') ||
     msg.includes('overloaded') ||
+    msg.includes('unavailable') ||
+    msg.includes('internal') ||
+    msg.includes('fetch failed') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
     msg.includes('timed out')
   ) {
     return { failover: true, cooldownMs: RATE_LIMIT_COOLDOWN_MS };
+  }
+  if (msg.includes('404') || msg.includes('not_found')) {
+    return { failover: true, cooldownMs: 0 };
   }
   return { failover: false, cooldownMs: 0 };
 }
@@ -336,11 +389,13 @@ interface GeminiKeyCandidate {
 
 function buildOrderedCandidateQueue(
   serverKeys: string[],
-  userGeminiKey?: string | null
+  userGeminiKey?: string | null,
+  preferredKey?: string | null
 ): GeminiKeyCandidate[] {
   const now = Date.now();
   const candidates: GeminiKeyCandidate[] = [];
   const trimmedUserKey = userGeminiKey?.trim() || '';
+  const trimmedPreferredKey = preferredKey?.trim() || '';
 
   if (trimmedUserKey) {
     candidates.push({
@@ -367,8 +422,16 @@ function buildOrderedCandidateQueue(
     }
   }
 
-  // Keep healthy (non-cooled-down) keys first, preserving Personal Key -> Server Keys priority
+  // Keep healthy (non-cooled-down) keys first, preserving Personal Key -> Active Step Key -> Server Keys priority
   const ready = candidates.filter((item) => (geminiState.keyCooldownUntil.get(item.key) ?? 0) <= now);
+  if (trimmedPreferredKey) {
+    const preferredIdx = ready.findIndex((item) => item.key === trimmedPreferredKey);
+    if (preferredIdx > 0 && !ready[0]?.isUserKey) {
+      const [preferredItem] = ready.splice(preferredIdx, 1);
+      ready.unshift(preferredItem);
+    }
+  }
+
   const cooling = candidates
     .filter((item) => (geminiState.keyCooldownUntil.get(item.key) ?? 0) > now)
     .sort(
@@ -386,6 +449,8 @@ async function runPacedGeminiStep<T>(
   options?: {
     models?: readonly string[];
     preferredModel?: string;
+    preferredKey?: string | null;
+    advanceCursorOnSuccess?: boolean;
     skipCooldownOnFail?: boolean;
     userGeminiKey?: string | null;
   }
@@ -399,7 +464,11 @@ async function runPacedGeminiStep<T>(
   failoverNotes: string[];
 }> {
   const serverKeys = getConfiguredGeminiKeys();
-  const ordered = buildOrderedCandidateQueue(serverKeys, options?.userGeminiKey);
+  const ordered = buildOrderedCandidateQueue(
+    serverKeys,
+    options?.userGeminiKey,
+    options?.preferredKey
+  );
   if (ordered.length === 0) {
     throw new Error(
       'No Gemini API key is configured. Please paste and save your Gemini API key in the Add Gemini API Key box.'
@@ -415,8 +484,8 @@ async function runPacedGeminiStep<T>(
 
   // Enforce global inter-step breathing room so requests never burst into Gemini
   const sinceGlobalLast = Date.now() - geminiState.lastCallFinishedAt;
-  if (geminiState.lastCallFinishedAt > 0 && sinceGlobalLast < GEMINI_INTER_STEP_GAP_MS) {
-    await sleep(GEMINI_INTER_STEP_GAP_MS - sinceGlobalLast);
+  if (geminiState.lastCallFinishedAt > 0 && sinceGlobalLast < GEMINI_GLOBAL_GAP_MS) {
+    await sleep(GEMINI_GLOBAL_GAP_MS - sinceGlobalLast);
   }
 
   const now = Date.now();
@@ -428,7 +497,7 @@ async function runPacedGeminiStep<T>(
     }
   }
 
-  // Try Personal Key across candidate models first before falling over to Server Keys
+  // Try each healthy key across its candidate models sequentially so an active key finishes its work cleanly before switching
   const pairs: Array<{
     slot: number;
     isUserKey: boolean;
@@ -436,17 +505,9 @@ async function runPacedGeminiStep<T>(
     key: string;
     modelName: string;
   }> = [];
-  if (options?.userGeminiKey?.trim()) {
-    for (const entry of ordered) {
-      for (const modelName of candidateModels) {
-        pairs.push({ ...entry, modelName });
-      }
-    }
-  } else {
+  for (const entry of ordered) {
     for (const modelName of candidateModels) {
-      for (const entry of ordered) {
-        pairs.push({ ...entry, modelName });
-      }
+      pairs.push({ ...entry, modelName });
     }
   }
 
@@ -459,6 +520,8 @@ async function runPacedGeminiStep<T>(
   const failoverNotes: string[] = [];
   let lastError: unknown = null;
   let lastCandidate = attemptPairs[0];
+  let userKeyFailureMessage: string | null = null;
+  let singleKeyRetried = false;
 
   for (let idx = 0; idx < attemptPairs.length; idx += 1) {
     const candidate = attemptPairs[idx];
@@ -479,7 +542,7 @@ async function runPacedGeminiStep<T>(
       geminiState.lastCallPerKeyAt.set(key, finishedAt);
       geminiState.keyCooldownUntil.delete(key);
       geminiState.modelCooldownUntil?.delete(`${key}:${modelName}`);
-      if (!isUserKey && serverKeys.length > 1) {
+      if (options?.advanceCursorOnSuccess !== false && !isUserKey && serverKeys.length > 1) {
         geminiState.nextSlotCursor = slot % serverKeys.length;
       }
       return {
@@ -500,6 +563,10 @@ async function runPacedGeminiStep<T>(
       const errMsg = err instanceof Error ? err.message : String(err);
       const { failover, cooldownMs } = classifyKeyError(err);
 
+      if (isUserKey && !userKeyFailureMessage) {
+        userKeyFailureMessage = formatFriendlyGeminiError(err, slot, true, false);
+      }
+
       if (cooldownMs > 0 && !options?.skipCooldownOnFail) {
         geminiState.modelCooldownUntil?.set(
           `${key}:${modelName}`,
@@ -514,24 +581,60 @@ async function runPacedGeminiStep<T>(
         const nextPair = attemptPairs[idx + 1];
         if (isUserKey && nextPair.key !== key) {
           failoverNotes.push(
-            `${stepLabel}: Your Gemini API key hit a quota limit; switched to backup AI service.`
+            `${stepLabel}: Your Gemini API key hit a limit; switched to backup AI service.`
           );
         } else if (isUserKey) {
           failoverNotes.push(
             `${stepLabel}: Switched to a backup AI model due to rate limits.`
           );
         }
-        await sleep(600);
+        await sleep(nextPair.key === key ? SAME_KEY_RETRY_GAP_MS : CROSS_KEY_FAILOVER_GAP_MS);
         continue;
       }
 
-      throw new Error(formatFriendlyGeminiError(err, slot, isUserKey, false));
+      // If only 1 key is available and it hit a transient rate-limit/503 error, do one calm paced retry
+      if (
+        failover &&
+        cooldownMs > 0 &&
+        cooldownMs !== AUTH_ERROR_COOLDOWN_MS &&
+        ordered.length === 1 &&
+        !singleKeyRetried
+      ) {
+        singleKeyRetried = true;
+        await sleep(SINGLE_KEY_TRANSIENT_RETRY_GAP_MS);
+        idx = -1;
+        continue;
+      }
+
+      const friendly = userKeyFailureMessage
+        ? isUserKey
+          ? userKeyFailureMessage
+          : `${userKeyFailureMessage} Backup workspace AI service is also temporarily busy.`
+        : formatFriendlyGeminiError(err, slot, isUserKey, false);
+
+      throw new GeminiStepError(friendly, {
+        failover,
+        cooldownMs,
+        rawMessage: errMsg,
+        userKeyError: userKeyFailureMessage,
+      });
     }
   }
 
-  throw new Error(
-    formatFriendlyGeminiError(lastError, lastCandidate.slot, lastCandidate.isUserKey, false)
-  );
+  const finalClass = classifyKeyError(lastError);
+  const rawFinal = lastError instanceof Error ? lastError.message : String(lastError);
+  const finalFriendly = userKeyFailureMessage
+    ? lastCandidate.isUserKey
+      ? userKeyFailureMessage
+      : `${userKeyFailureMessage} Backup workspace AI service is also temporarily busy.`
+    : formatFriendlyGeminiError(lastError, lastCandidate.slot, lastCandidate.isUserKey, false);
+
+  throw new GeminiStepError(finalFriendly, {
+    failover: finalClass.failover,
+    cooldownMs: finalClass.cooldownMs,
+    rawMessage: rawFinal,
+    userKeyError: userKeyFailureMessage,
+  });
 }
 
 function extractGroundingSources(response: unknown): GroundingSource[] {
@@ -1152,7 +1255,6 @@ export async function researchAndGenerateBundle(params: {
 
     const serverKeys = getConfiguredGeminiKeys();
     const initialQueue = buildOrderedCandidateQueue(serverKeys, userGeminiKey);
-    const primaryCandidateKey = initialQueue[0]?.key;
     const hasSearchReadyKey = initialQueue.some(
       (candidate) =>
         Date.now() >= (geminiState.searchGroundingCooldownByKey?.get(candidate.key) ?? 0)
@@ -1162,7 +1264,7 @@ export async function researchAndGenerateBundle(params: {
     if (searchOnCooldown) {
       if (requireTrustedVerification && !sourceContext) {
         throw new Error(
-          'Live trusted-source web search is temporarily cooling down; skipped auto-publish to prevent unverified or inaccurate content.'
+          'Live trusted-source web search is temporarily cooling down; skipped auto-publish to prevent unverified or fake content.'
         );
       }
 
@@ -1192,6 +1294,9 @@ export async function researchAndGenerateBundle(params: {
               systemInstruction: sourceContext
                 ? 'You are a strict fact-checking editor. Summarize ONLY facts explicitly present in the provided source feed/article. Never invent external statistics, quotes, or claims.'
                 : 'You are a knowledgeable editorial researcher. Write a well-structured, accurate, concrete briefing on the topic.',
+              ...(modelName === PRIMARY_GEMINI_MODEL
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
             },
           });
           const text = (res.text ?? '').trim();
@@ -1200,7 +1305,7 @@ export async function researchAndGenerateBundle(params: {
           }
           return { text, sources: [] };
         },
-        { userGeminiKey }
+        { advanceCursorOnSuccess: false, userGeminiKey }
       );
     } else {
       try {
@@ -1214,6 +1319,9 @@ export async function researchAndGenerateBundle(params: {
                 systemInstruction: requireTrustedVerification
                   ? 'You are a senior fact-checking investigative journalist. Ground every claim strictly in reputable mainstream news agencies, official government/institutional websites (.gov/.edu/.org), or primary company announcements returned by Google Search. Reject blogs, forums, rumors, and satire.'
                   : 'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
+                ...(modelName === PRIMARY_GEMINI_MODEL
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
                 tools: [{ googleSearch: {} }],
               },
             });
@@ -1223,20 +1331,30 @@ export async function researchAndGenerateBundle(params: {
             }
             return { text, sources: extractGroundingSources(res) };
           },
-          { models: [PRIMARY_GEMINI_MODEL], skipCooldownOnFail: true, userGeminiKey }
+          {
+            models: [...FALLBACK_GEMINI_MODELS],
+            advanceCursorOnSuccess: false,
+            skipCooldownOnFail: true,
+            userGeminiKey,
+          }
         );
       } catch (groundingErr) {
-        const { failover } = classifyKeyError(groundingErr);
+        const { failover, cooldownMs } = classifyKeyError(groundingErr);
         if (!failover) throw groundingErr;
 
-        if (primaryCandidateKey) {
-          geminiState.searchGroundingCooldownByKey?.set(
-            primaryCandidateKey,
-            Date.now() + SEARCH_GROUNDING_COOLDOWN_MS
-          );
+        if (cooldownMs > 0) {
+          const until = Date.now() + SEARCH_GROUNDING_COOLDOWN_MS;
+          for (const candidate of initialQueue) {
+            geminiState.searchGroundingCooldownByKey?.set(candidate.key, until);
+          }
         }
 
         if (requireTrustedVerification && !sourceContext) {
+          if (groundingErr instanceof GeminiStepError && groundingErr.userKeyError) {
+            throw new Error(
+              `${groundingErr.userKeyError} Trusted sources & fact-check mode requires live Google Search Grounding.`
+            );
+          }
           throw new Error(
             'Live trusted-source web verification is temporarily unavailable; skipped auto-publish to avoid unverified or fake content.'
           );
@@ -1258,7 +1376,7 @@ export async function researchAndGenerateBundle(params: {
             ? 'Using provided source feed only.'
             : 'Switched to standard research briefing.',
         });
-        await sleep(600);
+        await sleep(GEMINI_GLOBAL_GAP_MS);
 
         step1 = await runPacedGeminiStep(
           'Step 1/2 (Standard Research Briefing)',
@@ -1270,6 +1388,9 @@ export async function researchAndGenerateBundle(params: {
                 systemInstruction: sourceContext
                   ? 'You are a strict fact-checking editor. Summarize ONLY facts explicitly present in the provided source feed/article. Never invent external statistics, quotes, or claims.'
                   : 'You are a knowledgeable editorial researcher. Write a well-structured, accurate, concrete briefing on the topic.',
+                ...(modelName === PRIMARY_GEMINI_MODEL
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
               },
             });
             const text = (res.text ?? '').trim();
@@ -1278,7 +1399,7 @@ export async function researchAndGenerateBundle(params: {
             }
             return { text, sources: [] };
           },
-          { userGeminiKey }
+          { advanceCursorOnSuccess: false, userGeminiKey }
         );
       }
     }
@@ -1387,6 +1508,9 @@ Output requirements:
           config: {
             systemInstruction:
               'You are a senior viral digital editor, fact-checker, SEO writer, and social media strategist. Every headline and opening line must immediately hook the audience like the first 3 seconds of an engaging video—vivid, urgent, and scroll-stopping—while remaining 100% grounded in verified facts. Follow character limits strictly, obey any custom user instructions for tone/language, never fabricate facts, and set factCheckPassed=false if claims are unverified or dubious.',
+            ...(modelName === PRIMARY_GEMINI_MODEL
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -1440,7 +1564,12 @@ Output requirements:
           },
         });
       },
-      { preferredModel: step1.modelUsed, userGeminiKey }
+      {
+        preferredKey: step1.activeKey,
+        preferredModel: step1.modelUsed,
+        advanceCursorOnSuccess: true,
+        userGeminiKey,
+      }
     );
 
     allFailoverNotes.push(...step2.failoverNotes);

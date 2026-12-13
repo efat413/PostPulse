@@ -1972,6 +1972,15 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const decryptedUserKey = storedUserKey
         ? decryptCredentials(storedUserKey.encryptedKey)?.apiKey?.trim() || null
         : null;
+      if (storedUserKey && !decryptedUserKey) {
+        return jsonResponse(
+          {
+            error:
+              'Your saved Gemini API key could not be decrypted after a server restart because ENCRYPTION_KEY is not set or changed. Please re-save your Gemini API key in Research Studio or Connections.',
+          },
+          400
+        );
+      }
 
       try {
         const generated = await researchAndGenerateBundle({

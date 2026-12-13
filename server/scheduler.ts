@@ -231,6 +231,11 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
     const decryptedUserKey = storedUserKey
       ? decryptCredentials(storedUserKey.encryptedKey)?.apiKey?.trim() || null
       : null;
+    if (storedUserKey && !decryptedUserKey) {
+      throw new Error(
+        'Your saved Gemini API key could not be decrypted after a server restart because ENCRYPTION_KEY is not set or changed. Please re-save your Gemini API key in Research Studio or Connections.'
+      );
+    }
 
     let sourceContext: ExtractedSourceContext | null = null;
     let allowedSourceHost: string | null = null;
