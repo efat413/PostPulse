@@ -77,6 +77,15 @@ export interface PlatformPublishResult {
   publishedAt: string;
 }
 
+export interface RemoteDeletePlatformResult {
+  platform: PlatformId;
+  accountId?: string;
+  accountLabel?: string;
+  status: 'deleted' | 'already_deleted' | 'failed' | 'unsupported' | 'skipped';
+  httpStatus?: number;
+  message: string;
+}
+
 export interface PostRecord {
   id: string;
   userId: string;
@@ -341,6 +350,12 @@ export interface AdminBackendOverview {
       sourceMode: 'manual' | 'scheduled';
       sourcesCount: number;
       createdAt: string;
+      publishedChannels?: Array<{
+        platform: PlatformId;
+        accountLabel?: string;
+        remoteUrl?: string;
+        hasRemoteId: boolean;
+      }>;
     }>;
     schedules: Array<{
       id: string;

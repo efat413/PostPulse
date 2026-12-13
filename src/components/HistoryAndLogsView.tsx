@@ -7,6 +7,7 @@ import {
   Clock,
   Download,
   FileText,
+  Loader2,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import {
   type PlatformId,
   type PostRecord,
   type PostStatus,
+  type RemoteDeletePlatformResult,
 } from '../types';
 
 function escapeCsvCell(rawValue: unknown): string {
@@ -74,8 +76,14 @@ export function PostHistoryView({
 }) {
   const [filter, setFilter] = useState<'all' | PostStatus>('all');
   const [query, setQuery] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteNotice, setDeleteNotice] = useState<{
+    ok: boolean;
+    summary: string;
+    results: RemoteDeletePlatformResult[];
+  } | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -192,12 +200,30 @@ export function PostHistoryView({
     URL.revokeObjectURL(url);
   }
 
-  async function handleDelete(postId: string) {
+  async function handleDelete(post: PostRecord, deleteRemote: boolean) {
     setDeleteError(null);
-    setDeletingId(postId);
+    setDeleteNotice(null);
+    setDeletingId(post.id);
     try {
-      await api.deletePost(token, postId);
+      const res = await api.deletePost(token, post.id, { deleteRemote });
+      setConfirmDeleteId(null);
       await onRefresh();
+      if (deleteRemote) {
+        const remoteResults = res.remoteResults ?? [];
+        const deletedCount = remoteResults.filter(
+          (r) => r.status === 'deleted' || r.status === 'already_deleted'
+        ).length;
+        const unresolvedCount = remoteResults.filter(
+          (r) => r.status === 'failed' || r.status === 'unsupported'
+        ).length;
+        setDeleteNotice({
+          ok: unresolvedCount === 0,
+          summary: res.deletedFromDb
+            ? `Deleted "${post.topic}" from ${deletedCount} live platform(s) and PostPulse history.`
+            : `Deleted ${deletedCount} live platform post(s) for "${post.topic}". Kept history record because ${unresolvedCount} platform(s) could not be deleted automatically (see details below or click History Only).`,
+          results: remoteResults,
+        });
+      }
     } catch (err) {
       setDeleteError(err instanceof ApiError ? err.message : 'Unable to delete post.');
     } finally {
@@ -331,6 +357,46 @@ export function PostHistoryView({
         </div>
       )}
 
+      {deleteNotice && (
+        <div
+          className={`p-3.5 border rounded-lg text-xs space-y-2 ${
+            deleteNotice.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <span className="font-medium break-words">{deleteNotice.summary}</span>
+            <button
+              type="button"
+              onClick={() => setDeleteNotice(null)}
+              className="text-[11px] font-semibold underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+          {deleteNotice.results.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {deleteNotice.results.map((r, i) => (
+                <span
+                  key={`${r.platform}-${i}`}
+                  title={r.message}
+                  className={`px-2 py-0.5 rounded border text-[11px] ${
+                    r.status === 'deleted' || r.status === 'already_deleted'
+                      ? 'bg-white border-emerald-300 text-emerald-800'
+                      : r.status === 'unsupported' || r.status === 'skipped'
+                        ? 'bg-white border-amber-300 text-amber-800'
+                        : 'bg-white border-red-300 text-red-700'
+                  }`}
+                >
+                  {PLATFORM_META[r.platform]?.shortName ?? r.platform}: {r.message}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {filtered.length === 0 ? (
           <div className="p-8 sm:p-12 text-center">
@@ -344,55 +410,106 @@ export function PostHistoryView({
           <>
             {/* Mobile Stacked Cards */}
             <div className="md:hidden divide-y divide-slate-200">
-              {filtered.map((post) => (
-                <div key={post.id} className="p-4 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="font-medium text-sm text-slate-900 break-words min-w-0">
-                      {post.topic}
+              {filtered.map((post) => {
+                const publishedCount = (post.publishResults ?? []).filter(
+                  (r) => r.status === 'success'
+                ).length;
+                const isConfirming = confirmDeleteId === post.id;
+                const isBusy = deletingId === post.id;
+                return (
+                  <div key={post.id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-medium text-sm text-slate-900 break-words min-w-0">
+                        {post.topic}
+                      </div>
+                      <div className="shrink-0">
+                        <StatusLabel status={post.status} />
+                      </div>
                     </div>
-                    <div className="shrink-0">
-                      <StatusLabel status={post.status} />
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                      <span>{post.niche}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{post.sources?.length ?? 0} sources</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="capitalize">{post.sourceMode}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">{formatShortTime(post.createdAt)}</span>
+                    </div>
+                    <div className="text-xs text-slate-600 break-words">
+                      {(post.publishResults?.length ?? 0) === 0
+                        ? 'Not dispatched'
+                        : post.publishResults
+                            .map(
+                              (r) =>
+                                `${PLATFORM_META[r.platform]?.shortName ?? r.platform} (${r.status})`
+                            )
+                            .join(' · ')}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectPost(post)}
+                        className="px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors"
+                      >
+                        Open
+                      </button>
+                      {isConfirming ? (
+                        <>
+                          {publishedCount > 0 ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDelete(post, true)}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg inline-flex items-center gap-1"
+                              >
+                                {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>Live Social + History</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDelete(post, false)}
+                                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 disabled:opacity-50 rounded-lg"
+                              >
+                                History Only
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDelete(post, false)}
+                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg inline-flex items-center gap-1"
+                            >
+                              {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>Confirm</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmDeleteId(post.id)}
+                          aria-label={`Delete ${post.topic}`}
+                          className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40 rounded-lg"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-                    <span>{post.niche}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{post.sources?.length ?? 0} sources</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="capitalize">{post.sourceMode}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">{formatShortTime(post.createdAt)}</span>
-                  </div>
-                  <div className="text-xs text-slate-600 break-words">
-                    {(post.publishResults?.length ?? 0) === 0
-                      ? 'Not dispatched'
-                      : post.publishResults
-                          .map(
-                            (r) =>
-                              `${PLATFORM_META[r.platform]?.shortName ?? r.platform} (${r.status})`
-                          )
-                          .join(' · ')}
-                  </div>
-                  <div className="flex items-center justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onSelectPost(post)}
-                      className="px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors"
-                    >
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      disabled={deletingId === post.id}
-                      onClick={() => handleDelete(post.id)}
-                      aria-label={`Delete ${post.topic}`}
-                      className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40 rounded-lg"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Desktop Table */}
@@ -409,55 +526,106 @@ export function PostHistoryView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
-                  {filtered.map((post) => (
-                    <tr key={post.id} className="hover:bg-slate-50">
-                      <td className="py-3.5 px-4 max-w-md">
-                        <div className="font-medium text-slate-900 break-words">{post.topic}</div>
-                        <div className="text-xs text-slate-500 mt-0.5">
-                          {post.niche} · {post.sources?.length ?? 0} sources
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600 capitalize whitespace-nowrap">
-                        {post.sourceMode}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <StatusLabel status={post.status} />
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs break-words">
-                        {(post.publishResults?.length ?? 0) === 0
-                          ? 'Not dispatched'
-                          : post.publishResults
-                              .map(
-                                (r) =>
-                                  `${PLATFORM_META[r.platform]?.shortName ?? r.platform} (${r.status})`
-                              )
-                              .join(' · ')}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
-                        {formatShortTime(post.createdAt)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onSelectPost(post)}
-                            className="px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors"
-                          >
-                            Open
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingId === post.id}
-                            onClick={() => handleDelete(post.id)}
-                            aria-label={`Delete ${post.topic}`}
-                            className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40 rounded-lg"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {filtered.map((post) => {
+                    const publishedCount = (post.publishResults ?? []).filter(
+                      (r) => r.status === 'success'
+                    ).length;
+                    const isConfirming = confirmDeleteId === post.id;
+                    const isBusy = deletingId === post.id;
+                    return (
+                      <tr key={post.id} className="hover:bg-slate-50">
+                        <td className="py-3.5 px-4 max-w-md">
+                          <div className="font-medium text-slate-900 break-words">{post.topic}</div>
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            {post.niche} · {post.sources?.length ?? 0} sources
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600 capitalize whitespace-nowrap">
+                          {post.sourceMode}
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <StatusLabel status={post.status} />
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs break-words">
+                          {(post.publishResults?.length ?? 0) === 0
+                            ? 'Not dispatched'
+                            : post.publishResults
+                                .map(
+                                  (r) =>
+                                    `${PLATFORM_META[r.platform]?.shortName ?? r.platform} (${r.status})`
+                                )
+                                .join(' · ')}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                          {formatShortTime(post.createdAt)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onSelectPost(post)}
+                              className="px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors"
+                            >
+                              Open
+                            </button>
+                            {isConfirming ? (
+                              <>
+                                {publishedCount > 0 ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleDelete(post, true)}
+                                      className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg inline-flex items-center gap-1"
+                                    >
+                                      {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                                      <span>Live Social + History</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleDelete(post, false)}
+                                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 disabled:opacity-50 rounded-lg"
+                                    >
+                                      History Only
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleDelete(post, false)}
+                                    className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg inline-flex items-center gap-1"
+                                  >
+                                    {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                                    <span>Confirm</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setConfirmDeleteId(post.id)}
+                                aria-label={`Delete ${post.topic}`}
+                                className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-40 rounded-lg"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

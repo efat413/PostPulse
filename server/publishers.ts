@@ -2,6 +2,8 @@ import type {
   GeneratedContentBundle,
   PlatformId,
   PlatformPublishResult,
+  PostRecord,
+  RemoteDeletePlatformResult,
 } from '../src/types.ts';
 import { refreshBloggerAccessToken } from './bloggerOAuth.ts';
 import { decryptCredentials, encryptCredentials } from './crypto.ts';
@@ -2556,3 +2558,623 @@ export async function pingConnectionAccount(params: {
     };
   }
 }
+
+const SAFE_REMOTE_ID_REGEX = /^[a-zA-Z0-9_.:/-]{1,256}$/;
+
+async function deleteSinglePublishedTarget(params: {
+  publishResult: PlatformPublishResult;
+  connection: StoredConnection | undefined;
+}): Promise<RemoteDeletePlatformResult> {
+  const { publishResult, connection } = params;
+  const platform = publishResult.platform;
+  const remoteId = (publishResult.remoteId ?? '').trim();
+  const accountId = publishResult.accountId ?? connection?.id;
+  const accountLabel = publishResult.accountLabel ?? connection?.accountLabel;
+
+  if (platform === 'instagram') {
+    return {
+      platform,
+      accountId,
+      accountLabel,
+      status: 'unsupported',
+      message:
+        'Instagram Graph API does not permit third-party apps to delete published posts; delete it directly in the Instagram app.',
+    };
+  }
+
+  if (!remoteId || !SAFE_REMOTE_ID_REGEX.test(remoteId)) {
+    return {
+      platform,
+      accountId,
+      accountLabel,
+      status: 'skipped',
+      message: 'No valid remote post ID was recorded for this platform.',
+    };
+  }
+
+  if (!connection) {
+    return {
+      platform,
+      accountId,
+      accountLabel,
+      status: 'failed',
+      message: 'Connected account no longer exists in Connections.',
+    };
+  }
+
+  const creds = decryptCredentials(connection.encryptedCredentials);
+  if (!creds) {
+    return {
+      platform,
+      accountId,
+      accountLabel,
+      status: 'failed',
+      message: 'Stored credentials could not be decrypted. Update this account in Connections.',
+    };
+  }
+
+  const timeoutSignal = () => AbortSignal.timeout(15000);
+
+  try {
+    if (platform === 'blogger') {
+      const blogId = (creds.blogId ?? '').trim();
+      if (!SAFE_ID_REGEX.test(blogId)) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Invalid Blogger Blog ID.',
+        };
+      }
+      let accessToken = await resolveBloggerAccessToken({
+        connectionId: connection.id,
+        creds,
+      });
+      if (!accessToken) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Missing Blogger OAuth Access Token.',
+        };
+      }
+      const endpoint = `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(remoteId)}`;
+      let res = await fetch(endpoint, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: timeoutSignal(),
+      });
+      if (res.status === 401 && creds.refreshToken) {
+        accessToken = await resolveBloggerAccessToken({
+          connectionId: connection.id,
+          creds,
+          forceRefresh: true,
+        });
+        if (accessToken) {
+          res = await fetch(endpoint, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: timeoutSignal(),
+          });
+        }
+      }
+      if (res.status === 404 || res.status === 410) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'already_deleted',
+          httpStatus: res.status,
+          message: 'Blogger post was already deleted.',
+        };
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message: data.error?.message || `Blogger delete failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted Blogger article via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'wordpress') {
+      const site = validatePublicHttpsUrl(creds.siteUrl ?? '');
+      const username = (creds.username ?? '').trim();
+      const appPassword = (creds.appPassword ?? '').trim();
+      if (!site || !username || !appPassword) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Invalid WordPress site URL, username, or Application Password.',
+        };
+      }
+      const authToken = Buffer.from(`${username}:${appPassword}`, 'utf8').toString('base64');
+      const res = await fetch(
+        `${site.origin}/wp-json/wp/v2/posts/${encodeURIComponent(remoteId)}?force=true`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Basic ${authToken}` },
+          signal: timeoutSignal(),
+        }
+      );
+      if (res.status === 404 || res.status === 410) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'already_deleted',
+          httpStatus: res.status,
+          message: 'WordPress post was already deleted.',
+        };
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { message?: string };
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message: data.message || `WordPress delete failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted WordPress post via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'facebook') {
+      const pageAccessToken = (creds.pageAccessToken ?? '').trim();
+      if (!pageAccessToken) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Missing Facebook Page Access Token.',
+        };
+      }
+      const url = new URL(`https://graph.facebook.com/v21.0/${encodeURIComponent(remoteId)}`);
+      url.searchParams.set('access_token', pageAccessToken);
+      const res = await fetch(url.toString(), { method: 'DELETE', signal: timeoutSignal() });
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: { message?: string; code?: number };
+      };
+      if (res.status === 404 || data.error?.code === 100) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'already_deleted',
+          httpStatus: res.status,
+          message: 'Facebook post was already removed.',
+        };
+      }
+      if (!res.ok) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message: data.error?.message || `Facebook delete failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted Facebook Page post via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'x') {
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!accessToken) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Missing X OAuth 2.0 User Access Token.',
+        };
+      }
+      const res = await fetch(
+        `https://api.twitter.com/2/tweets/${encodeURIComponent(remoteId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: timeoutSignal(),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        data?: { deleted?: boolean };
+        detail?: string;
+        title?: string;
+      };
+      if (res.status === 404) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'already_deleted',
+          httpStatus: 404,
+          message: 'X post was already deleted.',
+        };
+      }
+      if (!res.ok) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message: data.detail || data.title || `X delete failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted X post via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'linkedin') {
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!accessToken) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Missing LinkedIn OAuth Access Token.',
+        };
+      }
+      const res = await fetch(
+        `https://api.linkedin.com/v2/ugcPosts/${encodeURIComponent(remoteId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'X-Restli-Protocol-Version': '2.0.0',
+          },
+          signal: timeoutSignal(),
+        }
+      );
+      if (res.status === 404) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'already_deleted',
+          httpStatus: 404,
+          message: 'LinkedIn post was already deleted.',
+        };
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { message?: string };
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message: data.message || `LinkedIn delete failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted LinkedIn post via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'bluesky') {
+      const handle = (creds.handle ?? '').trim().replace(/^@/, '');
+      const appPassword = (creds.appPassword ?? '').trim();
+      if (!handle || !appPassword) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Missing Bluesky handle or App Password.',
+        };
+      }
+      const rkey = remoteId.split('/').pop()?.trim() || '';
+      if (!SAFE_ID_REGEX.test(rkey)) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Invalid Bluesky post URI/rkey.',
+        };
+      }
+      const sessionRes = await fetch('https://bsky.social/xrpc/com.atproto.server.createSession', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: handle, password: appPassword }),
+        signal: timeoutSignal(),
+      });
+      const sessionData = (await sessionRes.json().catch(() => ({}))) as {
+        accessJwt?: string;
+        did?: string;
+        message?: string;
+      };
+      if (!sessionRes.ok || !sessionData.accessJwt || !sessionData.did) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: sessionRes.status,
+          message: sessionData.message || `Bluesky login failed (HTTP ${sessionRes.status}).`,
+        };
+      }
+      const delRes = await fetch('https://bsky.social/xrpc/com.atproto.repo.deleteRecord', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${sessionData.accessJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          repo: sessionData.did,
+          collection: 'app.bsky.feed.post',
+          rkey,
+        }),
+        signal: timeoutSignal(),
+      });
+      if (!delRes.ok) {
+        const delData = (await delRes.json().catch(() => ({}))) as { message?: string };
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: delRes.status,
+          message: delData.message || `Bluesky delete failed (HTTP ${delRes.status}).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: delRes.status,
+        message: `Deleted Bluesky post via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'threads') {
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!accessToken) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Missing Threads Access Token.',
+        };
+      }
+      const url = new URL(`https://graph.threads.net/v1.0/${encodeURIComponent(remoteId)}`);
+      url.searchParams.set('access_token', accessToken);
+      const res = await fetch(url.toString(), { method: 'DELETE', signal: timeoutSignal() });
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: { message?: string; code?: number };
+      };
+      if (res.status === 404) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'already_deleted',
+          httpStatus: 404,
+          message: 'Threads post was already deleted.',
+        };
+      }
+      if (!res.ok) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message:
+            data.error?.message ||
+            `Threads delete failed (HTTP ${res.status}; ensure threads_delete permission is granted).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted Threads post via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'mastodon') {
+      const instance = validatePublicHttpsUrl(creds.instanceUrl ?? '');
+      const accessToken = (creds.accessToken ?? '').trim();
+      if (!instance || !accessToken) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Invalid Mastodon instance URL or missing Access Token.',
+        };
+      }
+      const res = await fetch(
+        `${instance.origin}/api/v1/statuses/${encodeURIComponent(remoteId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: timeoutSignal(),
+        }
+      );
+      if (res.status === 404) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'already_deleted',
+          httpStatus: 404,
+          message: 'Mastodon status was already deleted.',
+        };
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message: data.error || `Mastodon delete failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted Mastodon post via ${connection.accountLabel}.`,
+      };
+    }
+
+    if (platform === 'telegram') {
+      const chatId = (creds.chatId ?? '').trim();
+      const botToken = (creds.botToken ?? '').trim();
+      const messageId = Number.parseInt(remoteId, 10);
+      if (!chatId || !/^[0-9]+:[A-Za-z0-9_-]{20,}$/.test(botToken) || !Number.isFinite(messageId)) {
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          message: 'Invalid Telegram Chat ID, Bot Token, or message ID.',
+        };
+      }
+      const res = await fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+        signal: timeoutSignal(),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+      };
+      if (!res.ok || !data.ok) {
+        const desc = data.description || `Telegram delete failed (HTTP ${res.status}).`;
+        if (/message to delete not found/i.test(desc)) {
+          return {
+            platform,
+            accountId,
+            accountLabel,
+            status: 'already_deleted',
+            httpStatus: res.status,
+            message: 'Telegram message was already deleted.',
+          };
+        }
+        return {
+          platform,
+          accountId,
+          accountLabel,
+          status: 'failed',
+          httpStatus: res.status,
+          message: desc,
+        };
+      }
+      return {
+        platform,
+        accountId,
+        accountLabel,
+        status: 'deleted',
+        httpStatus: res.status,
+        message: `Deleted Telegram message via ${connection.accountLabel}.`,
+      };
+    }
+
+    return {
+      platform,
+      accountId,
+      accountLabel,
+      status: 'unsupported',
+      message: 'Remote delete is not supported for this platform.',
+    };
+  } catch (err) {
+    return {
+      platform,
+      accountId,
+      accountLabel,
+      status: 'failed',
+      message: err instanceof Error ? err.message : 'Network error during remote post deletion.',
+    };
+  }
+}
+
+export async function deletePublishedPostFromPlatforms(params: {
+  post: PostRecord;
+  connections: StoredConnection[];
+}): Promise<RemoteDeletePlatformResult[]> {
+  const { post, connections } = params;
+  const targets = (post.publishResults ?? []).filter((r) => r.status === 'success');
+  if (targets.length === 0) {
+    return [];
+  }
+
+  const results: RemoteDeletePlatformResult[] = [];
+  for (const publishResult of targets) {
+    const matchedConnection =
+      (publishResult.accountId
+        ? connections.find((c) => c.id === publishResult.accountId)
+        : undefined) ??
+      connections
+        .filter((c) => c.platform === publishResult.platform)
+        .sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1))[0];
+
+    const outcome = await deleteSinglePublishedTarget({
+      publishResult,
+      connection: matchedConnection,
+    });
+    results.push(outcome);
+  }
+  return results;
+}
+

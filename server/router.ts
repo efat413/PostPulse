@@ -9,6 +9,7 @@ import {
   type PlatformPublishResult,
   type PostRecord,
   type PostStatus,
+  type RemoteDeletePlatformResult,
   type SiteConfig,
   type SystemKeyPingItem,
   type UserApprovalStatus,
@@ -62,6 +63,7 @@ import {
 import { searchCopyrightFreeImages } from './images.ts';
 import {
   buildBlogLinkedSocialContent,
+  deletePublishedPostFromPlatforms,
   pingConnectionAccount,
   publishWithFailover,
   sortPlatformsBlogFirst,
@@ -2420,18 +2422,93 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       if ('response' in auth) return auth.response;
       const userId = auth.user.id;
       const postId = decodeURIComponent(postIdMatch[1]);
-      let deleted = false;
+      const deleteRemote =
+        url.searchParams.get('remote') === '1' ||
+        url.searchParams.get('deleteRemote') === 'true';
 
-      await saveDb((draft) => {
-        const before = draft.posts.length;
-        draft.posts = draft.posts.filter((p) => !(p.id === postId && p.userId === userId));
-        deleted = draft.posts.length < before;
-      });
+      if (!deleteRemote) {
+        let deleted = false;
+        await saveDb((draft) => {
+          const before = draft.posts.length;
+          draft.posts = draft.posts.filter((p) => !(p.id === postId && p.userId === userId));
+          deleted = draft.posts.length < before;
+        });
+        if (!deleted) {
+          return jsonResponse({ error: 'Post not found.' }, 404);
+        }
+        return jsonResponse({ ok: true, deletedFromDb: true, remoteResults: [] });
+      }
 
-      if (!deleted) {
+      const db = await refreshDbFromD1();
+      const targetPost = db.posts.find((p) => p.id === postId && p.userId === userId);
+      if (!targetPost) {
         return jsonResponse({ error: 'Post not found.' }, 404);
       }
-      return jsonResponse({ ok: true });
+
+      const ownerConnections = db.connections.filter((c) => c.userId === targetPost.userId);
+      const remoteResults = await deletePublishedPostFromPlatforms({
+        post: targetPost,
+        connections: ownerConnections,
+      });
+
+      const clearedKeys = new Set(
+        remoteResults
+          .filter((r) => r.status === 'deleted' || r.status === 'already_deleted')
+          .map((r) => `${r.platform}:${r.accountId ?? ''}`)
+      );
+      const hasUnresolvedRemote = remoteResults.some(
+        (r) => r.status === 'failed' || r.status === 'unsupported'
+      );
+
+      let deletedFromDb = false;
+      let updatedPost: PostRecord | null = null;
+      await saveDb((draft) => {
+        const idx = draft.posts.findIndex((p) => p.id === postId && p.userId === userId);
+        if (idx === -1) return;
+
+        const deletedCount = remoteResults.filter(
+          (r) => r.status === 'deleted' || r.status === 'already_deleted'
+        ).length;
+        const failedCount = remoteResults.filter(
+          (r) => r.status === 'failed' || r.status === 'unsupported'
+        ).length;
+
+        if (remoteResults.length > 0) {
+          appendLog(draft, {
+            userId,
+            type: 'publish',
+            platform: 'system',
+            postId,
+            status: failedCount > 0 ? 'warning' : 'success',
+            message: `Remote delete for "${targetPost.topic.slice(0, 60)}": ${deletedCount} removed${failedCount > 0 ? `, ${failedCount} unresolved` : ''}.`,
+          });
+        }
+
+        if (!hasUnresolvedRemote) {
+          draft.posts.splice(idx, 1);
+          deletedFromDb = true;
+        } else {
+          const cur = draft.posts[idx];
+          const remainingResults = (cur.publishResults ?? []).filter(
+            (r) =>
+              !(
+                r.status === 'success' &&
+                (clearedKeys.has(`${r.platform}:${r.accountId ?? ''}`) ||
+                  clearedKeys.has(`${r.platform}:`))
+              )
+          );
+          cur.publishResults = remainingResults;
+          cur.updatedAt = new Date().toISOString();
+          updatedPost = cur;
+        }
+      });
+
+      return jsonResponse({
+        ok: true,
+        deletedFromDb,
+        remoteResults,
+        post: updatedPost,
+      });
     }
 
     // --- 24-Hour Automated Daily Scheduler Routes ---
@@ -3310,6 +3387,97 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       });
     }
 
+    const adminDeletePostMatch = pathname.match(/^\/api\/admin\/posts\/([^/]+)$/);
+    if (method === 'DELETE' && adminDeletePostMatch) {
+      const admin = requireAdminFromRequest(request);
+      if ('response' in admin) return admin.response;
+
+      const postId = decodeURIComponent(adminDeletePostMatch[1]);
+      const deleteRemote =
+        url.searchParams.get('remote') === '1' ||
+        url.searchParams.get('deleteRemote') === 'true';
+
+      if (!deleteRemote) {
+        let deleted = false;
+        await saveDb((draft) => {
+          const before = draft.posts.length;
+          draft.posts = draft.posts.filter((p) => p.id !== postId);
+          deleted = draft.posts.length < before;
+        });
+        if (!deleted) {
+          return jsonResponse({ error: 'Post not found.' }, 404);
+        }
+        return jsonResponse({ ok: true, deletedFromDb: true, remoteResults: [] });
+      }
+
+      const db = await refreshDbFromD1();
+      const targetPost = db.posts.find((p) => p.id === postId);
+      if (!targetPost) {
+        return jsonResponse({ error: 'Post not found.' }, 404);
+      }
+
+      const ownerConnections = db.connections.filter((c) => c.userId === targetPost.userId);
+      const remoteResults: RemoteDeletePlatformResult[] = await deletePublishedPostFromPlatforms({
+        post: targetPost,
+        connections: ownerConnections,
+      });
+
+      const clearedKeys = new Set(
+        remoteResults
+          .filter((r) => r.status === 'deleted' || r.status === 'already_deleted')
+          .map((r) => `${r.platform}:${r.accountId ?? ''}`)
+      );
+      const hasUnresolvedRemote = remoteResults.some(
+        (r) => r.status === 'failed' || r.status === 'unsupported'
+      );
+
+      let deletedFromDb = false;
+      await saveDb((draft) => {
+        const idx = draft.posts.findIndex((p) => p.id === postId);
+        if (idx === -1) return;
+
+        const deletedCount = remoteResults.filter(
+          (r) => r.status === 'deleted' || r.status === 'already_deleted'
+        ).length;
+        const failedCount = remoteResults.filter(
+          (r) => r.status === 'failed' || r.status === 'unsupported'
+        ).length;
+
+        if (remoteResults.length > 0) {
+          appendLog(draft, {
+            userId: targetPost.userId,
+            type: 'publish',
+            platform: 'system',
+            postId,
+            status: failedCount > 0 ? 'warning' : 'success',
+            message: `Admin remote delete for "${targetPost.topic.slice(0, 60)}": ${deletedCount} removed${failedCount > 0 ? `, ${failedCount} unresolved` : ''}.`,
+          });
+        }
+
+        if (!hasUnresolvedRemote) {
+          draft.posts.splice(idx, 1);
+          deletedFromDb = true;
+        } else {
+          const cur = draft.posts[idx];
+          cur.publishResults = (cur.publishResults ?? []).filter(
+            (r) =>
+              !(
+                r.status === 'success' &&
+                (clearedKeys.has(`${r.platform}:${r.accountId ?? ''}`) ||
+                  clearedKeys.has(`${r.platform}:`))
+              )
+          );
+          cur.updatedAt = new Date().toISOString();
+        }
+      });
+
+      return jsonResponse({
+        ok: true,
+        deletedFromDb,
+        remoteResults,
+      });
+    }
+
     if (method === 'POST' && pathname === '/api/admin/ping-keys') {
       const admin = requireAdminFromRequest(request);
       if ('response' in admin) return admin.response;
@@ -3571,6 +3739,14 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             sourceMode: p.sourceMode,
             sourcesCount: p.sources.length,
             createdAt: p.createdAt,
+            publishedChannels: (p.publishResults ?? [])
+              .filter((r) => r.status === 'success')
+              .map((r) => ({
+                platform: r.platform,
+                accountLabel: r.accountLabel,
+                remoteUrl: r.remoteUrl,
+                hasRemoteId: Boolean(r.remoteId),
+              })),
           })),
           schedules: db.schedules.slice(0, 50).map((s) => ({
             id: s.id,
@@ -3725,6 +3901,12 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             path: '/api/admin/site-config',
             auth: 'Admin Bearer',
             purpose: 'Dynamically update frontend & backend site settings',
+          },
+          {
+            method: 'DELETE',
+            path: '/api/admin/posts/:id',
+            auth: 'Admin Bearer',
+            purpose: 'Delete a post from database and optionally remove live posts from connected social/blog platforms (?remote=1)',
           },
           {
             method: 'GET',

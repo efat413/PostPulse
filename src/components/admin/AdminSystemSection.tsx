@@ -1,7 +1,22 @@
 import { useMemo, useState } from 'react';
-import { Activity, AlertCircle, CheckCircle2, Database, KeyRound, Search } from 'lucide-react';
-import { formatShortTime } from '../../lib/api';
-import type { AdminBackendOverview, SystemKeyPingItem } from '../../types';
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  Database,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { api, ApiError, formatShortTime, safeExternalHref } from '../../lib/api';
+import {
+  PLATFORM_META,
+  type AdminBackendOverview,
+  type RemoteDeletePlatformResult,
+  type SystemKeyPingItem,
+} from '../../types';
 
 export type SystemSubView = 'database' | 'runtime' | 'routes';
 type TableName = 'posts' | 'users' | 'connections' | 'schedules' | 'logs';
@@ -16,6 +31,7 @@ interface AdminSystemSectionProps {
   pingCheckedAt: string | null;
   pingError: string | null;
   onPingKeys: (scope: 'all' | 'gemini') => void;
+  onRefreshOverview?: () => Promise<void>;
 }
 
 export function AdminSystemSection({
@@ -28,12 +44,57 @@ export function AdminSystemSection({
   pingCheckedAt,
   pingError,
   onPingKeys,
+  onRefreshOverview,
 }: AdminSystemSectionProps) {
   const [internalSubView, setInternalSubView] = useState<SystemSubView>('database');
   const subView = controlledSubView ?? internalSubView;
   const setSubView = onSubViewChange ?? setInternalSubView;
   const [selectedTable, setSelectedTable] = useState<TableName>('posts');
   const [tableSearch, setTableSearch] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+  const [postDeleteNotice, setPostDeleteNotice] = useState<{
+    ok: boolean;
+    summary: string;
+    results: RemoteDeletePlatformResult[];
+  } | null>(null);
+
+  async function handleAdminDeletePost(postId: string, topic: string, deleteRemote: boolean) {
+    if (!adminToken) return;
+    setDeletingPostId(postId);
+    setPostDeleteNotice(null);
+    try {
+      const res = await api.deleteAdminPost(adminToken, postId, { deleteRemote });
+      setConfirmDeleteId(null);
+      if (onRefreshOverview) {
+        await onRefreshOverview();
+      }
+      const deletedCount = res.remoteResults.filter(
+        (r) => r.status === 'deleted' || r.status === 'already_deleted'
+      ).length;
+      const unresolvedCount = res.remoteResults.filter(
+        (r) => r.status === 'failed' || r.status === 'unsupported'
+      ).length;
+      const summary = deleteRemote
+        ? res.deletedFromDb
+          ? `Deleted "${topic}" from ${deletedCount} live platform(s) and PostPulse database.`
+          : `Removed ${deletedCount} live platform post(s) for "${topic}". Kept database record because ${unresolvedCount} platform(s) could not be deleted automatically (see details below or click DB Only to remove record).`
+        : `Deleted "${topic}" from PostPulse database.`;
+      setPostDeleteNotice({
+        ok: unresolvedCount === 0,
+        summary,
+        results: res.remoteResults,
+      });
+    } catch (err) {
+      setPostDeleteNotice({
+        ok: false,
+        summary: err instanceof ApiError ? err.message : 'Unable to delete post.',
+        results: [],
+      });
+    } finally {
+      setDeletingPostId(null);
+    }
+  }
 
   const q = tableSearch.trim().toLowerCase();
   const db = overview.runtime.database;
@@ -157,6 +218,46 @@ export function AdminSystemSection({
             </div>
           </div>
 
+          {selectedTable === 'posts' && postDeleteNotice && (
+            <div
+              className={`mx-4 sm:mx-6 mt-4 p-3.5 rounded-lg border text-xs space-y-2 ${
+                postDeleteNotice.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <span className="font-medium break-words">{postDeleteNotice.summary}</span>
+                <button
+                  type="button"
+                  onClick={() => setPostDeleteNotice(null)}
+                  className="text-[11px] font-semibold underline shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+              {postDeleteNotice.results.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {postDeleteNotice.results.map((r, i) => (
+                    <span
+                      key={`${r.platform}-${i}`}
+                      title={r.message}
+                      className={`px-2 py-0.5 rounded border text-[11px] ${
+                        r.status === 'deleted' || r.status === 'already_deleted'
+                          ? 'bg-white border-emerald-300 text-emerald-800'
+                          : r.status === 'unsupported' || r.status === 'skipped'
+                            ? 'bg-white border-amber-300 text-amber-800'
+                            : 'bg-white border-red-300 text-red-700'
+                      }`}
+                    >
+                      {PLATFORM_META[r.platform]?.shortName ?? r.platform}: {r.message}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Mobile Card Layouts */}
           <div className="md:hidden divide-y divide-slate-200 text-xs">
             {selectedTable === 'users' &&
@@ -211,20 +312,95 @@ export function AdminSystemSection({
               (filteredPosts.length === 0 ? (
                 <div className="py-8 px-4 text-center text-slate-500">No matching posts found.</div>
               ) : (
-                filteredPosts.map((p) => (
-                  <div key={p.id} className="p-4 space-y-1.5">
-                    <div className="font-medium text-slate-900 break-words">{p.topic}</div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
-                      <span>{p.niche}</span>
-                      <span>·</span>
-                      <span className="capitalize text-slate-700">{p.status}</span>
-                      <span>·</span>
-                      <span className="font-mono">{p.sourcesCount} sources</span>
-                      <span>·</span>
-                      <span className="font-mono">{formatShortTime(p.createdAt)}</span>
+                filteredPosts.map((p) => {
+                  const liveChannels = p.publishedChannels ?? [];
+                  const isConfirming = confirmDeleteId === p.id;
+                  const isBusy = deletingPostId === p.id;
+                  return (
+                    <div key={p.id} className="p-4 space-y-2">
+                      <div className="font-medium text-slate-900 break-words">{p.topic}</div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
+                        <span>{p.niche}</span>
+                        <span>·</span>
+                        <span className="capitalize text-slate-700">{p.status}</span>
+                        <span>·</span>
+                        <span className="font-mono">{p.sourcesCount} sources</span>
+                        <span>·</span>
+                        <span className="font-mono">{formatShortTime(p.createdAt)}</span>
+                      </div>
+                      {liveChannels.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {liveChannels.map((ch, idx) => {
+                            const href = ch.remoteUrl ? safeExternalHref(ch.remoteUrl) : null;
+                            const label = PLATFORM_META[ch.platform]?.shortName ?? ch.platform;
+                            return href ? (
+                              <a
+                                key={`${ch.platform}-${idx}`}
+                                href={href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-[11px]"
+                              >
+                                <span>{label}</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            ) : (
+                              <span
+                                key={`${ch.platform}-${idx}`}
+                                className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[11px]"
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                        {isConfirming ? (
+                          <>
+                            {liveChannels.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleAdminDeletePost(p.id, p.topic, true)}
+                                className="px-2.5 py-1 text-[11px] font-medium bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-md inline-flex items-center gap-1"
+                              >
+                                {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>Live Social + DB</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleAdminDeletePost(p.id, p.topic, false)}
+                              className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-700 rounded-md"
+                            >
+                              {liveChannels.length > 0 ? 'DB Only' : 'Confirm Delete'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-800"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(deletingPostId)}
+                            onClick={() => setConfirmDeleteId(p.id)}
+                            className="px-2.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 border border-red-200 rounded-md inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               ))}
 
             {selectedTable === 'schedules' &&
@@ -358,33 +534,111 @@ export function AdminSystemSection({
                     <th className="py-2.5 px-4 font-medium">Topic</th>
                     <th className="py-2.5 px-4 font-medium">Niche</th>
                     <th className="py-2.5 px-4 font-medium">Status</th>
-                    <th className="py-2.5 px-4 font-medium">Sources</th>
+                    <th className="py-2.5 px-4 font-medium">Live Channels</th>
                     <th className="py-2.5 px-4 font-medium">Created</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {filteredPosts.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-slate-500">
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
                         No matching posts found.
                       </td>
                     </tr>
                   ) : (
-                    filteredPosts.map((p) => (
-                      <tr key={p.id} className="hover:bg-slate-50/70">
-                        <td className="py-2.5 px-4 font-medium text-slate-900 max-w-sm truncate">
-                          {p.topic}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-600">{p.niche}</td>
-                        <td className="py-2.5 px-4 capitalize text-slate-700">{p.status}</td>
-                        <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">
-                          {p.sourcesCount}
-                        </td>
-                        <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500">
-                          {formatShortTime(p.createdAt)}
-                        </td>
-                      </tr>
-                    ))
+                    filteredPosts.map((p) => {
+                      const liveChannels = p.publishedChannels ?? [];
+                      const isConfirming = confirmDeleteId === p.id;
+                      const isBusy = deletingPostId === p.id;
+                      return (
+                        <tr key={p.id} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-4 font-medium text-slate-900 max-w-xs truncate">
+                            {p.topic}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-600">{p.niche}</td>
+                          <td className="py-2.5 px-4 capitalize text-slate-700">{p.status}</td>
+                          <td className="py-2.5 px-4">
+                            {liveChannels.length === 0 ? (
+                              <span className="text-slate-400">Draft / None</span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1 max-w-xs">
+                                {liveChannels.map((ch, idx) => {
+                                  const href = ch.remoteUrl ? safeExternalHref(ch.remoteUrl) : null;
+                                  const label = PLATFORM_META[ch.platform]?.shortName ?? ch.platform;
+                                  return href ? (
+                                    <a
+                                      key={`${ch.platform}-${idx}`}
+                                      href={href}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-[11px]"
+                                    >
+                                      <span>{label}</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                  ) : (
+                                    <span
+                                      key={`${ch.platform}-${idx}`}
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[11px]"
+                                    >
+                                      {label}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {formatShortTime(p.createdAt)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                            {isConfirming ? (
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {liveChannels.length > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleAdminDeletePost(p.id, p.topic, true)}
+                                    className="px-2.5 py-1 text-[11px] font-medium bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-md inline-flex items-center gap-1"
+                                  >
+                                    {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                                    <span>Live Social + DB</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleAdminDeletePost(p.id, p.topic, false)}
+                                  className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-700 rounded-md"
+                                >
+                                  {liveChannels.length > 0 ? 'DB Only' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-800"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={Boolean(deletingPostId)}
+                                onClick={() => setConfirmDeleteId(p.id)}
+                                aria-label={`Delete ${p.topic}`}
+                                className="px-2.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 border border-red-200 rounded-md inline-flex items-center gap-1"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

@@ -9,6 +9,7 @@ import type {
   PlatformId,
   PlatformPublishResult,
   PostRecord,
+  RemoteDeletePlatformResult,
   ScheduleRunProgress,
   SiteConfig,
   SystemKeyPingItem,
@@ -276,8 +277,14 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  deletePost(token: string, postId: string) {
-    return requestJson<{ ok: boolean }>(`/api/posts/${postId}`, {
+  deletePost(token: string, postId: string, options?: { deleteRemote?: boolean }) {
+    const qs = options?.deleteRemote ? '?remote=1' : '';
+    return requestJson<{
+      ok: boolean;
+      deletedFromDb?: boolean;
+      remoteResults?: RemoteDeletePlatformResult[];
+      post?: PostRecord | null;
+    }>(`/api/posts/${postId}${qs}`, {
       method: 'DELETE',
       token,
     });
@@ -435,6 +442,17 @@ export const api = {
       method: 'POST',
       token: adminToken,
       body: JSON.stringify({ scope }),
+    });
+  },
+  deleteAdminPost(adminToken: string, postId: string, options?: { deleteRemote?: boolean }) {
+    const qs = options?.deleteRemote ? '?remote=1' : '';
+    return requestJson<{
+      ok: boolean;
+      deletedFromDb: boolean;
+      remoteResults: RemoteDeletePlatformResult[];
+    }>(`/api/admin/posts/${postId}${qs}`, {
+      method: 'DELETE',
+      token: adminToken,
     });
   },
 };

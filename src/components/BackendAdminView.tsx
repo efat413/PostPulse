@@ -581,6 +581,7 @@ export function BackendAdminView({
           pingCheckedAt={pingCheckedAt}
           pingError={pingError}
           onPingKeys={handlePingKeys}
+          onRefreshOverview={() => loadOverview(adminToken)}
         />
       )}
 
