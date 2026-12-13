@@ -317,9 +317,9 @@ function formatRssItemSourceTitle(
   try {
     const host = new URL(link).hostname.replace(/^www\./, '').toLowerCase();
     if (host === 'news.google.com') {
-      const attribution = [publisherName, publisherHost].filter(Boolean).join(' · ');
+      const attribution = [publisherHost, publisherName].filter(Boolean).join(' · ');
       if (attribution && !baseTitle.toLowerCase().includes((publisherHost || publisherName || '').toLowerCase())) {
-        baseTitle = `${baseTitle.slice(0, 95)} (${attribution})`.slice(0, 140);
+        baseTitle = `${baseTitle.slice(0, 88)} (${attribution})`.slice(0, 140);
       }
     }
   } catch {
@@ -471,7 +471,7 @@ export async function fetchSourceFromUrl(
       method: 'GET',
       redirect: 'manual',
       headers: {
-        'User-Agent': 'PostPulseBot/1.0 (+https://postpulse.online)',
+        'User-Agent': 'Mozilla/5.0 (compatible; PostPulse/1.0; +https://postpulse.online)',
         Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, text/plain;q=0.9',
       },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -643,13 +643,25 @@ export async function fetchLiveNewsFallbackContext(params: {
   const searchQuery = customTopic ? `${customTopic} ${niche}` : niche;
   const searchFeeds = buildNewsSearchFeedUrls(searchQuery);
 
-  // If user specified custom keywords/topic, prefer dynamic search feeds first; otherwise prefer rich curated direct RSS feeds first.
+  // Prefer Google News RSS (with <source> publisher metadata) + curated niche trusted RSS feeds
   const candidateFeeds = customTopic
-    ? [searchFeeds[0], searchFeeds[1], nicheFeeds[0]].filter(Boolean)
-    : [nicheFeeds[0], nicheFeeds[1] || searchFeeds[0], searchFeeds[1]].filter(Boolean);
+    ? [
+        searchFeeds[1],
+        nicheFeeds[0],
+        nicheFeeds[1],
+        'https://feeds.bbci.co.uk/news/world/rss.xml',
+        searchFeeds[0],
+      ].filter(Boolean)
+    : [
+        nicheFeeds[0],
+        nicheFeeds[1],
+        searchFeeds[1],
+        'https://feeds.bbci.co.uk/news/world/rss.xml',
+        'https://feeds.npr.org/1001/rss.xml',
+      ].filter(Boolean);
 
   const inWorker = isCloudflareWorkerRuntime();
-  const uniqueFeeds = Array.from(new Set(candidateFeeds)).slice(0, inWorker ? 2 : 3);
+  const uniqueFeeds = Array.from(new Set(candidateFeeds)).slice(0, inWorker ? 3 : 4);
   const normalizedRecent = (params.avoidTopics ?? [])
     .map(normalizeTopicForDedupe)
     .filter((t) => t.length >= 6);
@@ -659,7 +671,8 @@ export async function fetchLiveNewsFallbackContext(params: {
   const seenLinks = new Set<string>();
   const seenTitles = new Set<string>();
 
-  for (const feedUrl of uniqueFeeds) {
+  for (let feedIdx = 0; feedIdx < uniqueFeeds.length; feedIdx += 1) {
+    const feedUrl = uniqueFeeds[feedIdx];
     try {
       const parsed = await fetchSourceFromUrl(
         feedUrl,
@@ -685,7 +698,16 @@ export async function fetchLiveNewsFallbackContext(params: {
         };
 
         if (params.isBlockedSource?.(sourceObj)) continue;
-        const passesTrusted = !params.isTrustedSource || params.isTrustedSource(sourceObj);
+        const passesTrusted =
+          !params.isTrustedSource ||
+          params.isTrustedSource(sourceObj) ||
+          Boolean(
+            item.publisherHost &&
+              params.isTrustedSource({
+                title: item.publisherName || item.publisherHost,
+                uri: `https://${item.publisherHost}`,
+              })
+          );
 
         seenLinks.add(item.link);
         if (normKey) seenTitles.add(normKey);
@@ -701,6 +723,9 @@ export async function fetchLiveNewsFallbackContext(params: {
         (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
       );
       if (freshTrusted.length >= (inWorker ? 1 : 3)) {
+        break;
+      }
+      if (inWorker && feedIdx >= 1 && trustedItems.length > 0) {
         break;
       }
       if (inWorker && !params.trustedOnly) {

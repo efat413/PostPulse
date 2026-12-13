@@ -973,6 +973,35 @@ const TRUSTED_AUTHORITY_DOMAINS = [
   'thefinancialexpress.com.bd',
   'dawn.com',
   'geo.tv',
+  'thehindu.com',
+  'indianexpress.com',
+  'ndtv.com',
+  'hindustantimes.com',
+  'timesofindia.indiatimes.com',
+  'livemint.com',
+  'moneycontrol.com',
+  'asia.nikkei.com',
+  'nikkei.com',
+  'techradar.com',
+  'tomsguide.com',
+  'pcgamer.com',
+  'semafor.com',
+  'statnews.com',
+  'medscape.com',
+  'wikipedia.org',
+  'globalnews.ca',
+  'ctvnews.ca',
+  'smh.com.au',
+  'irishtimes.com',
+  'rte.ie',
+  'aa.com.tr',
+  'jagonews24.com',
+  'banglatribune.com',
+  'somoynews.tv',
+  'dhakapost.com',
+  'risingbd.com',
+  'msn.com',
+  'yahoo.com',
 ];
 
 const TRUSTED_PUBLISHER_NAMES = [
@@ -984,6 +1013,7 @@ const TRUSTED_PUBLISHER_NAMES = [
   'bbc news',
   'al jazeera',
   'deutsche welle',
+  'dw',
   'france 24',
   'euronews',
   'bloomberg',
@@ -998,37 +1028,104 @@ const TRUSTED_PUBLISHER_NAMES = [
   'cnn',
   'npr',
   'pbs',
+  'cbc',
   'forbes',
   'fortune',
+  'business insider',
+  'marketwatch',
+  'barrons',
+  'yahoo',
+  'msn',
   'axios',
   'politico',
+  'the hill',
+  'usa today',
+  'abc news',
+  'cbs news',
+  'nbc news',
+  'sky news',
+  'independent',
+  'telegraph',
+  'the times',
   'techcrunch',
   'the verge',
   'wired',
   'ars technica',
+  'engadget',
+  'zdnet',
+  'cnet',
+  'techradar',
+  'macrumors',
+  '9to5mac',
+  '9to5google',
+  'android authority',
+  'gsmarena',
   'mit technology review',
   'venturebeat',
   'ieee spectrum',
   'bleepingcomputer',
   'the hacker news',
+  'krebs on security',
+  'coindesk',
+  'cointelegraph',
+  'decrypt',
+  'electrek',
+  'insideevs',
   'scientific american',
   'nature',
   'science daily',
+  'phys.org',
+  'live science',
+  'space.com',
+  'new scientist',
   'nasa',
   'world health organization',
   'european union',
   'united nations',
   'mayo clinic',
   'cleveland clinic',
+  'webmd',
+  'healthline',
+  'medical news today',
   'espn',
   'espncricinfo',
   'sky sports',
+  'the athletic',
+  'variety',
+  'hollywood reporter',
+  'deadline',
+  'billboard',
+  'rolling stone',
+  'ign',
+  'polygon',
+  'eurogamer',
+  'gamespot',
+  'retail dive',
+  'search engine journal',
+  'search engine land',
+  'the hindu',
+  'indian express',
+  'hindustan times',
+  'times of india',
+  'ndtv',
+  'nikkei asia',
+  'straits times',
+  'channel newsasia',
+  'south china morning post',
+  'japan times',
   'prothom alo',
   'the daily star',
   'dhaka tribune',
   'bdnews24',
   'the business standard',
   'bss news',
+  'jugantor',
+  'ittefaq',
+  'samakal',
+  'kaler kantho',
+  'financial express',
+  'dawn',
+  'geo news',
   'google blog',
   'openai',
   'anthropic',
@@ -1036,6 +1133,7 @@ const TRUSTED_PUBLISHER_NAMES = [
   'nvidia',
   'cloudflare',
   'britannica',
+  'wikipedia',
 ];
 
 function titleContainsBrand(normalizedTitle: string, brand: string): boolean {
@@ -1288,6 +1386,7 @@ export async function researchAndGenerateBundle(params: {
     };
 
     let step1: Step1Output | null = null;
+    let usingNonBlockedSearchFallback = false;
     const serverKeys = getConfiguredGeminiKeys();
     const initialQueue = buildOrderedCandidateQueue(serverKeys, userGeminiKey);
     const hasSearchReadyKey = initialQueue.some(
@@ -1331,6 +1430,7 @@ export async function researchAndGenerateBundle(params: {
       let needsLiveRssFallback = searchOnCooldown;
       let justProbedSearch = false;
       let groundingErr: unknown = null;
+      let nonBlockedSearchFallback: Step1Output | null = null;
 
       if (!searchOnCooldown) {
         try {
@@ -1370,6 +1470,13 @@ export async function researchAndGenerateBundle(params: {
             allowedHosts,
           });
           if (requireTrustedVerification && searchAudit.trustedSources.length === 0) {
+            const nonBlockedCheck = filterAndAssessSources(searchAttempt.result.sources, {
+              trustedOnly: false,
+              allowedHosts,
+            });
+            if (nonBlockedCheck.filteredSources.length > 0) {
+              nonBlockedSearchFallback = searchAttempt;
+            }
             justProbedSearch = true;
             needsLiveRssFallback = true;
           } else {
@@ -1452,6 +1559,9 @@ export async function researchAndGenerateBundle(params: {
             },
             { advanceCursorOnSuccess: false, userGeminiKey }
           );
+        } else if (nonBlockedSearchFallback) {
+          step1 = nonBlockedSearchFallback;
+          usingNonBlockedSearchFallback = true;
         } else {
           if (requireTrustedVerification) {
             if (groundingErr instanceof GeminiStepError && groundingErr.userKeyError) {
@@ -1517,7 +1627,7 @@ export async function researchAndGenerateBundle(params: {
     }
 
     const sourceAudit = filterAndAssessSources(rawCombinedSources, {
-      trustedOnly: requireTrustedVerification,
+      trustedOnly: requireTrustedVerification && !usingNonBlockedSearchFallback,
       allowedHosts,
     });
     const sources = sourceAudit.filteredSources;
