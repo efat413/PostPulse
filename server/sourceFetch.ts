@@ -6,6 +6,8 @@ export interface RssFeedItem {
   link: string;
   date: string;
   summary: string;
+  publisherName?: string;
+  publisherHost?: string;
 }
 
 export interface ExtractedSourceContext {
@@ -15,6 +17,13 @@ export interface ExtractedSourceContext {
   feedType: 'article' | 'rss';
   relatedSources: GroundingSource[];
   rssItems?: RssFeedItem[];
+}
+
+export function normalizeTopicForDedupe(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\p{L}]+/gu, ' ')
+    .trim();
 }
 
 const MAX_REDIRECTS = 4;
@@ -198,7 +207,8 @@ function decodeHtmlEntities(input: string): string {
 }
 
 function stripTagsToText(htmlOrXml: string): string {
-  const withoutBlocks = htmlOrXml
+  const withoutCdata = htmlOrXml.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  const withoutBlocks = withoutCdata
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
@@ -218,8 +228,35 @@ function stripTagsToText(htmlOrXml: string): string {
 }
 
 function extractTagText(xml: string, tagName: string): string {
-  const match = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i').exec(xml);
+  const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`, 'i').exec(xml);
   return match ? stripTagsToText(match[1]).trim() : '';
+}
+
+function extractRssSourceMetadata(block: string): {
+  publisherName?: string;
+  publisherHost?: string;
+} {
+  const sourceTagMatch = /<source\b([^>]*)>([\s\S]*?)<\/source>/i.exec(block);
+  const newsSourceName = extractTagText(block, 'News:Source');
+  const publisherName = (sourceTagMatch ? stripTagsToText(sourceTagMatch[2]).trim() : '') || newsSourceName || undefined;
+
+  let publisherHost: string | undefined;
+  if (sourceTagMatch?.[1]) {
+    const urlAttrMatch = /\burl=["']([^"']+)["']/i.exec(sourceTagMatch[1]);
+    if (urlAttrMatch?.[1]) {
+      try {
+        const parsed = new URL(decodeHtmlEntities(urlAttrMatch[1].trim()));
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !isBlockedHostname(parsed.hostname)) {
+          publisherHost = parsed.hostname.replace(/^www\./, '').toLowerCase();
+        }
+      } catch {
+        // Ignore malformed source url attribute
+      }
+    }
+  }
+
+  return { publisherName, publisherHost };
 }
 
 function extractAtomLink(entryXml: string): string {
@@ -230,6 +267,65 @@ function extractAtomLink(entryXml: string): string {
   const hrefMatch = /<link\b[^>]*href=["']([^"']+)["'][^>]*\/?>/i.exec(entryXml);
   if (hrefMatch?.[1]) return decodeHtmlEntities(hrefMatch[1].trim());
   return extractTagText(entryXml, 'link');
+}
+
+function isNewsAggregatorFeedUrl(feedUrl: string): boolean {
+  try {
+    const host = new URL(feedUrl).hostname.replace(/^www\./, '').toLowerCase();
+    return (
+      host === 'news.google.com' ||
+      host === 'bing.com' ||
+      host === 'feeds.feedburner.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function unwrapCandidateItemUrl(rawLink: string, feedUrl: string): string {
+  if (!rawLink) return '';
+  try {
+    const u = new URL(rawLink, feedUrl);
+    if (
+      u.hostname.replace(/^www\./, '').toLowerCase() === 'bing.com' &&
+      u.pathname.toLowerCase().includes('/news/apiclick')
+    ) {
+      const targetUrl = u.searchParams.get('url');
+      if (targetUrl) {
+        const unwrapped = new URL(targetUrl);
+        if ((unwrapped.protocol === 'http:' || unwrapped.protocol === 'https:') && !isBlockedHostname(unwrapped.hostname)) {
+          return unwrapped.toString();
+        }
+      }
+    }
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && !isBlockedHostname(u.hostname)) {
+      return u.toString();
+    }
+  } catch {
+    // Ignore malformed item URL
+  }
+  return '';
+}
+
+function formatRssItemSourceTitle(
+  title: string,
+  link: string,
+  publisherName?: string,
+  publisherHost?: string
+): string {
+  let baseTitle = title.slice(0, 120);
+  try {
+    const host = new URL(link).hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'news.google.com') {
+      const attribution = [publisherName, publisherHost].filter(Boolean).join(' · ');
+      if (attribution && !baseTitle.toLowerCase().includes((publisherHost || publisherName || '').toLowerCase())) {
+        baseTitle = `${baseTitle.slice(0, 95)} (${attribution})`.slice(0, 140);
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return baseTitle;
 }
 
 function tryParseRssOrAtom(body: string, feedUrl: string): ExtractedSourceContext | null {
@@ -248,10 +344,13 @@ function tryParseRssOrAtom(body: string, feedUrl: string): ExtractedSourceContex
   const blocks = body.match(blockRegex) ?? [];
   if (blocks.length === 0) return null;
 
+  const isAggregator = isNewsAggregatorFeedUrl(feedUrl);
   const parsedItems: RssFeedItem[] = [];
-  const relatedSources: GroundingSource[] = [{ title: feedTitle.slice(0, 120), uri: feedUrl }];
+  const relatedSources: GroundingSource[] = isAggregator
+    ? []
+    : [{ title: feedTitle.slice(0, 120), uri: feedUrl }];
 
-  for (const block of blocks.slice(0, 10)) {
+  for (const block of blocks.slice(0, 15)) {
     const title = extractTagText(block, 'title') || 'Untitled Item';
     const rawLink = isAtom ? extractAtomLink(block) : extractTagText(block, 'link');
     const date =
@@ -263,21 +362,14 @@ function tryParseRssOrAtom(body: string, feedUrl: string): ExtractedSourceContex
       extractTagText(block, 'description') ||
       extractTagText(block, 'summary') ||
       extractTagText(block, 'content');
+    const { publisherName, publisherHost } = extractRssSourceMetadata(block);
+    const safeLink = unwrapCandidateItemUrl(rawLink, feedUrl);
 
-    let safeLink = '';
-    if (rawLink) {
-      try {
-        const u = new URL(rawLink, feedUrl);
-        if ((u.protocol === 'http:' || u.protocol === 'https:') && !isBlockedHostname(u.hostname)) {
-          safeLink = u.toString();
-        }
-      } catch {
-        // Ignore malformed item URL
-      }
-    }
-
-    if (safeLink && relatedSources.length < 6) {
-      relatedSources.push({ title: title.slice(0, 120), uri: safeLink });
+    if (safeLink && relatedSources.length < 8) {
+      relatedSources.push({
+        title: formatRssItemSourceTitle(title, safeLink, publisherName, publisherHost),
+        uri: safeLink,
+      });
     }
 
     parsedItems.push({
@@ -285,11 +377,13 @@ function tryParseRssOrAtom(body: string, feedUrl: string): ExtractedSourceContex
       link: safeLink,
       date: date.slice(0, 80),
       summary: rawSummary.slice(0, 650),
+      publisherName,
+      publisherHost,
     });
   }
 
   const lines = parsedItems.slice(0, 5).map((item, idx) => {
-    const metaParts = [item.date, item.link].filter(Boolean).join(' · ');
+    const metaParts = [item.publisherName, item.date, item.link].filter(Boolean).join(' · ');
     return `${idx + 1}. ${item.title}${metaParts ? ` (${metaParts})` : ''}\n${item.summary}`;
   });
 
@@ -425,3 +519,235 @@ export async function fetchSourceFromUrl(rawUrl: string): Promise<ExtractedSourc
 
   return parseHtmlArticle(rawText, currentUrl);
 }
+
+const NICHE_TRUSTED_RSS_FEEDS: Record<string, string[]> = {
+  'breaking news': ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.npr.org/1001/rss.xml'],
+  'world & geopolitics': ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://www.aljazeera.com/xml/rss/all.xml'],
+  'politics & policy': ['https://feeds.bbci.co.uk/news/politics/rss.xml', 'https://feeds.npr.org/1014/rss.xml'],
+  'tech & gadgets': ['https://feeds.bbci.co.uk/news/technology/rss.xml', 'https://www.theverge.com/rss/index.xml', 'https://feeds.npr.org/1019/rss.xml'],
+  'ai & software': ['https://techcrunch.com/category/artificial-intelligence/feed/', 'https://feeds.arstechnica.com/arstechnica/index'],
+  cybersecurity: ['https://www.bleepingcomputer.com/feed/', 'https://feeds.feedburner.com/TheHackersNews', 'https://krebsonsecurity.com/feed/'],
+  'business & startups': ['https://feeds.bbci.co.uk/news/business/rss.xml', 'https://techcrunch.com/feed/'],
+  'finance & markets': ['https://www.cnbc.com/id/10000664/device/rss/rss.html', 'https://www.cnbc.com/id/100003114/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'],
+  'crypto & web3': ['https://www.coindesk.com/arc/outboundfeeds/rss/', 'https://cointelegraph.com/rss', 'https://decrypt.co/feed'],
+  sports: ['https://feeds.bbci.co.uk/sport/rss.xml', 'https://www.skysports.com/rss/12040', 'https://www.theguardian.com/sport/rss'],
+  'health & wellness': ['https://feeds.bbci.co.uk/news/health/rss.xml', 'https://www.who.int/rss-feeds/news-english.xml', 'https://www.theguardian.com/lifeandstyle/health-and-wellbeing/rss'],
+  'fitness & nutrition': ['https://www.theguardian.com/lifeandstyle/fitness/rss', 'https://www.sciencedaily.com/rss/health_medicine/nutrition.xml', 'https://www.sciencedaily.com/rss/health_medicine/fitness.xml'],
+  'science & space': ['https://www.nasa.gov/rss/dyn/breaking_news.rss', 'https://www.space.com/feeds/all', 'https://feeds.npr.org/1007/rss.xml', 'https://phys.org/rss-feed/'],
+  'climate & energy': ['https://www.theguardian.com/environment/climate-crisis/rss', 'https://feeds.bbci.co.uk/news/science_and_environment/rss.xml'],
+  'entertainment & film': ['https://variety.com/feed/', 'https://www.hollywoodreporter.com/feed/', 'https://www.theguardian.com/film/rss', 'https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml'],
+  'celebrity & pop culture': ['https://billboard.com/feed/', 'https://www.theguardian.com/music/rss', 'https://variety.com/feed/', 'https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml'],
+  'gaming & esports': ['https://www.eurogamer.net/feed', 'https://www.polygon.com/rss/index.xml', 'https://www.gamespot.com/feeds/news/'],
+  'automotive & evs': ['https://electrek.co/feed/', 'https://www.theverge.com/rss/index.xml'],
+  'real estate & housing': ['https://www.cnbc.com/id/10000115/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'],
+  'travel & hospitality': ['https://www.theguardian.com/travel/rss', 'https://feeds.bbci.co.uk/news/world/rss.xml'],
+  'food & recipes': ['https://feeds.npr.org/1053/rss.xml', 'https://www.theguardian.com/food/rss'],
+  'education & careers': ['https://feeds.npr.org/1013/rss.xml', 'https://www.theguardian.com/education/rss'],
+  'digital marketing & seo': ['https://www.searchenginejournal.com/feed/', 'https://feeds.feedburner.com/SearchEngineLand'],
+  'e-commerce & retail': ['https://www.retaildive.com/feeds/news/', 'https://www.cnbc.com/id/10000116/device/rss/rss.html'],
+};
+
+const KEYWORD_TRUSTED_RSS_FEEDS: Array<{ pattern: RegExp; feeds: string[] }> = [
+  { pattern: /\b(bangladesh|dhaka|bd)\b/i, feeds: ['https://www.thedailystar.net/frontpage/rss.xml', 'https://www.tbsnews.net/top-news/rss.xml', 'https://www.prothomalo.com/feed'] },
+  { pattern: /\b(cricket|ipl|bpl|icc)\b/i, feeds: ['https://www.espncricinfo.com/rss/content/story/feeds/0.xml', 'https://feeds.bbci.co.uk/sport/rss.xml'] },
+  { pattern: /\b(football|soccer|premier league|champions league)\b/i, feeds: ['https://www.skysports.com/rss/12040', 'https://feeds.bbci.co.uk/sport/rss.xml'] },
+  { pattern: /\b(crypto|bitcoin|ethereum|blockchain|web3|defi)\b/i, feeds: ['https://www.coindesk.com/arc/outboundfeeds/rss/', 'https://cointelegraph.com/rss'] },
+  { pattern: /\b(ai|artificial intelligence|llm|software|developer|coding|programming)\b/i, feeds: ['https://techcrunch.com/category/artificial-intelligence/feed/', 'https://feeds.arstechnica.com/arstechnica/index'] },
+  { pattern: /\b(cyber|security|hack|ransomware|malware|privacy)\b/i, feeds: ['https://www.bleepingcomputer.com/feed/', 'https://krebsonsecurity.com/feed/'] },
+  { pattern: /\b(stock|market|finance|invest|economy|banking|trading)\b/i, feeds: ['https://www.cnbc.com/id/10000664/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'] },
+  { pattern: /\b(seo|marketing|ads|social media|content)\b/i, feeds: ['https://www.searchenginejournal.com/feed/', 'https://feeds.feedburner.com/SearchEngineLand'] },
+  { pattern: /\b(ecommerce|e-commerce|retail|shopify|amazon)\b/i, feeds: ['https://www.retaildive.com/feeds/news/', 'https://www.cnbc.com/id/10000116/device/rss/rss.html'] },
+  { pattern: /\b(health|medicine|medical|wellness|mental)\b/i, feeds: ['https://feeds.bbci.co.uk/news/health/rss.xml', 'https://www.who.int/rss-feeds/news-english.xml'] },
+  { pattern: /\b(fitness|nutrition|diet|workout|gym)\b/i, feeds: ['https://www.theguardian.com/lifeandstyle/fitness/rss', 'https://www.sciencedaily.com/rss/health_medicine/nutrition.xml'] },
+  { pattern: /\b(space|nasa|science|physics|astronomy)\b/i, feeds: ['https://www.nasa.gov/rss/dyn/breaking_news.rss', 'https://www.space.com/feeds/all'] },
+  { pattern: /\b(climate|energy|solar|environment|green)\b/i, feeds: ['https://www.theguardian.com/environment/climate-crisis/rss', 'https://feeds.bbci.co.uk/news/science_and_environment/rss.xml'] },
+  { pattern: /\b(game|gaming|esports|playstation|xbox|nintendo)\b/i, feeds: ['https://www.eurogamer.net/feed', 'https://www.polygon.com/rss/index.xml'] },
+  { pattern: /\b(movie|film|cinema|tv|hollywood|entertainment)\b/i, feeds: ['https://variety.com/feed/', 'https://www.theguardian.com/film/rss'] },
+  { pattern: /\b(music|celebrity|pop culture)\b/i, feeds: ['https://billboard.com/feed/', 'https://www.theguardian.com/music/rss'] },
+  { pattern: /\b(ev|electric vehicle|car|auto|tesla)\b/i, feeds: ['https://electrek.co/feed/', 'https://www.theverge.com/rss/index.xml'] },
+  { pattern: /\b(real estate|housing|property|mortgage)\b/i, feeds: ['https://www.cnbc.com/id/10000115/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'] },
+  { pattern: /\b(travel|tourism|airline|hotel)\b/i, feeds: ['https://www.theguardian.com/travel/rss', 'https://feeds.bbci.co.uk/news/world/rss.xml'] },
+  { pattern: /\b(food|recipe|cooking|culinary|restaurant)\b/i, feeds: ['https://feeds.npr.org/1053/rss.xml', 'https://www.theguardian.com/food/rss'] },
+  { pattern: /\b(education|university|school|career|job)\b/i, feeds: ['https://feeds.npr.org/1013/rss.xml', 'https://www.theguardian.com/education/rss'] },
+];
+
+function selectTrustedFeedsForNiche(niche: string, customTopic = ''): string[] {
+  const normalized = niche.trim().toLowerCase();
+  const combinedHint = `${niche} ${customTopic}`.trim();
+
+  if (customTopic) {
+    for (const rule of KEYWORD_TRUSTED_RSS_FEEDS) {
+      if (rule.pattern.test(customTopic)) {
+        return rule.feeds;
+      }
+    }
+  }
+
+  if (NICHE_TRUSTED_RSS_FEEDS[normalized]) {
+    return NICHE_TRUSTED_RSS_FEEDS[normalized];
+  }
+
+  for (const rule of KEYWORD_TRUSTED_RSS_FEEDS) {
+    if (rule.pattern.test(combinedHint)) {
+      return rule.feeds;
+    }
+  }
+
+  for (const [key, feeds] of Object.entries(NICHE_TRUSTED_RSS_FEEDS)) {
+    const words = key.split(/[\s&]+/).filter((w) => w.length >= 3);
+    if (words.some((w) => normalized.includes(w))) {
+      return feeds;
+    }
+  }
+  return ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.npr.org/1001/rss.xml'];
+}
+
+function buildNewsSearchFeedUrls(query: string): string[] {
+  const cleanQuery = query.replace(/[&/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const encoded = encodeURIComponent(cleanQuery || 'breaking news');
+  return [
+    `https://www.bing.com/news/search?q=${encoded}&format=rss&mkt=en-US&setLang=en`,
+    `https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en`,
+  ];
+}
+
+function isTopicAlreadyCovered(title: string, normalizedRecent: string[]): boolean {
+  const normTitle = normalizeTopicForDedupe(title);
+  if (!normTitle) return false;
+  return normalizedRecent.some(
+    (prev) =>
+      prev === normTitle ||
+      (normTitle.length >= 12 && prev.includes(normTitle)) ||
+      (prev.length >= 12 && normTitle.includes(prev))
+  );
+}
+
+export async function fetchLiveNewsFallbackContext(params: {
+  niche: string;
+  topic?: string;
+  avoidTopics?: string[];
+  trustedOnly?: boolean;
+  isBlockedSource?: (source: GroundingSource) => boolean;
+  isTrustedSource?: (source: GroundingSource) => boolean;
+}): Promise<ExtractedSourceContext | null> {
+  const niche = params.niche.trim();
+  const customTopic = params.topic?.trim() || '';
+  const nicheFeeds = selectTrustedFeedsForNiche(niche, customTopic);
+  const searchQuery = customTopic ? `${customTopic} ${niche}` : niche;
+  const searchFeeds = buildNewsSearchFeedUrls(searchQuery);
+
+  // If user specified custom keywords/topic, prefer dynamic search feeds first; otherwise prefer rich curated direct RSS feeds first.
+  const candidateFeeds = customTopic
+    ? [searchFeeds[0], searchFeeds[1], nicheFeeds[0]].filter(Boolean)
+    : [nicheFeeds[0], nicheFeeds[1] || searchFeeds[0], searchFeeds[1]].filter(Boolean);
+
+  const uniqueFeeds = Array.from(new Set(candidateFeeds)).slice(0, 3);
+  const normalizedRecent = (params.avoidTopics ?? [])
+    .map(normalizeTopicForDedupe)
+    .filter((t) => t.length >= 6);
+
+  const trustedItems: Array<{ item: RssFeedItem; source: GroundingSource; feedTitle: string }> = [];
+  const generalItems: Array<{ item: RssFeedItem; source: GroundingSource; feedTitle: string }> = [];
+  const seenLinks = new Set<string>();
+  const seenTitles = new Set<string>();
+
+  for (const feedUrl of uniqueFeeds) {
+    try {
+      const parsed = await fetchSourceFromUrl(feedUrl);
+      if (parsed.feedType !== 'rss' || !parsed.rssItems || parsed.rssItems.length === 0) {
+        continue;
+      }
+
+      for (const item of parsed.rssItems) {
+        if (!item.link || !item.title) continue;
+        const normKey = normalizeTopicForDedupe(item.title);
+        if (seenLinks.has(item.link) || (normKey && seenTitles.has(normKey))) continue;
+
+        const sourceObj: GroundingSource = {
+          title: formatRssItemSourceTitle(
+            item.title,
+            item.link,
+            item.publisherName,
+            item.publisherHost
+          ),
+          uri: item.link,
+        };
+
+        if (params.isBlockedSource?.(sourceObj)) continue;
+        const passesTrusted = !params.isTrustedSource || params.isTrustedSource(sourceObj);
+
+        seenLinks.add(item.link);
+        if (normKey) seenTitles.add(normKey);
+
+        if (passesTrusted) {
+          trustedItems.push({ item, source: sourceObj, feedTitle: parsed.title });
+        } else if (!params.trustedOnly) {
+          generalItems.push({ item, source: sourceObj, feedTitle: parsed.title });
+        }
+      }
+
+      const freshTrusted = trustedItems.filter(
+        (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
+      );
+      if (freshTrusted.length >= 3) {
+        break;
+      }
+    } catch {
+      // Ignore individual feed errors and try next curated/search feed
+    }
+  }
+
+  const collectedItems =
+    trustedItems.length > 0 ? trustedItems : params.trustedOnly ? [] : generalItems;
+
+  if (collectedItems.length === 0) {
+    return null;
+  }
+
+  const uncovered = collectedItems.filter(
+    (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
+  );
+  const selected = (uncovered.length > 0 ? uncovered : collectedItems).slice(0, 5);
+  const lead = selected[0];
+
+  // Best-effort full-article enrichment on the #1 direct story when RSS snippet is short
+  let leadArticleExcerpt = '';
+  try {
+    const leadHost = new URL(lead.item.link).hostname.replace(/^www\./, '').toLowerCase();
+    if (
+      leadHost !== 'news.google.com' &&
+      leadHost !== 'vertexaisearch.cloud.google.com' &&
+      lead.item.summary.length < 480
+    ) {
+      const fullLead = await fetchSourceFromUrl(lead.item.link);
+      if (fullLead.feedType === 'article' && fullLead.summary.length > lead.item.summary.length + 120) {
+        leadArticleExcerpt = fullLead.summary.slice(0, 2200);
+      }
+    }
+  } catch {
+    // Non-fatal: RSS snippet + metadata already works cleanly
+  }
+
+  const lines = selected.map((entry, idx) => {
+    const metaParts = [entry.item.publisherName, entry.item.date, entry.item.link]
+      .filter(Boolean)
+      .join(' · ');
+    return `${idx + 1}. ${entry.item.title}${metaParts ? ` (${metaParts})` : ''}\n${entry.item.summary}`;
+  });
+
+  const leadBlock = leadArticleExcerpt
+    ? `\n\nPrimary Selected Story Full Excerpt (${lead.item.title}):\n${leadArticleExcerpt}`
+    : '';
+
+  return {
+    url: lead.item.link,
+    title: `Live Trusted News (${customTopic || niche})`,
+    summary: `Live Verified News Stories for "${customTopic || niche}" (${
+      uncovered.length > 0 ? 'Fresh Uncovered Stories' : 'Latest Stories'
+    }):\n\n${lines.join('\n\n')}${leadBlock}`.slice(0, 4800),
+    feedType: 'rss',
+    relatedSources: selected.map((entry) => entry.source),
+    rssItems: selected.map((entry) => entry.item),
+  };
+}
+

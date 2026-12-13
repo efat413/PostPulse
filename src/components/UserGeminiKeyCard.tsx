@@ -165,8 +165,8 @@ export function UserGeminiKeyCard({
             </div>
             <p className="text-xs text-slate-500 leading-relaxed break-words">
               {hasSavedKey
-                ? 'Your saved Gemini API key is active for research, article generation, and scheduled posts.'
-                : 'Paste and save your Gemini API key here to enable live Google Search Grounding and AI article generation.'}
+                ? 'Your saved Gemini API key is active for research, article generation, and scheduled posts (supports both Free-Tier and paid keys).'
+                : 'Paste and save your Free-Tier or paid Gemini API key here to enable live news research, trusted-source discovery, and AI article generation.'}
             </p>
           </div>
         </div>

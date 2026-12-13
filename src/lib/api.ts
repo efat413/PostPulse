@@ -221,6 +221,7 @@ export const api = {
       customInstruction?: string;
       imageUrl?: string;
       autoAttachFreeImage?: boolean;
+      trustedSourcesOnly?: boolean;
     }
   ) {
     return requestJson<{

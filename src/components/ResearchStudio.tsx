@@ -12,6 +12,7 @@ import {
   Save,
   Search,
   Send,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { api, ApiError, formatShortTime, safeExternalHref } from '../lib/api';
@@ -71,6 +72,7 @@ export function ResearchStudio({
   const [customInstruction, setCustomInstruction] = useState('');
   const [initialImageUrl, setInitialImageUrl] = useState('');
   const [autoAttachFreeImage, setAutoAttachFreeImage] = useState(true);
+  const [trustedSourcesOnly, setTrustedSourcesOnly] = useState(true);
 
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -142,6 +144,7 @@ export function ResearchStudio({
         customInstruction: customInstruction.trim() || undefined,
         imageUrl: initialImageUrl.trim() || undefined,
         autoAttachFreeImage,
+        trustedSourcesOnly,
       });
       setDraft(res.post.content);
       setImageCandidates([]);
@@ -295,7 +298,7 @@ export function ResearchStudio({
               Live Topic Research &amp; Content Synthesis
             </h2>
             <p className="text-sm text-slate-500 mt-0.5 break-words">
-              Uses Gemini with Google Search Grounding to fetch current facts and draft tailored posts.
+              Uses Gemini with Google Search Grounding (with automatic live trusted news feed fallback on Free-Tier keys) to fetch current facts and draft tailored posts.
             </p>
           </div>
           <span className="text-xs text-slate-500 tabular-nums">
@@ -356,17 +359,31 @@ export function ResearchStudio({
                 className="w-full pl-10 pr-4 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
               />
             </div>
-            <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoAttachFreeImage}
-                onChange={(e) => setAutoAttachFreeImage(e.target.checked)}
-                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-              />
-              <span>
-                Auto-find &amp; attach copyright-free photo (Wikimedia Commons / Openverse / Pexels / Pixabay)
-              </span>
-            </label>
+            <div className="mt-2 flex flex-col gap-1.5">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoAttachFreeImage}
+                  onChange={(e) => setAutoAttachFreeImage(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>
+                  Auto-find &amp; attach copyright-free photo (Wikimedia Commons / Openverse / Pexels / Pixabay)
+                </span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-emerald-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={trustedSourcesOnly}
+                  onChange={(e) => setTrustedSourcesOnly(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-600"
+                />
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>
+                  Trusted sources &amp; fact-check only (reputable news, official .gov/.edu &amp; verified media)
+                </span>
+              </label>
+            </div>
           </div>
         </div>
 

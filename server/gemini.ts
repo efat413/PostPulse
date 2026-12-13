@@ -2,17 +2,20 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { GeneratedContentBundle, GroundingSource } from '../src/types.ts';
 import { getEnv, getEnvEntries } from './env.ts';
 import { findBestFreeImageForTopic } from './images.ts';
-import type { ExtractedSourceContext } from './sourceFetch.ts';
+import {
+  fetchLiveNewsFallbackContext,
+  type ExtractedSourceContext,
+} from './sourceFetch.ts';
 
 const GEMINI_STEP_TIMEOUT_MS = 60_000;
-const GEMINI_INTER_STEP_GAP_MS = 2_500;
+const GEMINI_INTER_STEP_GAP_MS = 3_000;
 const GEMINI_GLOBAL_GAP_MS = 1_000;
 const SAME_KEY_RETRY_GAP_MS = 2_500;
 const CROSS_KEY_FAILOVER_GAP_MS = 800;
-const SINGLE_KEY_TRANSIENT_RETRY_GAP_MS = 3_500;
+const SINGLE_KEY_TRANSIENT_RETRY_GAP_MS = 5_000;
 const RATE_LIMIT_COOLDOWN_MS = 45_000;
 const MODEL_RATE_LIMIT_COOLDOWN_MS = 60_000;
-const SEARCH_GROUNDING_COOLDOWN_MS = 2 * 60_000;
+const SEARCH_GROUNDING_COOLDOWN_MS = 15 * 60_000;
 const AUTH_ERROR_COOLDOWN_MS = 5 * 60_000;
 const MAX_WAIT_ALL_COOLDOWN_MS = 12_000;
 
@@ -276,18 +279,24 @@ export async function pingSingleGeminiKey(
     }
 
     clearGeminiKeyCooldown(trimmedKey);
+    const finishedAt = Date.now();
+    geminiState.lastCallFinishedAt = finishedAt;
+    geminiState.lastCallPerKeyAt.set(trimmedKey, finishedAt);
     return {
       slot,
       ok: true,
-      latencyMs: Math.max(1, Date.now() - startedAt),
+      latencyMs: Math.max(1, finishedAt - startedAt),
       message: `Ping OK — ${label} verified (${activeModel}).`,
       checkedAt,
     };
   } catch (err) {
+    const finishedAt = Date.now();
+    geminiState.lastCallFinishedAt = finishedAt;
+    geminiState.lastCallPerKeyAt.set(trimmedKey, finishedAt);
     return {
       slot,
       ok: false,
-      latencyMs: Math.max(1, Date.now() - startedAt),
+      latencyMs: Math.max(1, finishedAt - startedAt),
       message: formatFriendlyGeminiError(err, slot, isUserKey, includeInternalSlot),
       checkedAt,
     };
@@ -452,6 +461,7 @@ async function runPacedGeminiStep<T>(
     preferredKey?: string | null;
     advanceCursorOnSuccess?: boolean;
     skipCooldownOnFail?: boolean;
+    skipSingleKeyRetry?: boolean;
     userGeminiKey?: string | null;
   }
 ): Promise<{
@@ -594,6 +604,7 @@ async function runPacedGeminiStep<T>(
 
       // If only 1 key is available and it hit a transient rate-limit/503 error, do one calm paced retry
       if (
+        !options?.skipSingleKeyRetry &&
         failover &&
         cooldownMs > 0 &&
         cooldownMs !== AUTH_ERROR_COOLDOWN_MS &&
@@ -848,6 +859,10 @@ const TRUSTED_AUTHORITY_DOMAINS = [
   'barrons.com',
   'finance.yahoo.com',
   'news.yahoo.com',
+  'nbcnews.com',
+  'cbsnews.com',
+  'abcnews.go.com',
+  'foxbusiness.com',
   // Technology, AI, cybersecurity & official tech blogs
   'techcrunch.com',
   'theverge.com',
@@ -870,6 +885,13 @@ const TRUSTED_AUTHORITY_DOMAINS = [
   'darkreading.com',
   'tomshardware.com',
   'gsmarena.com',
+  'coindesk.com',
+  'cointelegraph.com',
+  'decrypt.co',
+  'electrek.co',
+  'insideevs.com',
+  'searchengineland.com',
+  'searchenginejournal.com',
   'github.blog',
   'blog.google',
   'deepmind.google',
@@ -920,6 +942,10 @@ const TRUSTED_AUTHORITY_DOMAINS = [
   'billboard.com',
   'rollingstone.com',
   'ign.com',
+  'polygon.com',
+  'eurogamer.net',
+  'gamespot.com',
+  'retaildive.com',
   'prnewswire.com',
   'businesswire.com',
   'globenewswire.com',
@@ -1192,12 +1218,12 @@ export async function researchAndGenerateBundle(params: {
     const customInstruction = params.customInstruction?.trim() || '';
     const avoidList = (params.avoidTopics ?? []).slice(0, 20);
     const userGeminiKey = params.userGeminiKey?.trim() || null;
-    const sourceContext = params.sourceContext ?? null;
+    let activeSourceContext: ExtractedSourceContext | null = params.sourceContext ?? null;
     const requireTrustedVerification = Boolean(params.requireTrustedVerification);
     const allowedHosts = params.allowedSourceHost?.trim() ? [params.allowedSourceHost.trim()] : [];
 
-    if (requireTrustedVerification && sourceContext) {
-      const feedAudit = filterAndAssessSources(sourceContext.relatedSources ?? [], {
+    if (requireTrustedVerification && activeSourceContext) {
+      const feedAudit = filterAndAssessSources(activeSourceContext.relatedSources ?? [], {
         trustedOnly: true,
         allowedHosts,
       });
@@ -1221,15 +1247,18 @@ export async function researchAndGenerateBundle(params: {
       ? `\nSTRICT SOURCE & VERIFICATION MANDATE:\n- Collect facts ONLY from reputable, established news agencies (Reuters, AP, BBC, Bloomberg, FT, WSJ, NYT, Al Jazeera, TechCrunch, Nature, official newsrooms), government/institutional portals (.gov, .edu, WHO, UN, NASA), or peer-reviewed publications.\n- NEVER rely on Reddit, Quora, unverified personal blogs, Medium/Substack rumors, social media gossip, clickbait tabloids, or satire sites.\n- Cross-verify dates, names, and numbers; omit any unconfirmed claim rather than guessing.`
       : '';
 
-    const sourceBlock = sourceContext
-      ? `\nPrimary Source ${sourceContext.feedType === 'rss' ? 'RSS/Atom Feed' : 'Web Article'} (${sourceContext.url}):\n${sourceContext.summary}\n\nBase the factual briefing primarily on this source material${customTopic ? ` with special focus on "${customTopic}"` : ''}.`
-      : '';
-
-    const researchPrompt = sourceContext
-      ? `Synthesize a concise, accurate editorial briefing (250-400 words) from the provided ${sourceContext.feedType === 'rss' ? 'RSS feed stories' : 'source article'} within the "${niche}" category.${customTopic ? ` Focus Angle: "${customTopic}".` : ''}${avoidPrompt}${instructionFocus}${trustedDirective}${sourceBlock}\n\nState the exact headline/topic first, followed by verified facts, dates, key figures, attributed sources, and why it matters.`
-      : customTopic
-        ? `Research the latest real-time news, verified facts, key developments, dates, and public context about: "${customTopic}" within the "${niche}" category.${avoidPrompt}${instructionFocus}${trustedDirective}\n\nProvide a concise, well-organized factual briefing (250-400 words) with key statistics, attributed reputable sources, and why this matters right now.`
-        : `Discover the single most important, fresh breaking story or trending development happening right now in the "${niche}" niche.${avoidPrompt}${instructionFocus}${trustedDirective}\n\nFirst state the exact specific headline/topic you selected, then provide a concise factual briefing (250-400 words) with verified facts, timelines, attributed reputable media/official sources, and context.`;
+    const buildResearchPrompt = (ctx: ExtractedSourceContext | null): string => {
+      const sourceBlock = ctx
+        ? `\nPrimary Source ${ctx.feedType === 'rss' ? 'RSS/Atom Feed' : 'Web Article'} (${ctx.url}):\n${ctx.summary}\n\nExtract verified facts primarily from this source material${customTopic ? ` with special focus on "${customTopic}"` : ''}.`
+        : '';
+      if (ctx) {
+        return `Select the single strongest fresh story from the provided ${ctx.feedType === 'rss' ? 'RSS feed stories' : 'source article'} within the "${niche}" category and produce an original, professional editorial research brief (280-420 words).${customTopic ? ` Focus Angle: "${customTopic}".` : ''}${avoidPrompt}${instructionFocus}${trustedDirective}${sourceBlock}\n\nEDITORIAL REWRITE RULE:\n- Do NOT copy the source headline or source sentences verbatim.\n- Reframe the topic with a fresh, clear, professional editorial angle while keeping every fact, date, figure, entity, and source attribution 100% accurate.\n- Organize the brief clearly: Reframed Topic Angle, Verified Key Facts & Figures, Broader Industry/Public Context, and Attributed Sources.`;
+      }
+      if (customTopic) {
+        return `Research the latest real-time news, verified facts, key developments, dates, and public context about: "${customTopic}" within the "${niche}" category.${avoidPrompt}${instructionFocus}${trustedDirective}\n\nProvide a concise, well-organized, originally written factual briefing (280-420 words) with key statistics, attributed reputable sources, and why this matters right now.`;
+      }
+      return `Discover the single most important, fresh breaking story or trending development happening right now in the "${niche}" niche.${avoidPrompt}${instructionFocus}${trustedDirective}\n\nFirst state a clear, freshly framed editorial topic headline (without copying any source headline verbatim), then provide a concise originally written factual briefing (280-420 words) with verified facts, timelines, attributed reputable media/official sources, and broader context.`;
+    };
 
     const allFailoverNotes: string[] = [];
 
@@ -1242,8 +1271,7 @@ export async function researchAndGenerateBundle(params: {
         : 'Step 1/5 · Researching topic & live news...',
     });
 
-    // Workflow Step 1: Real-Time Google Search Grounding (skips directly to standard briefing ONLY when trusted verification isn't required or a verified RSS feed is supplied)
-    let step1: {
+    type Step1Output = {
       result: { text: string; sources: GroundingSource[] };
       activeSlot: number;
       usedUserKey: boolean;
@@ -1253,6 +1281,7 @@ export async function researchAndGenerateBundle(params: {
       failoverNotes: string[];
     };
 
+    let step1: Step1Output | null = null;
     const serverKeys = getConfiguredGeminiKeys();
     const initialQueue = buildOrderedCandidateQueue(serverKeys, userGeminiKey);
     const hasSearchReadyKey = initialQueue.some(
@@ -1261,39 +1290,24 @@ export async function researchAndGenerateBundle(params: {
     );
     const searchOnCooldown = initialQueue.length > 0 && !hasSearchReadyKey;
 
-    if (searchOnCooldown) {
-      if (requireTrustedVerification && !sourceContext) {
-        throw new Error(
-          'Live trusted-source web search is temporarily cooling down; skipped auto-publish to prevent unverified or fake content.'
-        );
-      }
-
-      allFailoverNotes.push(
-        sourceContext
-          ? 'Step 1/2: Summarizing verified feed content while live web search cools down.'
-          : 'Step 1/2: Using standard AI research briefing while live web search cools down.'
-      );
+    if (activeSourceContext) {
+      // Source URL or RSS feed already provided — skip Google Search Grounding to preserve Free-Tier quota
       params.onProgress?.({
         stage: 'research',
         stepIndex: 1,
         percent: 28,
-        label: sourceContext
-          ? 'Step 1/5 · Synthesizing verified source feed...'
-          : 'Step 1/5 · Running standard AI briefing...',
-        detail: sourceContext
-          ? 'Using verified RSS/article content.'
-          : 'Using standard research briefing while web search cools down.',
+        label: 'Step 1/5 · Synthesizing verified source feed...',
+        detail: `Using ${activeSourceContext.feedType === 'rss' ? 'RSS/Atom feed' : 'source article'} directly.`,
       });
       step1 = await runPacedGeminiStep(
-        'Step 1/2 (Standard Research Briefing)',
+        'Step 1/2 (Source-Grounded Briefing)',
         async (ai, _slot, modelName) => {
           const res = await ai.models.generateContent({
             model: modelName,
-            contents: researchPrompt,
+            contents: buildResearchPrompt(activeSourceContext),
             config: {
-              systemInstruction: sourceContext
-                ? 'You are a strict fact-checking editor. Summarize ONLY facts explicitly present in the provided source feed/article. Never invent external statistics, quotes, or claims.'
-                : 'You are a knowledgeable editorial researcher. Write a well-structured, accurate, concrete briefing on the topic.',
+              systemInstruction:
+                'You are a senior newsroom fact-checking editor. Synthesize verified facts ONLY from the provided source feed/article—never invent statistics, quotes, or claims—and ALWAYS paraphrase and reframe them in fresh, polished, original editorial prose rather than copying source headlines or sentences verbatim.',
               ...(modelName === PRIMARY_GEMINI_MODEL
                 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                 : {}),
@@ -1308,107 +1322,188 @@ export async function researchAndGenerateBundle(params: {
         { advanceCursorOnSuccess: false, userGeminiKey }
       );
     } else {
-      try {
-        step1 = await runPacedGeminiStep(
-          'Step 1/2 (News Research + Search Grounding)',
-          async (ai, _slot, modelName) => {
-            const res = await ai.models.generateContent({
-              model: modelName,
-              contents: researchPrompt,
-              config: {
-                systemInstruction: requireTrustedVerification
-                  ? 'You are a senior fact-checking investigative journalist. Ground every claim strictly in reputable mainstream news agencies, official government/institutional websites (.gov/.edu/.org), or primary company announcements returned by Google Search. Reject blogs, forums, rumors, and satire.'
-                  : 'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
-                ...(modelName === PRIMARY_GEMINI_MODEL
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : {}),
-                tools: [{ googleSearch: {} }],
-              },
-            });
-            const text = (res.text ?? '').trim();
-            if (!text) {
-              throw new Error('AI Search Grounding returned an empty research briefing.');
+      let needsLiveRssFallback = searchOnCooldown;
+      let justProbedSearch = false;
+      let groundingErr: unknown = null;
+
+      if (!searchOnCooldown) {
+        try {
+          const searchAttempt = await runPacedGeminiStep(
+            'Step 1/2 (News Research + Search Grounding)',
+            async (ai, _slot, modelName) => {
+              const res = await ai.models.generateContent({
+                model: modelName,
+                contents: buildResearchPrompt(null),
+                config: {
+                  systemInstruction: requireTrustedVerification
+                    ? 'You are a senior fact-checking investigative journalist. Ground every claim strictly in reputable mainstream news agencies, official government/institutional websites (.gov/.edu/.org), or primary company announcements returned by Google Search. Reject blogs, forums, rumors, and satire.'
+                    : 'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
+                  ...(modelName === PRIMARY_GEMINI_MODEL
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                  tools: [{ googleSearch: {} }],
+                },
+              });
+              const text = (res.text ?? '').trim();
+              if (!text) {
+                throw new Error('AI Search Grounding returned an empty research briefing.');
+              }
+              return { text, sources: extractGroundingSources(res) };
+            },
+            {
+              models: [PRIMARY_GEMINI_MODEL],
+              advanceCursorOnSuccess: false,
+              skipCooldownOnFail: true,
+              skipSingleKeyRetry: true,
+              userGeminiKey,
             }
-            return { text, sources: extractGroundingSources(res) };
-          },
-          {
-            models: [...FALLBACK_GEMINI_MODELS],
-            advanceCursorOnSuccess: false,
-            skipCooldownOnFail: true,
-            userGeminiKey,
-          }
-        );
-      } catch (groundingErr) {
-        const { failover, cooldownMs } = classifyKeyError(groundingErr);
-        if (!failover) throw groundingErr;
-
-        if (cooldownMs > 0) {
-          const until = Date.now() + SEARCH_GROUNDING_COOLDOWN_MS;
-          for (const candidate of initialQueue) {
-            geminiState.searchGroundingCooldownByKey?.set(candidate.key, until);
-          }
-        }
-
-        if (requireTrustedVerification && !sourceContext) {
-          if (groundingErr instanceof GeminiStepError && groundingErr.userKeyError) {
-            throw new Error(
-              `${groundingErr.userKeyError} Trusted sources & fact-check mode requires live Google Search Grounding.`
-            );
-          }
-          throw new Error(
-            'Live trusted-source web verification is temporarily unavailable; skipped auto-publish to avoid unverified or fake content.'
           );
-        }
 
-        allFailoverNotes.push(
-          sourceContext
-            ? 'Step 1/2: Live web search is temporarily unavailable; grounding strictly on verified source feed.'
-            : 'Step 1/2: Live web search is temporarily unavailable; continuing with standard AI research briefing.'
-        );
+          const searchAudit = filterAndAssessSources(searchAttempt.result.sources, {
+            trustedOnly: requireTrustedVerification,
+            allowedHosts,
+          });
+          if (requireTrustedVerification && searchAudit.trustedSources.length === 0) {
+            justProbedSearch = true;
+            needsLiveRssFallback = true;
+          } else {
+            step1 = searchAttempt;
+          }
+        } catch (err) {
+          groundingErr = err;
+          const { failover, cooldownMs } = classifyKeyError(err);
+          if (!failover || cooldownMs === AUTH_ERROR_COOLDOWN_MS) {
+            throw err;
+          }
+
+          justProbedSearch = true;
+          needsLiveRssFallback = true;
+          if (cooldownMs > 0) {
+            const until = Date.now() + SEARCH_GROUNDING_COOLDOWN_MS;
+            for (const candidate of initialQueue) {
+              geminiState.searchGroundingCooldownByKey?.set(candidate.key, until);
+            }
+          }
+        }
+      }
+
+      if (!step1 && needsLiveRssFallback) {
         params.onProgress?.({
           stage: 'research',
           stepIndex: 1,
-          percent: 28,
-          label: sourceContext
-            ? 'Step 1/5 · Grounding strictly on verified source feed...'
-            : 'Step 1/5 · Running standard AI briefing...',
-          detail: sourceContext
-            ? 'Using provided source feed only.'
-            : 'Switched to standard research briefing.',
+          percent: 25,
+          label: 'Step 1/5 · Fetching live trusted news feeds...',
+          detail: searchOnCooldown
+            ? 'Using Free-Tier friendly live news RSS discovery.'
+            : 'Google Search Grounding rate-limited; switching to live trusted news feeds.',
         });
-        await sleep(GEMINI_GLOBAL_GAP_MS);
 
-        step1 = await runPacedGeminiStep(
-          'Step 1/2 (Standard Research Briefing)',
-          async (ai, _slot, modelName) => {
-            const res = await ai.models.generateContent({
-              model: modelName,
-              contents: researchPrompt,
-              config: {
-                systemInstruction: sourceContext
-                  ? 'You are a strict fact-checking editor. Summarize ONLY facts explicitly present in the provided source feed/article. Never invent external statistics, quotes, or claims.'
-                  : 'You are a knowledgeable editorial researcher. Write a well-structured, accurate, concrete briefing on the topic.',
-                ...(modelName === PRIMARY_GEMINI_MODEL
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : {}),
-              },
-            });
-            const text = (res.text ?? '').trim();
-            if (!text) {
-              throw new Error('Gemini returned an empty research briefing.');
+        const liveNewsContext = await fetchLiveNewsFallbackContext({
+          niche,
+          topic: customTopic || undefined,
+          avoidTopics: avoidList,
+          trustedOnly: requireTrustedVerification,
+          isBlockedSource: isSourceBlocked,
+          isTrustedSource: (s) => isSourceTrusted(s, allowedHosts),
+        });
+
+        if (justProbedSearch) {
+          await sleep(GEMINI_INTER_STEP_GAP_MS);
+        }
+
+        if (liveNewsContext && liveNewsContext.relatedSources.length > 0) {
+          activeSourceContext = liveNewsContext;
+          allFailoverNotes.push(
+            'Step 1/2: Switched to live trusted news RSS feeds automatically (Google Search Grounding quota/limit bypassed for Free-Tier compatibility).'
+          );
+          params.onProgress?.({
+            stage: 'research',
+            stepIndex: 1,
+            percent: 32,
+            label: 'Step 1/5 · Analyzing live trusted news stories...',
+            detail: `Loaded ${liveNewsContext.relatedSources.length} verified news source(s).`,
+          });
+
+          step1 = await runPacedGeminiStep(
+            'Step 1/2 (Live Trusted News Briefing)',
+            async (ai, _slot, modelName) => {
+              const res = await ai.models.generateContent({
+                model: modelName,
+                contents: buildResearchPrompt(activeSourceContext),
+                config: {
+                  systemInstruction:
+                    'You are a senior newsroom fact-checking editor. Extract ONLY verified facts, names, dates, and developments from the provided live trusted news stories—never invent unsupported statistics or external claims—and ALWAYS rewrite and reframe the story in crisp, original editorial prose instead of copying source headlines or sentences verbatim.',
+                  ...(modelName === PRIMARY_GEMINI_MODEL
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                },
+              });
+              const text = (res.text ?? '').trim();
+              if (!text) {
+                throw new Error('Gemini returned an empty research briefing.');
+              }
+              return { text, sources: [] };
+            },
+            { advanceCursorOnSuccess: false, userGeminiKey }
+          );
+        } else {
+          if (requireTrustedVerification) {
+            if (groundingErr instanceof GeminiStepError && groundingErr.userKeyError) {
+              throw new Error(
+                `${groundingErr.userKeyError} Live trusted news fallback feeds also returned no matching trusted sources for this topic.`
+              );
             }
-            return { text, sources: [] };
-          },
-          { advanceCursorOnSuccess: false, userGeminiKey }
-        );
+            throw new Error(
+              'Live trusted news feeds and Google Search Grounding did not return verifiable trusted sources right now; skipped auto-publish to prevent unverified content.'
+            );
+          }
+
+          allFailoverNotes.push(
+            'Step 1/2: Live web search is temporarily unavailable; continuing with standard AI research briefing.'
+          );
+          params.onProgress?.({
+            stage: 'research',
+            stepIndex: 1,
+            percent: 28,
+            label: 'Step 1/5 · Running standard AI briefing...',
+            detail: 'Switched to standard research briefing.',
+          });
+
+          step1 = await runPacedGeminiStep(
+            'Step 1/2 (Standard Research Briefing)',
+            async (ai, _slot, modelName) => {
+              const res = await ai.models.generateContent({
+                model: modelName,
+                contents: buildResearchPrompt(null),
+                config: {
+                  systemInstruction:
+                    'You are a knowledgeable editorial researcher. Write a well-structured, accurate, concrete briefing on the topic.',
+                  ...(modelName === PRIMARY_GEMINI_MODEL
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                },
+              });
+              const text = (res.text ?? '').trim();
+              if (!text) {
+                throw new Error('Gemini returned an empty research briefing.');
+              }
+              return { text, sources: [] };
+            },
+            { advanceCursorOnSuccess: false, userGeminiKey }
+          );
+        }
       }
+    }
+
+    if (!step1) {
+      throw new Error('Unable to complete Step 1 research briefing.');
     }
 
     allFailoverNotes.push(...step1.failoverNotes);
     const { text: researchText, sources: groundedSources } = step1.result;
     const rawCombinedSources: GroundingSource[] = [];
     const seenSourceUris = new Set<string>();
-    for (const s of [...(sourceContext?.relatedSources ?? []), ...groundedSources]) {
+    for (const s of [...(activeSourceContext?.relatedSources ?? []), ...groundedSources]) {
       if (s?.uri && !seenSourceUris.has(s.uri)) {
         seenSourceUris.add(s.uri);
         rawCombinedSources.push(s);
@@ -1458,13 +1553,14 @@ export async function researchAndGenerateBundle(params: {
 - Stay faithful to the research briefing and do not invent statistics or quotes. Set "factCheckPassed": true if grounded in factual context, or false if the briefing describes satire/hoax/unverified rumor, and note it in "factCheckNote".`;
 
     const hookEditorialMandate = `
-SCROLL-STOPPING HOOK & HEADLINE MANDATE (Critical for Audience Retention):
-- Treat the headline and the very first 1-2 lines of every post like the opening 3 seconds of a viral hook video: immediately capture attention so readers cannot scroll past.
-- Use high-impact, curiosity-driven, breaking-news, or striking-contrast framing rooted strictly in verified facts (e.g., surprising scale, urgent shift, unexpected consequence, or "what just changed and why it matters now").
-- NEVER start any headline, article opening, or social post with dull, generic filler (avoid bland openings like "In recent news...", "Today we look at...", or flat encyclopedic summaries).
-- Keep every hook 100% truthful to the verified research briefing — compelling and dramatic, never fabricated clickbait.`;
+ORIGINAL EDITORIAL REWRITE & PROFESSIONAL PRESENTATION MANDATE (Critical):
+- NEVER republish or copy-paste any source headline, lead paragraph, or sentence wording verbatim. Completely rewrite and transform the story into fresh, authoritative, publication-grade journalism while preserving 100% factual accuracy.
+- Craft an original, engaging, professional headline ("seoTitle" and "chosenTopic") that highlights what changed and why it matters—do NOT mirror the original source title word-for-word.
+- Open every article and social post with a compelling, clear, reader-friendly hook rooted strictly in verified facts—avoid generic filler openings ("In recent news...", "Today we look at...") AND avoid cheap/spammy clickbait.
+- Write "bloggerArticleText" like a polished editorial feature: smooth transitions, crisp analytical subheadings ("## What Changed", "## Key Context & Impact", "## Looking Ahead" tailored to the story), clear takeaways, and natural attribution to reputable sources.
+- Tailor each social channel uniquely (executive insight for LinkedIn, sharp takeaway for X, discussion-driven framing for Facebook, clean structured news brief for Telegram, storytelling for Instagram) so the posts feel thoughtfully curated rather than copy-pasted.`;
 
-    const combinedPrompt = `Based strictly on the verified research briefing below, verify factual integrity and write BOTH the core SEO blog article/metadata AND tailored social media posts for every channel in one JSON payload.
+    const combinedPrompt = `Based strictly on the verified facts in the research briefing below, verify factual integrity and produce a freshly rewritten, professional SEO blog article/metadata AND uniquely tailored social media posts for every channel in one JSON payload.
 
 Niche: ${niche}
 Requested Topic: ${customTopic || 'Trending story discovered in briefing'}
@@ -1479,25 +1575,25 @@ ${researchText}
 Output requirements:
 1. factCheckPassed: Boolean indicating whether every claim is factually grounded in reputable sources (false if rumor, satire, hoax, or unsupported).
 2. factCheckNote: Short 1-sentence verification note summarizing source backing or why verification failed.
-3. chosenTopic: A crisp, punchy 5-12 word attention-grabbing headline summarizing the story.
-4. seoTitle: Irresistible, scroll-stopping SEO headline (50-65 characters) with breaking-news urgency, clear stakes, or sharp curiosity hook.
-5. seoSlug: URL-safe lowercase hyphenated slug.
-6. metaDescription: Curiosity-sparking SEO meta description (135-158 characters) that makes readers want to click immediately.
-7. bloggerArticleText: Detailed, well-structured, SEO-friendly long-form article (480-720 words) written in clean paragraphs with engaging, curiosity-driven section headings prefixed by "## ". The VERY FIRST paragraph must open with a magnetic 1-2 sentence hook (striking verified fact, urgent shift, or compelling tension) that locks the reader in before unpacking the full story. Do NOT include raw HTML tags.
+3. chosenTopic: A freshly worded, crisp, professional 5-12 word editorial topic headline (never copied verbatim from source titles).
+4. seoTitle: Polished, engaging, freshly rewritten SEO headline (50-65 characters) with clear stakes and authority.
+5. seoSlug: URL-safe lowercase hyphenated slug matching your new seoTitle.
+6. metaDescription: Original, compelling SEO meta description (135-158 characters) summarizing the core impact for readers.
+7. bloggerArticleText: Polished, originally written, well-structured, SEO-friendly long-form article (500-750 words) in clean paragraphs with descriptive editorial section headings prefixed by "## ". Open with an engaging 1-2 sentence hook highlighting why this development matters, explain the verified facts clearly in your own authoritative voice, add useful context/implications, and end with a thoughtful conclusion. Do NOT copy source sentences verbatim and do NOT include raw HTML tags.
 8. bloggerTags: 4-6 concise topical tags without commas.
-9. researchSummary: 2-3 sentence high-impact executive summary highlighting the biggest shift and why it matters right now.
+9. researchSummary: 2-3 sentence original executive brief highlighting the core shift and real-world significance.
 10. imagePrompt: Detailed visual description (20-35 words) for an editorial cover image without overlaid text.
 11. imageSearchQuery: 2-4 concise English photography keywords (no punctuation or quotes, e.g. "solar panel farm sunset") for finding a real copyright-free photo.
-12. blueskyPost: Starts on line 1 with a short, punchy hook headline, followed by a sharp takeaway strictly <= 290 characters including 2 relevant hashtags.
-13. facebookPost: Starts on line 1 with a bold, thumb-stopping hook headline, then a line break and a conversational, high-engagement Facebook Page post (110-200 words) with key insights and a discussion question.
-14. instagramCaption: Starts on line 1 with an immediate scroll-stopping hook line, then a line break and engaging storytelling (85-160 words) with 5-8 relevant hashtags at the bottom.
-15. xPost: Opens with a punchy breaking/hook headline strictly <= 270 characters with 1-2 hashtags.
-16. xThread: Array of 3 connected thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3 — tweet 1/3 MUST be a magnetic hook that compels readers to open the thread.
-17. linkedinPost: Starts on line 1 with a bold, attention-grabbing industry hook headline, then a line break and thoughtful professional analysis (110-180 words) highlighting key takeaways.
-18. threadsPost: Starts with an instant conversation-sparking hook line strictly <= 460 characters.
-19. mastodonPost: Starts with a sharp, attention-grabbing headline/hook line strictly <= 460 characters with 2-3 relevant hashtags.
-20. telegramPost: Formatted Telegram channel news broadcast starting with a bold breaking-style headline on line 1 + 2-3 concise takeaway lines + key context (250-700 characters).
-21. socialTeaser: 1-2 high-retention hook sentences (110-180 characters) packed with curiosity and stakes to pull readers straight into the full blog article.`;
+12. blueskyPost: Freshly written, starts on line 1 with an original punchy headline, followed by a sharp takeaway strictly <= 290 characters including 2 relevant hashtags.
+13. facebookPost: Freshly written, starts on line 1 with an engaging editorial headline, then a line break and a polished, conversational Facebook Page post (110-200 words) with key insights and a thoughtful question.
+14. instagramCaption: Freshly written, starts on line 1 with an engaging hook line, then a line break and clean visual storytelling (85-160 words) with 5-8 relevant hashtags at the bottom.
+15. xPost: Freshly worded breaking insight strictly <= 270 characters with 1-2 hashtags (never copy the original source headline verbatim).
+16. xThread: Array of 3 connected, originally written thread posts, each strictly <= 270 characters, numbered 1/3, 2/3, 3/3 — tweet 1/3 opens with a strong analytical hook.
+17. linkedinPost: Freshly written, starts on line 1 with a sharp industry-focused headline, then a line break and thoughtful executive commentary (110-180 words) highlighting strategic takeaways.
+18. threadsPost: Freshly written, starts with an instant conversation-sparking hook line strictly <= 460 characters.
+19. mastodonPost: Freshly written, starts with a crisp, informative headline/hook line strictly <= 460 characters with 2-3 relevant hashtags.
+20. telegramPost: Formatted Telegram channel news brief starting with an originally rewritten headline on line 1 + 2-3 concise bullet/takeaway lines + key context (250-700 characters).
+21. socialTeaser: 1-2 original, polished hook sentences (110-180 characters) summarizing the key angle to invite readers to read the full blog article.`;
 
     const step2 = await runPacedGeminiStep(
       'Step 2/2 (Article, SEO & Social Pack)',
@@ -1507,7 +1603,7 @@ Output requirements:
           contents: combinedPrompt,
           config: {
             systemInstruction:
-              'You are a senior viral digital editor, fact-checker, SEO writer, and social media strategist. Every headline and opening line must immediately hook the audience like the first 3 seconds of an engaging video—vivid, urgent, and scroll-stopping—while remaining 100% grounded in verified facts. Follow character limits strictly, obey any custom user instructions for tone/language, never fabricate facts, and set factCheckPassed=false if claims are unverified or dubious.',
+              'You are a senior managing editor, fact-checker, SEO strategist, and social media editor. Transform source briefings into 100% original, polished, professional journalism—NEVER copy-paste source headlines or source phrasing verbatim. Keep every headline engaging and publication-worthy, stay 100% faithful to verified facts, follow character limits strictly, obey any custom user instructions for tone/language, and set factCheckPassed=false if claims are unverified or dubious.',
             ...(modelName === PRIMARY_GEMINI_MODEL
               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
               : {}),
@@ -1595,9 +1691,9 @@ Output requirements:
     }
 
     const chosenTopic = (
-      customTopic ||
       draft.chosenTopic ||
       draft.seoTitle ||
+      customTopic ||
       niche
     ).slice(0, 140);
 

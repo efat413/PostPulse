@@ -559,7 +559,7 @@ export function SchedulesView({
             New 24-Hour Automated Daily Rule
           </h2>
           <p className="text-sm text-slate-500 mt-0.5 break-words">
-            Automatically discovers fresh non-duplicate trending sub-topics via Google Search Grounding and dispatches with account failover on an even 24-hour cadence.
+            Automatically discovers fresh non-duplicate trending stories via Google Search Grounding (or live trusted news feeds on Free-Tier keys) and dispatches with account failover on an even 24-hour cadence.
           </p>
         </div>
 

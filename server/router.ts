@@ -1930,6 +1930,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const rawSourceUrl =
         typeof body.sourceUrl === 'string' ? body.sourceUrl.trim().slice(0, 2048) : '';
       const autoAttachFreeImage = body.autoAttachFreeImage !== false;
+      const trustedSourcesOnly = body.trustedSourcesOnly !== false;
 
       if (!niche) {
         return jsonResponse({ error: 'Please select a niche or category.' }, 400);
@@ -1945,7 +1946,13 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       let sourceContext: ExtractedSourceContext | null = null;
+      let allowedSourceHost: string | null = null;
       if (rawSourceUrl) {
+        try {
+          allowedSourceHost = new URL(rawSourceUrl).hostname;
+        } catch {
+          allowedSourceHost = null;
+        }
         try {
           sourceContext = await fetchSourceFromUrl(rawSourceUrl);
         } catch (err) {
@@ -1992,6 +1999,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           avoidTopics: topic || sourceContext ? [] : recentUserTopics,
           userGeminiKey: decryptedUserKey,
           sourceContext,
+          requireTrustedVerification: trustedSourcesOnly,
+          allowedSourceHost,
         });
 
         const nowIso = new Date().toISOString();

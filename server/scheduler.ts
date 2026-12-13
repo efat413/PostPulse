@@ -17,7 +17,11 @@ import {
   publishWithFailover,
   sortPlatformsBlogFirst,
 } from './publishers.ts';
-import { fetchSourceFromUrl, type ExtractedSourceContext } from './sourceFetch.ts';
+import {
+  fetchSourceFromUrl,
+  normalizeTopicForDedupe,
+  type ExtractedSourceContext,
+} from './sourceFetch.ts';
 import { appendLog, refreshDbFromD1, saveDb } from './store.ts';
 
 const FINISHED_PROGRESS_TTL_MS = 90_000;
@@ -149,13 +153,6 @@ export function computeNextRunAt(
   const intervalMs = Math.round((24 / Math.max(1, schedule.postsPerDay)) * 3600 * 1000);
   const candidateMs = fromMs + intervalMs;
   return findNextWindowOpeningIso(schedule, candidateMs);
-}
-
-function normalizeTopicForDedupe(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9\p{L}]+/gu, ' ')
-    .trim();
 }
 
 function filterFreshRssSourceContext(
