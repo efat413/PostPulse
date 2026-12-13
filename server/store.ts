@@ -12,6 +12,7 @@ import { isCloudflareWorkerRuntime } from './env.ts';
 import {
   d1Batch,
   d1Query,
+  d1QueryMulti,
   ensureD1Schema,
   getD1StatusSnapshot,
   isD1Configured,
@@ -247,7 +248,7 @@ let writeChain: Promise<void> = Promise.resolve();
 let inflightHydration: Promise<DatabaseSchema> | null = null;
 let memoryDb: DatabaseSchema | null = null;
 let recentReadSnapshot: { db: DatabaseSchema; hydratedAt: number } | null = null;
-const RECENT_READ_TTL_MS = 1500;
+const RECENT_READ_TTL_MS = 3000;
 
 function getMemoryDb(): DatabaseSchema {
   if (!memoryDb) {
@@ -401,130 +402,55 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
   requireD1ConfiguredOrThrow();
   await ensureD1Schema();
 
-  const [usersRes, adminRes, connRes, userKeysRes, postsRes, schedRes, logsRes, cfgRes, resetsRes] = await Promise.all([
-    d1Query<{
-      id: string;
-      email: string;
-      display_name: string;
-      password_hash: string | null;
-      role: string;
-      approval_status: string;
-      is_guest: number;
-      created_at: string;
-    }>(
-      'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC'
-    ),
-    d1Query<{
-      id: string;
-      email: string;
-      password_hash: string;
-      claimed_at: string;
-    }>('SELECT id, email, password_hash, claimed_at FROM admin_credentials WHERE id = ? LIMIT 1', [
-      'primary',
-    ]),
-    d1Query<{
-      id: string;
-      user_id: string;
-      platform: string;
-      account_label: string;
-      priority: number;
-      enabled: number;
-      encrypted_credentials_json: string;
-      masked_hint: string;
-      metadata_json: string;
-      updated_at: string;
-    }>(
-      'SELECT id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at FROM connections ORDER BY platform ASC, priority ASC'
-    ),
-    d1Query<{
-      user_id: string;
-      encrypted_key_json: string;
-      masked_hint: string;
-      updated_at: string;
-    }>(
-      'SELECT user_id, encrypted_key_json, masked_hint, updated_at FROM user_gemini_keys'
-    ),
-    d1Query<{
-      id: string;
-      user_id: string;
-      topic: string;
-      niche: string;
-      custom_instruction: string | null;
-      status: string;
-      source_mode: string;
-      schedule_id: string | null;
-      sources_json: string;
-      content_json: string;
-      publish_results_json: string;
-      created_at: string;
-      updated_at: string;
-    }>(
-      'SELECT id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at FROM posts ORDER BY created_at DESC LIMIT 300'
-    ),
-    d1Query<{
-      id: string;
-      user_id: string;
-      name: string;
-      niche: string;
-      custom_keywords: string;
-      rss_feed_url: string | null;
-      custom_instruction: string | null;
-      posts_per_day: number;
-      target_platforms_json: string;
-      all_connected_platforms: number;
-      publish_blog_first: number;
-      append_utm_tracking: number;
-      auto_attach_free_image: number;
-      trusted_sources_only: number | null;
-      smart_link_url: string | null;
-      smart_link_text: string | null;
-      timezone: string | null;
-      active_start_hour: number | null;
-      active_end_hour: number | null;
-      active: number;
-      last_run_at: string | null;
-      next_run_at: string;
-      recent_topics_json: string;
-      total_runs: number;
-      created_at: string;
-    }>(
-      'SELECT id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, trusted_sources_only, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC'
-    ),
-    d1Query<{
-      id: string;
-      user_id: string;
-      type: string;
-      platform: string;
-      post_id: string | null;
-      schedule_id: string | null;
-      status: string;
-      message: string;
-      http_status: number | null;
-      rate_limit_remaining: number | null;
-      rate_limit_reset_at: string | null;
-      created_at: string;
-    }>(
-      'SELECT id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at FROM logs ORDER BY created_at DESC LIMIT 500'
-    ),
-    d1Query<{
-      id: string;
-      config_json: string;
-      updated_at: string;
-    }>('SELECT id, config_json, updated_at FROM site_config WHERE id = ? LIMIT 1', ['default']),
-    d1Query<{
-      id: string;
-      user_id: string;
-      email: string;
-      code_hash: string;
-      token_hash: string;
-      expires_at: string;
-      attempts: number;
-      used_at: string | null;
-      created_at: string;
-    }>(
-      'SELECT id, user_id, email, code_hash, token_hash, expires_at, attempts, used_at, created_at FROM password_resets ORDER BY created_at DESC LIMIT 200'
-    ),
-  ]);
+  const [usersRes, adminRes, connRes, userKeysRes, postsRes, schedRes, logsRes, cfgRes, resetsRes] =
+    (await d1QueryMulti([
+      {
+        sql: 'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC',
+        params: [],
+      },
+      {
+        sql: "SELECT id, email, password_hash, claimed_at FROM admin_credentials WHERE id = 'primary' LIMIT 1",
+        params: [],
+      },
+      {
+        sql: 'SELECT id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at FROM connections ORDER BY platform ASC, priority ASC',
+        params: [],
+      },
+      {
+        sql: 'SELECT user_id, encrypted_key_json, masked_hint, updated_at FROM user_gemini_keys',
+        params: [],
+      },
+      {
+        sql: 'SELECT id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at FROM posts ORDER BY created_at DESC LIMIT 300',
+        params: [],
+      },
+      {
+        sql: 'SELECT id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, trusted_sources_only, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC',
+        params: [],
+      },
+      {
+        sql: 'SELECT id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at FROM logs ORDER BY created_at DESC LIMIT 500',
+        params: [],
+      },
+      {
+        sql: "SELECT id, config_json, updated_at FROM site_config WHERE id = 'default' LIMIT 1",
+        params: [],
+      },
+      {
+        sql: 'SELECT id, user_id, email, code_hash, token_hash, expires_at, attempts, used_at, created_at FROM password_resets ORDER BY created_at DESC LIMIT 200',
+        params: [],
+      },
+    ])) as unknown as [
+      { results: Array<{ id: string; email: string; display_name: string; password_hash: string | null; role: string; approval_status: string; is_guest: number; created_at: string }> },
+      { results: Array<{ id: string; email: string; password_hash: string; claimed_at: string }> },
+      { results: Array<{ id: string; user_id: string; platform: string; account_label: string; priority: number; enabled: number; encrypted_credentials_json: string; masked_hint: string; metadata_json: string; updated_at: string }> },
+      { results: Array<{ user_id: string; encrypted_key_json: string; masked_hint: string; updated_at: string }> },
+      { results: Array<{ id: string; user_id: string; topic: string; niche: string; custom_instruction: string | null; status: string; source_mode: string; schedule_id: string | null; sources_json: string; content_json: string; publish_results_json: string; created_at: string; updated_at: string }> },
+      { results: Array<{ id: string; user_id: string; name: string; niche: string; custom_keywords: string; rss_feed_url: string | null; custom_instruction: string | null; posts_per_day: number; target_platforms_json: string; all_connected_platforms: number; publish_blog_first: number; append_utm_tracking: number; auto_attach_free_image: number; trusted_sources_only: number | null; smart_link_url: string | null; smart_link_text: string | null; timezone: string | null; active_start_hour: number | null; active_end_hour: number | null; active: number; last_run_at: string | null; next_run_at: string; recent_topics_json: string; total_runs: number; created_at: string }> },
+      { results: Array<{ id: string; user_id: string; type: string; platform: string; post_id: string | null; schedule_id: string | null; status: string; message: string; http_status: number | null; rate_limit_remaining: number | null; rate_limit_reset_at: string | null; created_at: string }> },
+      { results: Array<{ id: string; config_json: string; updated_at: string }> },
+      { results: Array<{ id: string; user_id: string; email: string; code_hash: string; token_hash: string; expires_at: string; attempts: number; used_at: string | null; created_at: string }> },
+    ];
 
   const users: StoredUser[] = usersRes.results.map((r) => ({
     id: r.id,
@@ -774,6 +700,23 @@ function buildRowMaps(db: DatabaseSchema) {
   };
 }
 
+function pushBulkDeleteStatements(
+  statements: D1StatementInput[],
+  tableName: string,
+  idColumn: string,
+  ids: string[]
+): void {
+  const chunkSize = 80;
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    const slice = ids.slice(i, i + chunkSize);
+    const placeholders = slice.map(() => '?').join(', ');
+    statements.push({
+      sql: `DELETE FROM ${tableName} WHERE ${idColumn} IN (${placeholders})`,
+      params: slice,
+    });
+  }
+}
+
 async function persistDiffToD1(
   before: ReturnType<typeof buildRowMaps>,
   db: DatabaseSchema
@@ -783,11 +726,13 @@ async function persistDiffToD1(
 
   // Users diff
   const afterUsers = new Map(db.users.map((u) => [u.id, u]));
+  const deletedUserIds: string[] = [];
   for (const [id] of before.users) {
     if (!afterUsers.has(id)) {
-      statements.push({ sql: 'DELETE FROM users WHERE id = ?', params: [id] });
+      deletedUserIds.push(id);
     }
   }
+  pushBulkDeleteStatements(statements, 'users', 'id', deletedUserIds);
   for (const u of db.users) {
     if (before.users.get(u.id) !== JSON.stringify(u)) {
       statements.push({
@@ -828,11 +773,13 @@ async function persistDiffToD1(
 
   // Connections diff
   const afterConns = new Map(db.connections.map((c) => [c.id, c]));
+  const deletedConnIds: string[] = [];
   for (const [id] of before.connections) {
     if (!afterConns.has(id)) {
-      statements.push({ sql: 'DELETE FROM connections WHERE id = ?', params: [id] });
+      deletedConnIds.push(id);
     }
   }
+  pushBulkDeleteStatements(statements, 'connections', 'id', deletedConnIds);
   for (const c of db.connections) {
     if (before.connections.get(c.id) !== JSON.stringify(c)) {
       statements.push({
@@ -856,11 +803,13 @@ async function persistDiffToD1(
 
   // User Gemini keys diff
   const afterUserKeys = new Map(db.userGeminiKeys.map((k) => [k.userId, k]));
+  const deletedUserKeyIds: string[] = [];
   for (const [userId] of before.userGeminiKeys) {
     if (!afterUserKeys.has(userId)) {
-      statements.push({ sql: 'DELETE FROM user_gemini_keys WHERE user_id = ?', params: [userId] });
+      deletedUserKeyIds.push(userId);
     }
   }
+  pushBulkDeleteStatements(statements, 'user_gemini_keys', 'user_id', deletedUserKeyIds);
   for (const k of db.userGeminiKeys) {
     if (before.userGeminiKeys.get(k.userId) !== JSON.stringify(k)) {
       statements.push({
@@ -873,11 +822,13 @@ async function persistDiffToD1(
 
   // Posts diff
   const afterPosts = new Map(db.posts.map((p) => [p.id, p]));
+  const deletedPostIds: string[] = [];
   for (const [id] of before.posts) {
     if (!afterPosts.has(id)) {
-      statements.push({ sql: 'DELETE FROM posts WHERE id = ?', params: [id] });
+      deletedPostIds.push(id);
     }
   }
+  pushBulkDeleteStatements(statements, 'posts', 'id', deletedPostIds);
   for (const p of db.posts) {
     if (before.posts.get(p.id) !== JSON.stringify(p)) {
       statements.push({
@@ -904,11 +855,13 @@ async function persistDiffToD1(
 
   // Schedules diff
   const afterSchedules = new Map(db.schedules.map((s) => [s.id, s]));
+  const deletedScheduleIds: string[] = [];
   for (const [id] of before.schedules) {
     if (!afterSchedules.has(id)) {
-      statements.push({ sql: 'DELETE FROM schedules WHERE id = ?', params: [id] });
+      deletedScheduleIds.push(id);
     }
   }
+  pushBulkDeleteStatements(statements, 'schedules', 'id', deletedScheduleIds);
   for (const s of db.schedules) {
     if (before.schedules.get(s.id) !== JSON.stringify(s)) {
       statements.push({
@@ -945,43 +898,54 @@ async function persistDiffToD1(
     }
   }
 
-  // Logs diff
+  // Logs diff (pack deletes + multi-row inserts up to 7 rows = 84 params < 100 D1 bind limit)
   const afterLogs = new Map(db.logs.map((l) => [l.id, l]));
+  const deletedLogIds: string[] = [];
   for (const [id] of before.logs) {
     if (!afterLogs.has(id)) {
-      statements.push({ sql: 'DELETE FROM logs WHERE id = ?', params: [id] });
+      deletedLogIds.push(id);
     }
   }
-  for (const l of db.logs) {
-    if (before.logs.get(l.id) !== JSON.stringify(l)) {
-      statements.push({
-        sql: `INSERT OR REPLACE INTO logs (id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        params: [
-          l.id,
-          l.userId,
-          l.type,
-          l.platform,
-          l.postId ?? null,
-          l.scheduleId ?? null,
-          l.status,
-          l.message,
-          l.httpStatus ?? null,
-          l.rateLimitRemaining ?? null,
-          l.rateLimitResetAt ?? null,
-          l.createdAt,
-        ],
-      });
+  pushBulkDeleteStatements(statements, 'logs', 'id', deletedLogIds);
+
+  const changedLogs = db.logs.filter((l) => before.logs.get(l.id) !== JSON.stringify(l));
+  const logChunkSize = 7;
+  for (let i = 0; i < changedLogs.length; i += logChunkSize) {
+    const chunk = changedLogs.slice(i, i + logChunkSize);
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const params: Array<string | number | null> = [];
+    for (const l of chunk) {
+      params.push(
+        l.id,
+        l.userId,
+        l.type,
+        l.platform,
+        l.postId ?? null,
+        l.scheduleId ?? null,
+        l.status,
+        l.message,
+        l.httpStatus ?? null,
+        l.rateLimitRemaining ?? null,
+        l.rateLimitResetAt ?? null,
+        l.createdAt
+      );
     }
+    statements.push({
+      sql: `INSERT OR REPLACE INTO logs (id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at)
+       VALUES ${valuesSql}`,
+      params,
+    });
   }
 
   // Password resets diff
   const afterResets = new Map((db.passwordResets ?? []).map((r) => [r.id, r]));
+  const deletedResetIds: string[] = [];
   for (const [id] of before.passwordResets) {
     if (!afterResets.has(id)) {
-      statements.push({ sql: 'DELETE FROM password_resets WHERE id = ?', params: [id] });
+      deletedResetIds.push(id);
     }
   }
+  pushBulkDeleteStatements(statements, 'password_resets', 'id', deletedResetIds);
   for (const r of db.passwordResets ?? []) {
     if (before.passwordResets.get(r.id) !== JSON.stringify(r)) {
       statements.push({
@@ -1068,6 +1032,39 @@ export async function saveDb(mutator?: (db: DatabaseSchema) => void): Promise<Da
   );
 
   return op;
+}
+
+export async function updateConnectionCredentialsFast(
+  connectionId: string,
+  encryptedCredentials: EncryptedPayload,
+  updatedAt: string
+): Promise<void> {
+  if (!isD1Configured()) {
+    const db = getMemoryDb();
+    const target = db.connections.find((c) => c.id === connectionId);
+    if (target) {
+      target.encryptedCredentials = encryptedCredentials;
+      target.updatedAt = updatedAt;
+    }
+    return;
+  }
+
+  await ensureD1Schema();
+  await d1Query(
+    `UPDATE connections
+     SET encrypted_credentials_json = ?, updated_at = ?
+     WHERE id = ?`,
+    [JSON.stringify(encryptedCredentials), updatedAt, connectionId]
+  );
+
+  if (recentReadSnapshot) {
+    const cached = recentReadSnapshot.db.connections.find((c) => c.id === connectionId);
+    if (cached) {
+      cached.encryptedCredentials = structuredClone(encryptedCredentials);
+      cached.updatedAt = updatedAt;
+    }
+  }
+  markD1SyncSuccess();
 }
 
 export function appendLog(

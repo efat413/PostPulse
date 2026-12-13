@@ -29,7 +29,9 @@ export interface D1PreparedStatementBinding {
 
 export interface D1DatabaseBinding {
   prepare(query: string): D1PreparedStatementBinding;
-  batch?(statements: unknown[]): Promise<Array<{ success?: boolean; error?: string }>>;
+  batch?<T = Record<string, unknown>>(
+    statements: unknown[]
+  ): Promise<Array<{ results?: T[]; success?: boolean; error?: string }>>;
 }
 
 export interface D1Config {
@@ -265,6 +267,69 @@ export interface D1StatementInput {
   params?: Array<string | number | null>;
 }
 
+export async function d1QueryMulti(
+  statements: D1StatementInput[]
+): Promise<Array<D1QueryResult<Record<string, unknown>>>> {
+  if (statements.length === 0) return [];
+
+  if (activeD1Binding && typeof activeD1Binding.batch === 'function') {
+    const preparedStatements = statements.map((stmt) => {
+      const prepared = activeD1Binding!.prepare(stmt.sql);
+      const safeParams = (stmt.params ?? []).map((p) => (p === undefined ? null : p));
+      return safeParams.length > 0 ? prepared.bind(...safeParams) : prepared;
+    });
+    const outcomes = await activeD1Binding.batch(preparedStatements);
+    return outcomes.map((outcome) => {
+      if (outcome?.success === false || outcome?.error) {
+        throw new Error(outcome.error || 'Cloudflare D1 batch query failed.');
+      }
+      return {
+        results: Array.isArray(outcome?.results) ? outcome.results : [],
+        success: true,
+      };
+    });
+  }
+
+  const allParameterless = statements.every((stmt) => !stmt.params || stmt.params.length === 0);
+  if (!activeD1Binding && allParameterless && statements.length > 1) {
+    const cfg = getD1ConfigFromEnv();
+    const databaseId = await resolveD1DatabaseId();
+    const combinedSql = statements
+      .map((s) => s.sql.trim().replace(/;+\s*$/, ''))
+      .join('; ');
+    try {
+      const resultSets = await cloudflareFetch<
+        Array<{
+          results?: Record<string, unknown>[];
+          success?: boolean;
+        }>
+      >(
+        `/accounts/${encodeURIComponent(cfg.accountId)}/d1/database/${encodeURIComponent(
+          databaseId
+        )}/query`,
+        cfg.apiToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({ sql: combinedSql, params: [] }),
+        }
+      );
+
+      if (Array.isArray(resultSets) && resultSets.length === statements.length) {
+        return resultSets.map((item) => ({
+          results: Array.isArray(item?.results) ? item.results : [],
+          success: item?.success !== false,
+        }));
+      }
+    } catch {
+      // Fall back to individual queries below if multi-statement /query is rejected
+    }
+  }
+
+  return Promise.all(
+    statements.map((stmt) => d1Query<Record<string, unknown>>(stmt.sql, stmt.params ?? []))
+  );
+}
+
 export async function d1Batch(statements: D1StatementInput[]): Promise<void> {
   if (statements.length === 0) return;
 
@@ -283,8 +348,36 @@ export async function d1Batch(statements: D1StatementInput[]): Promise<void> {
     return;
   }
 
-  for (const stmt of statements) {
-    await d1Query(stmt.sql, stmt.params ?? []);
+  // Over D1 HTTP API, pack consecutive parameterless statements into single /query requests
+  let idx = 0;
+  while (idx < statements.length) {
+    const cur = statements[idx];
+    if (!cur.params || cur.params.length === 0) {
+      const group: string[] = [];
+      while (
+        idx < statements.length &&
+        (!statements[idx].params || statements[idx].params!.length === 0)
+      ) {
+        group.push(statements[idx].sql.trim().replace(/;+\s*$/, ''));
+        idx += 1;
+      }
+      if (group.length > 1) {
+        try {
+          await d1Query(group.join('; '), []);
+          continue;
+        } catch {
+          for (const singleSql of group) {
+            await d1Query(singleSql, []);
+          }
+          continue;
+        }
+      }
+      await d1Query(group[0], []);
+      continue;
+    }
+
+    await d1Query(cur.sql, cur.params);
+    idx += 1;
   }
 }
 
@@ -409,15 +502,29 @@ export async function ensureD1Schema(): Promise<void> {
   }
 
   let tablesAlreadyExist = false;
+  let colNames: Set<string> | null = null;
   try {
-    const existingTables = await d1Query<{ name: string }>(
-      `SELECT name FROM sqlite_master
-       WHERE type = 'table'
-         AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets')`,
-      []
-    );
+    const [existingTables, scheduleCols] = await d1QueryMulti([
+      {
+        sql: `SELECT name FROM sqlite_master
+         WHERE type = 'table'
+           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets')`,
+        params: [],
+      },
+      {
+        sql: 'PRAGMA table_info(schedules)',
+        params: [],
+      },
+    ]);
     if (existingTables.results.length >= 9) {
       tablesAlreadyExist = true;
+    }
+    if (scheduleCols.results.length > 0) {
+      colNames = new Set(
+        scheduleCols.results
+          .map((col) => (typeof col.name === 'string' ? col.name : ''))
+          .filter(Boolean)
+      );
     }
   } catch {
     // Fall back to full schema initialization if sqlite_master check is unavailable
@@ -425,46 +532,43 @@ export async function ensureD1Schema(): Promise<void> {
 
   if (!tablesAlreadyExist) {
     await d1Batch(SCHEMA_STATEMENTS.map((sql) => ({ sql, params: [] })));
+    schemaInitializedForDbId = databaseId;
+    return;
   }
 
   try {
-    const scheduleCols = await d1Query<{ name: string }>('PRAGMA table_info(schedules)', []);
-    const colNames = new Set(scheduleCols.results.map((col) => col.name));
-    if (!colNames.has('all_connected_platforms')) {
-      await d1Query(
+    if (!colNames) {
+      const scheduleCols = await d1Query<{ name: string }>('PRAGMA table_info(schedules)', []);
+      colNames = new Set(scheduleCols.results.map((col) => col.name));
+    }
+
+    const alterColumns: Array<[string, string]> = [
+      [
+        'all_connected_platforms',
         'ALTER TABLE schedules ADD COLUMN all_connected_platforms INTEGER NOT NULL DEFAULT 0',
-        []
-      );
-    }
-    if (!colNames.has('smart_link_url')) {
-      await d1Query('ALTER TABLE schedules ADD COLUMN smart_link_url TEXT', []);
-    }
-    if (!colNames.has('smart_link_text')) {
-      await d1Query('ALTER TABLE schedules ADD COLUMN smart_link_text TEXT', []);
-    }
-    if (!colNames.has('timezone')) {
-      await d1Query('ALTER TABLE schedules ADD COLUMN timezone TEXT', []);
-    }
-    if (!colNames.has('active_start_hour')) {
-      await d1Query('ALTER TABLE schedules ADD COLUMN active_start_hour INTEGER', []);
-    }
-    if (!colNames.has('active_end_hour')) {
-      await d1Query('ALTER TABLE schedules ADD COLUMN active_end_hour INTEGER', []);
-    }
-    if (!colNames.has('rss_feed_url')) {
-      await d1Query('ALTER TABLE schedules ADD COLUMN rss_feed_url TEXT', []);
-    }
-    if (!colNames.has('append_utm_tracking')) {
-      await d1Query(
+      ],
+      ['smart_link_url', 'ALTER TABLE schedules ADD COLUMN smart_link_url TEXT'],
+      ['smart_link_text', 'ALTER TABLE schedules ADD COLUMN smart_link_text TEXT'],
+      ['timezone', 'ALTER TABLE schedules ADD COLUMN timezone TEXT'],
+      ['active_start_hour', 'ALTER TABLE schedules ADD COLUMN active_start_hour INTEGER'],
+      ['active_end_hour', 'ALTER TABLE schedules ADD COLUMN active_end_hour INTEGER'],
+      ['rss_feed_url', 'ALTER TABLE schedules ADD COLUMN rss_feed_url TEXT'],
+      [
+        'append_utm_tracking',
         'ALTER TABLE schedules ADD COLUMN append_utm_tracking INTEGER NOT NULL DEFAULT 0',
-        []
-      );
-    }
-    if (!colNames.has('trusted_sources_only')) {
-      await d1Query(
+      ],
+      [
+        'trusted_sources_only',
         'ALTER TABLE schedules ADD COLUMN trusted_sources_only INTEGER NOT NULL DEFAULT 1',
-        []
-      );
+      ],
+    ];
+
+    const missingAlters = alterColumns
+      .filter(([colName]) => !colNames!.has(colName))
+      .map(([, sql]) => ({ sql, params: [] as Array<string | number | null> }));
+
+    if (missingAlters.length > 0) {
+      await d1Batch(missingAlters);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

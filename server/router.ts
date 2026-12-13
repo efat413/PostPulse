@@ -67,6 +67,7 @@ import {
   sortPlatformsBlogFirst,
   validatePublicHttpsUrl,
   validatePublicWebUrl,
+  type ImageByteCache,
 } from './publishers.ts';
 import {
   computeNextRunAt,
@@ -2169,6 +2170,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           : {}),
       };
 
+      const sharedImageCache: ImageByteCache = new Map();
+
       for (const platform of orderedPlatforms) {
         const isBlogPlatform = platform === 'blogger' || platform === 'wordpress';
         const baseContent =
@@ -2193,6 +2196,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           content: contentForPlatform,
           sources: post.sources,
           useXThread,
+          imageCache: sharedImageCache,
         });
         newResults.push(outcome.result);
 

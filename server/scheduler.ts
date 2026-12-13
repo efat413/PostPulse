@@ -16,6 +16,7 @@ import {
   buildBlogLinkedSocialContent,
   publishWithFailover,
   sortPlatformsBlogFirst,
+  type ImageByteCache,
 } from './publishers.ts';
 import {
   fetchSourceFromUrl,
@@ -336,6 +337,8 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
       });
     }
 
+    const sharedImageCache: ImageByteCache = new Map();
+
     for (let pIdx = 0; pIdx < orderedPlatforms.length; pIdx += 1) {
       const platform = orderedPlatforms[pIdx];
       const platformName = PLATFORM_META[platform]?.shortName ?? platform;
@@ -365,6 +368,7 @@ export async function runScheduleNow(schedule: AutomationSchedule): Promise<{
         connections: userConnections,
         content: contentForPlatform,
         sources: result.sources,
+        imageCache: sharedImageCache,
       });
       publishResults.push(outcome.result);
 
@@ -554,9 +558,9 @@ export async function runDueSchedules(userIdFilter?: string): Promise<{
 
     const due = rawDue.filter((s) => isWithinPostingWindow(nowDate, s));
 
-    // On Cloudflare Workers Free Plan, process at most 1 due rule per 5-minute cron tick
+    // On Cloudflare Workers Free Plan, always process at most 1 due rule per invocation
     // so external subrequests remain safely below the 50-subrequest per-invocation cap.
-    const batch = isCloudflareWorkerRuntime() && !userIdFilter ? due.slice(0, 1) : due;
+    const batch = isCloudflareWorkerRuntime() ? due.slice(0, 1) : due;
 
     let succeeded = 0;
     let failed = 0;

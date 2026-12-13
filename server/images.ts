@@ -1,5 +1,5 @@
 import type { FreeImageCandidate } from '../src/types.ts';
-import { getEnv } from './env.ts';
+import { getEnv, isCloudflareWorkerRuntime } from './env.ts';
 import { validatePublicHttpsUrl } from './publishers.ts';
 
 const USER_AGENT = 'PostPulse/1.0 (https://postpulse.online)';
@@ -266,17 +266,45 @@ export async function findBestFreeImageForTopic(params: {
     )
   ).slice(0, 2);
 
+  const cleanQueries = queries
+    .map((q) =>
+      q
+        .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 100)
+    )
+    .filter(Boolean);
+
+  if (cleanQueries.length === 0) return null;
+
   const hasPexels = Boolean(getEnv('PEXELS_API_KEY')?.trim());
   const hasPixabay = Boolean(getEnv('PIXABAY_API_KEY')?.trim());
 
-  for (const q of queries) {
-    const cleanQ = q
-      .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 100);
-    if (!cleanQ) continue;
+  if (isCloudflareWorkerRuntime()) {
+    const primaryQ = cleanQueries[0];
+    if (hasPexels) {
+      const pexels = await searchPexelsImages(primaryQ, 3);
+      if (pexels.length > 0) return pexels[0];
+    }
+    if (hasPixabay) {
+      const pixabay = await searchPixabayImages(primaryQ, 3);
+      if (pixabay.length > 0) return pixabay[0];
+    }
+    const wikimedia = await searchWikimediaCommonsImages(primaryQ, 3);
+    if (wikimedia.length > 0) return wikimedia[0];
 
+    const openverse = await searchOpenverseImages(primaryQ, 3);
+    if (openverse.length > 0) return openverse[0];
+
+    if (cleanQueries[1]) {
+      const fallbackWikimedia = await searchWikimediaCommonsImages(cleanQueries[1], 3);
+      if (fallbackWikimedia.length > 0) return fallbackWikimedia[0];
+    }
+    return null;
+  }
+
+  for (const cleanQ of cleanQueries) {
     // Try keyed stock providers first (1-2 fetches) before falling back to Openverse + Wikimedia (2 fetches)
     if (hasPexels || hasPixabay) {
       const keyedResults = await Promise.all([

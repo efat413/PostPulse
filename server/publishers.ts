@@ -5,7 +5,8 @@ import type {
 } from '../src/types.ts';
 import { refreshBloggerAccessToken } from './bloggerOAuth.ts';
 import { decryptCredentials, encryptCredentials } from './crypto.ts';
-import { saveDb, type StoredConnection } from './store.ts';
+import { isCloudflareWorkerRuntime } from './env.ts';
+import { updateConnectionCredentialsFast, type StoredConnection } from './store.ts';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_.-]{1,128}$/;
 
@@ -342,7 +343,7 @@ interface FetchRetryOutcome {
 async function fetchWithRateLimitRetry(
   url: string,
   init: RequestInit,
-  maxRetries = 1
+  maxRetries = isCloudflareWorkerRuntime() ? 0 : 1
 ): Promise<FetchRetryOutcome> {
   let attempt = 0;
   let lastResponse: Response | null = null;
@@ -389,11 +390,13 @@ async function fetchWithRateLimitRetry(
   return { response: lastResponse! };
 }
 
-interface FetchedImagePayload {
+export interface FetchedImagePayload {
   bytes: Uint8Array;
   contentType: string;
   ext: string;
 }
+
+export type ImageByteCache = Map<string, Promise<FetchedImagePayload | null>>;
 
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -403,39 +406,59 @@ const IMAGE_MIME_TO_EXT: Record<string, string> = {
   'image/gif': 'gif',
 };
 
-async function fetchValidatedImageBytes(
-  rawUrl: string,
-  maxBytes = 4_500_000
-): Promise<FetchedImagePayload | null> {
-  const validUrl = validatePublicHttpsUrl(rawUrl);
-  if (!validUrl) return null;
+const MAX_SHARED_IMAGE_BYTES = 4_500_000;
+
+async function downloadPublicHttpsImage(rawUrl: string): Promise<FetchedImagePayload | null> {
+  let currentUrl = validatePublicHttpsUrl(rawUrl);
+  if (!currentUrl) return null;
 
   try {
-    const response = await fetch(validUrl.toString(), {
-      method: 'GET',
-      headers: {
-        Accept: 'image/jpeg,image/png,image/webp,image/gif,image/*',
-        'User-Agent': 'PostPulse/1.0',
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!response.ok) return null;
-    if (response.url && !validatePublicHttpsUrl(response.url)) {
+    let response: Response | null = null;
+    for (let hop = 0; hop <= 2; hop += 1) {
+      const res = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'image/jpeg,image/png,image/webp,image/gif,image/*',
+          'User-Agent': 'PostPulse/1.0',
+        },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(12000),
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        await res.body?.cancel().catch(() => {});
+        if (!location || hop === 2) return null;
+        const redirected = validatePublicHttpsUrl(new URL(location, currentUrl).toString());
+        if (!redirected) return null;
+        currentUrl = redirected;
+        continue;
+      }
+
+      response = res;
+      break;
+    }
+
+    if (!response || !response.ok) {
+      await response?.body?.cancel().catch(() => {});
       return null;
     }
 
     const rawMime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const ext = IMAGE_MIME_TO_EXT[rawMime];
-    if (!ext) return null;
+    if (!ext) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
 
     const declaredLength = Number.parseInt(response.headers.get('content-length') || '', 10);
-    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_SHARED_IMAGE_BYTES) {
+      await response.body?.cancel().catch(() => {});
       return null;
     }
 
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_SHARED_IMAGE_BYTES) {
       return null;
     }
 
@@ -447,6 +470,28 @@ async function fetchValidatedImageBytes(
   } catch {
     return null;
   }
+}
+
+async function fetchValidatedImageBytes(
+  rawUrl: string,
+  maxBytes = MAX_SHARED_IMAGE_BYTES,
+  imageCache?: ImageByteCache
+): Promise<FetchedImagePayload | null> {
+  const validUrl = validatePublicHttpsUrl(rawUrl);
+  if (!validUrl) return null;
+
+  const cacheKey = validUrl.toString();
+  let pending = imageCache?.get(cacheKey);
+  if (!pending) {
+    pending = downloadPublicHttpsImage(cacheKey);
+    imageCache?.set(cacheKey, pending);
+  }
+
+  const payload = await pending;
+  if (!payload || payload.bytes.byteLength > maxBytes) {
+    return null;
+  }
+  return payload;
 }
 
 export interface PublishInvocationOutput {
@@ -462,8 +507,9 @@ async function publishSingleAccount(params: {
   content: GeneratedContentBundle;
   sources: { title: string; uri: string }[];
   useXThread?: boolean;
+  imageCache?: ImageByteCache;
 }): Promise<PublishInvocationOutput> {
-  const { platform, connection, content, sources, useXThread } = params;
+  const { platform, connection, content, sources, useXThread, imageCache } = params;
   const nowIso = new Date().toISOString();
 
   const creds = decryptCredentials(connection.encryptedCredentials);
@@ -800,7 +846,7 @@ async function publishSingleAccount(params: {
       }
 
       if (content.imageUrl) {
-        const img = await fetchValidatedImageBytes(content.imageUrl, 950_000);
+        const img = await fetchValidatedImageBytes(content.imageUrl, 950_000, imageCache);
         if (img) {
           try {
             const uploadRes = await fetch('https://bsky.social/xrpc/com.atproto.repo.uploadBlob', {
@@ -1004,7 +1050,7 @@ async function publishSingleAccount(params: {
 
       let uploadedMediaId: string | undefined;
       if (content.imageUrl) {
-        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000);
+        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000, imageCache);
         if (img) {
           try {
             const form = new FormData();
@@ -1165,7 +1211,7 @@ async function publishSingleAccount(params: {
 
       let linkedInAssetUrn: string | undefined;
       if (content.imageUrl) {
-        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000);
+        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000, imageCache);
         if (img) {
           try {
             const regRes = await fetch('https://api.linkedin.com/v2/assets?action=registerUpload', {
@@ -1462,7 +1508,7 @@ async function publishSingleAccount(params: {
 
       let mastodonMediaId: string | undefined;
       if (content.imageUrl) {
-        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000);
+        const img = await fetchValidatedImageBytes(content.imageUrl, 4_500_000, imageCache);
         if (img) {
           try {
             const buildMediaForm = () => {
@@ -1779,8 +1825,9 @@ export async function publishWithFailover(params: {
   content: GeneratedContentBundle;
   sources: { title: string; uri: string }[];
   useXThread?: boolean;
+  imageCache?: ImageByteCache;
 }): Promise<PublishInvocationOutput> {
-  const { platform, connections, content, sources, useXThread } = params;
+  const { platform, connections, content, sources, useXThread, imageCache } = params;
   const nowIso = new Date().toISOString();
 
   const platformAccounts = connections
@@ -1821,6 +1868,7 @@ export async function publishWithFailover(params: {
       content,
       sources,
       useXThread,
+      imageCache,
     });
     lastOutcome = outcome;
 
@@ -1896,18 +1944,16 @@ async function resolveBloggerAccessToken(params: {
   creds.tokenExpiresAt = nextExpiresAt;
 
   if (connectionId) {
-    await saveDb((draft) => {
-      const target = draft.connections.find((c) => c.id === connectionId);
-      if (!target) return;
-      const existingCreds = decryptCredentials(target.encryptedCredentials) ?? creds;
-      const updatedCreds = {
-        ...existingCreds,
-        accessToken: refreshed.accessToken,
-        tokenExpiresAt: nextExpiresAt,
-      };
-      target.encryptedCredentials = encryptCredentials(updatedCreds);
-      target.updatedAt = new Date().toISOString();
-    }).catch((err) => {
+    const updatedCreds = {
+      ...creds,
+      accessToken: refreshed.accessToken,
+      tokenExpiresAt: nextExpiresAt,
+    };
+    await updateConnectionCredentialsFast(
+      connectionId,
+      encryptCredentials(updatedCreds),
+      new Date().toISOString()
+    ).catch((err) => {
       console.error('Failed to persist refreshed Blogger token in D1:', err);
     });
   }

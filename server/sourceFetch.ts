@@ -455,11 +455,18 @@ function parseHtmlArticle(html: string, pageUrl: string): ExtractedSourceContext
   };
 }
 
-export async function fetchSourceFromUrl(rawUrl: string): Promise<ExtractedSourceContext> {
+export async function fetchSourceFromUrl(
+  rawUrl: string,
+  options?: { maxRedirects?: number }
+): Promise<ExtractedSourceContext> {
+  const maxRedirects =
+    typeof options?.maxRedirects === 'number'
+      ? Math.max(0, Math.min(MAX_REDIRECTS, options.maxRedirects))
+      : MAX_REDIRECTS;
   let currentUrl = (await assertSafePublicUrl(rawUrl)).toString();
   let response: Response | null = null;
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
     const res = await fetch(currentUrl, {
       method: 'GET',
       redirect: 'manual',
@@ -476,7 +483,7 @@ export async function fetchSourceFromUrl(rawUrl: string): Promise<ExtractedSourc
       if (!location) {
         throw new Error('Source URL returned an incomplete redirect.');
       }
-      if (hop === MAX_REDIRECTS) {
+      if (hop === maxRedirects) {
         throw new Error('Source URL redirected too many times.');
       }
       const nextParsed = new URL(location, currentUrl);
@@ -641,7 +648,8 @@ export async function fetchLiveNewsFallbackContext(params: {
     ? [searchFeeds[0], searchFeeds[1], nicheFeeds[0]].filter(Boolean)
     : [nicheFeeds[0], nicheFeeds[1] || searchFeeds[0], searchFeeds[1]].filter(Boolean);
 
-  const uniqueFeeds = Array.from(new Set(candidateFeeds)).slice(0, 3);
+  const inWorker = isCloudflareWorkerRuntime();
+  const uniqueFeeds = Array.from(new Set(candidateFeeds)).slice(0, inWorker ? 2 : 3);
   const normalizedRecent = (params.avoidTopics ?? [])
     .map(normalizeTopicForDedupe)
     .filter((t) => t.length >= 6);
@@ -653,7 +661,10 @@ export async function fetchLiveNewsFallbackContext(params: {
 
   for (const feedUrl of uniqueFeeds) {
     try {
-      const parsed = await fetchSourceFromUrl(feedUrl);
+      const parsed = await fetchSourceFromUrl(
+        feedUrl,
+        inWorker ? { maxRedirects: 2 } : undefined
+      );
       if (parsed.feedType !== 'rss' || !parsed.rssItems || parsed.rssItems.length === 0) {
         continue;
       }
@@ -689,8 +700,16 @@ export async function fetchLiveNewsFallbackContext(params: {
       const freshTrusted = trustedItems.filter(
         (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
       );
-      if (freshTrusted.length >= 3) {
+      if (freshTrusted.length >= (inWorker ? 1 : 3)) {
         break;
+      }
+      if (inWorker && !params.trustedOnly) {
+        const freshGeneral = generalItems.filter(
+          (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
+        );
+        if (freshGeneral.length >= 2) {
+          break;
+        }
       }
     } catch {
       // Ignore individual feed errors and try next curated/search feed
@@ -712,14 +731,18 @@ export async function fetchLiveNewsFallbackContext(params: {
 
   // Best-effort full-article enrichment on the #1 direct story when RSS snippet is short
   let leadArticleExcerpt = '';
+  const minSnippetLength = inWorker ? 80 : 480;
   try {
     const leadHost = new URL(lead.item.link).hostname.replace(/^www\./, '').toLowerCase();
     if (
       leadHost !== 'news.google.com' &&
       leadHost !== 'vertexaisearch.cloud.google.com' &&
-      lead.item.summary.length < 480
+      lead.item.summary.length < minSnippetLength
     ) {
-      const fullLead = await fetchSourceFromUrl(lead.item.link);
+      const fullLead = await fetchSourceFromUrl(
+        lead.item.link,
+        inWorker ? { maxRedirects: 1 } : undefined
+      );
       if (fullLead.feedType === 'article' && fullLead.summary.length > lead.item.summary.length + 120) {
         leadArticleExcerpt = fullLead.summary.slice(0, 2200);
       }

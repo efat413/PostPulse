@@ -1,6 +1,6 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { GeneratedContentBundle, GroundingSource } from '../src/types.ts';
-import { getEnv, getEnvEntries } from './env.ts';
+import { getEnv, getEnvEntries, isCloudflareWorkerRuntime } from './env.ts';
 import { findBestFreeImageForTopic } from './images.ts';
 import {
   fetchLiveNewsFallbackContext,
@@ -343,6 +343,9 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
       headers: {
         'User-Agent': 'aistudio-build',
       },
+      retryOptions: {
+        attempts: 1,
+      },
     },
   });
 }
@@ -525,7 +528,10 @@ async function runPacedGeminiStep<T>(
   const healthyPairs = pairs.filter(
     (p) => (geminiState.modelCooldownUntil?.get(`${p.key}:${p.modelName}`) ?? 0) <= nowCheck
   );
-  const attemptPairs = healthyPairs.length > 0 ? healthyPairs : pairs;
+  const rawAttemptPairs = healthyPairs.length > 0 ? healthyPairs : pairs;
+  const attemptPairs = isCloudflareWorkerRuntime()
+    ? rawAttemptPairs.slice(0, 4)
+    : rawAttemptPairs;
 
   const failoverNotes: string[] = [];
   let lastError: unknown = null;
