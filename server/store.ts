@@ -293,8 +293,50 @@ function normalizeLoadedSiteConfig(raw: Partial<SiteConfig> | null | undefined):
     }
   }
 
+  const LEGACY_DEFAULT_NICHE_SET = new Set([
+    'Breaking News',
+    'World & Geopolitics',
+    'Politics & Policy',
+    'Tech & Gadgets',
+    'AI & Software',
+    'Cybersecurity',
+    'Business & Startups',
+    'Finance & Markets',
+    'Crypto & Web3',
+    'Sports',
+    'Health & Wellness',
+    'Fitness & Nutrition',
+    'Science & Space',
+    'Climate & Energy',
+    'Entertainment & Film',
+    'Celebrity & Pop Culture',
+    'Gaming & Esports',
+    'Automotive & EVs',
+    'Real Estate & Housing',
+    'Travel & Hospitality',
+    'Food & Recipes',
+    'Education & Careers',
+    'Digital Marketing & SEO',
+    'E-Commerce & Retail',
+  ]);
+  const isBangladeshSpecificNiche = (val: string) =>
+    /\b(bangladesh|dhaka|bd|chattogram|chittagong|sylhet|rajshahi|khulna|prothom\s*alo|bangla)\b/i.test(
+      val
+    );
+
   if (!Array.isArray(loadedSiteConfig.niches) || loadedSiteConfig.niches.length === 0) {
     loadedSiteConfig.niches = [...PREDEFINED_NICHES];
+  } else {
+    const cleaned = loadedSiteConfig.niches
+      .map((n) => String(n ?? '').trim())
+      .filter((n) => n.length > 0 && !isBangladeshSpecificNiche(n));
+    const allWereLegacyDefaults =
+      cleaned.length > 0 && cleaned.every((n) => LEGACY_DEFAULT_NICHE_SET.has(n));
+    if (cleaned.length === 0 || allWereLegacyDefaults) {
+      loadedSiteConfig.niches = [...PREDEFINED_NICHES];
+    } else if (cleaned.length !== loadedSiteConfig.niches.length) {
+      loadedSiteConfig.niches = cleaned;
+    }
   }
 
   if (Array.isArray(loadedSiteConfig.featureCards)) {

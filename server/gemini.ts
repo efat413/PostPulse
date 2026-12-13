@@ -956,21 +956,11 @@ const TRUSTED_AUTHORITY_DOMAINS = [
   'businesswire.com',
   'globenewswire.com',
   'britannica.com',
-  // Regional & Bangladesh trusted outlets
-  'prothomalo.com',
-  'thedailystar.net',
-  'dhakatribune.com',
-  'bdnews24.com',
-  'tbsnews.net',
-  'bssnews.net',
-  'ittefaq.com.bd',
-  'jugantor.com',
-  'samakal.com',
-  'kalerkantho.com',
-  'bonikbarta.net',
-  'daily-sun.com',
-  'newagebd.net',
-  'thefinancialexpress.com.bd',
+  // US & international trusted outlets
+  'cbssports.com',
+  'thehill.com',
+  'npr.org',
+  'nytimes.com',
   'dawn.com',
   'geo.tv',
   'thehindu.com',
@@ -995,11 +985,6 @@ const TRUSTED_AUTHORITY_DOMAINS = [
   'irishtimes.com',
   'rte.ie',
   'aa.com.tr',
-  'jagonews24.com',
-  'banglatribune.com',
-  'somoynews.tv',
-  'dhakapost.com',
-  'risingbd.com',
   'msn.com',
   'yahoo.com',
 ];
@@ -1103,6 +1088,7 @@ const TRUSTED_PUBLISHER_NAMES = [
   'retail dive',
   'search engine journal',
   'search engine land',
+  'cbs sports',
   'the hindu',
   'indian express',
   'hindustan times',
@@ -1113,17 +1099,6 @@ const TRUSTED_PUBLISHER_NAMES = [
   'channel newsasia',
   'south china morning post',
   'japan times',
-  'prothom alo',
-  'the daily star',
-  'dhaka tribune',
-  'bdnews24',
-  'the business standard',
-  'bss news',
-  'jugantor',
-  'ittefaq',
-  'samakal',
-  'kaler kantho',
-  'financial express',
   'dawn',
   'geo news',
   'google blog',
@@ -1348,20 +1323,30 @@ export async function researchAndGenerateBundle(params: {
       : '';
 
     const trustedDirective = requireTrustedVerification
-      ? `\nSTRICT SOURCE & VERIFICATION MANDATE:\n- Collect facts ONLY from reputable, established news agencies (Reuters, AP, BBC, Bloomberg, FT, WSJ, NYT, Al Jazeera, TechCrunch, Nature, official newsrooms), government/institutional portals (.gov, .edu, WHO, UN, NASA), or peer-reviewed publications.\n- NEVER rely on Reddit, Quora, unverified personal blogs, Medium/Substack rumors, social media gossip, clickbait tabloids, or satire sites.\n- Cross-verify dates, names, and numbers; omit any unconfirmed claim rather than guessing.`
+      ? `\nSTRICT SOURCE & VERIFICATION MANDATE:\n- Collect facts ONLY from reputable, established news agencies (Reuters, AP, NPR, NYT, Bloomberg, FT, WSJ, CNBC, BBC, Al Jazeera, TechCrunch, Nature, CBS Sports, official newsrooms), government/institutional portals (.gov, .edu, WHO, UN, NASA), or peer-reviewed publications.\n- NEVER rely on Reddit, Quora, unverified personal blogs, Medium/Substack rumors, social media gossip, clickbait tabloids, or satire sites.\n- Cross-verify dates, names, and numbers; omit any unconfirmed claim rather than guessing.`
       : '';
+
+    const userRequestedSpecificRegion = /\b(bangladesh|dhaka|south asia|local)\b/i.test(
+      `${customTopic} ${customInstruction}`
+    );
+    const geoScopeDirective = userRequestedSpecificRegion
+      ? ''
+      : `\nEDITORIAL GEOGRAPHIC FOCUS (US & GLOBAL NEWS):\n- Prioritize major United States and global international news developments with broad worldwide significance (reported by premier US and international outlets such as AP, Reuters, NPR, NYT, WSJ, Bloomberg, CNBC, BBC, TechCrunch, CBS Sports).\n- Do NOT pick minor local Bangladesh or regional South Asian domestic stories unless explicitly requested in the topic or custom instructions.`;
+
+    const currentDateUtc = new Date().toISOString().slice(0, 10);
+    const recencyDirective = `\nRECENCY & LATEST UPLOAD MANDATE (Today: ${currentDateUtc}):\n- Select ONLY from the most recently published/uploaded news sources (preferring articles uploaded today or within the last 24–48 hours).\n- When RSS feed entries are listed, #1 is sorted newest-first—prioritize the newest uncovered breaking story rather than older archive pieces.`;
 
     const buildResearchPrompt = (ctx: ExtractedSourceContext | null): string => {
       const sourceBlock = ctx
         ? `\nPrimary Source ${ctx.feedType === 'rss' ? 'RSS/Atom Feed' : 'Web Article'} (${ctx.url}):\n${ctx.summary}\n\nExtract verified facts primarily from this source material${customTopic ? ` with special focus on "${customTopic}"` : ''}.`
         : '';
       if (ctx) {
-        return `Select the single strongest fresh story from the provided ${ctx.feedType === 'rss' ? 'RSS feed stories' : 'source article'} within the "${niche}" category and produce an original, professional editorial research brief (280-420 words).${customTopic ? ` Focus Angle: "${customTopic}".` : ''}${avoidPrompt}${instructionFocus}${trustedDirective}${sourceBlock}\n\nEDITORIAL REWRITE RULE:\n- Do NOT copy the source headline or source sentences verbatim.\n- Reframe the topic with a fresh, clear, professional editorial angle while keeping every fact, date, figure, entity, and source attribution 100% accurate.\n- Organize the brief clearly: Reframed Topic Angle, Verified Key Facts & Figures, Broader Industry/Public Context, and Attributed Sources.`;
+        return `Select the single newest, strongest fresh US or global story from the provided ${ctx.feedType === 'rss' ? 'RSS feed stories (sorted most recent first)' : 'source article'} within the "${niche}" category and produce an original, professional editorial research brief (280-420 words).${customTopic ? ` Focus Angle: "${customTopic}".` : ''}${avoidPrompt}${instructionFocus}${geoScopeDirective}${recencyDirective}${trustedDirective}${sourceBlock}\n\nEDITORIAL REWRITE RULE:\n- Do NOT copy the source headline or source sentences verbatim.\n- Reframe the topic with a fresh, clear, professional editorial angle while keeping every fact, date, figure, entity, and source attribution 100% accurate.\n- Organize the brief clearly: Reframed Topic Angle, Verified Key Facts & Figures, Broader Industry/Public Context, and Attributed Sources.`;
       }
       if (customTopic) {
-        return `Research the latest real-time news, verified facts, key developments, dates, and public context about: "${customTopic}" within the "${niche}" category.${avoidPrompt}${instructionFocus}${trustedDirective}\n\nProvide a concise, well-organized, originally written factual briefing (280-420 words) with key statistics, attributed reputable sources, and why this matters right now.`;
+        return `Research the most recently published/uploaded real-time US and global news, verified facts, key developments, dates, and public context about: "${customTopic}" within the "${niche}" category.${avoidPrompt}${instructionFocus}${geoScopeDirective}${recencyDirective}${trustedDirective}\n\nProvide a concise, well-organized, originally written factual briefing (280-420 words) with key statistics, attributed reputable sources, and why this matters right now.`;
       }
-      return `Discover the single most important, fresh breaking story or trending development happening right now in the "${niche}" niche.${avoidPrompt}${instructionFocus}${trustedDirective}\n\nFirst state a clear, freshly framed editorial topic headline (without copying any source headline verbatim), then provide a concise originally written factual briefing (280-420 words) with verified facts, timelines, attributed reputable media/official sources, and broader context.`;
+      return `Discover the single most important, most recently published breaking story or trending development happening today (${currentDateUtc}) in the "${niche}" niche.${avoidPrompt}${instructionFocus}${geoScopeDirective}${recencyDirective}${trustedDirective}\n\nFirst state a clear, freshly framed editorial topic headline (without copying any source headline verbatim), then provide a concise originally written factual briefing (280-420 words) with verified facts, timelines, attributed reputable media/official sources, and broader context.`;
     };
 
     const allFailoverNotes: string[] = [];
@@ -1442,8 +1427,8 @@ export async function researchAndGenerateBundle(params: {
                 contents: buildResearchPrompt(null),
                 config: {
                   systemInstruction: requireTrustedVerification
-                    ? 'You are a senior fact-checking investigative journalist. Ground every claim strictly in reputable mainstream news agencies, official government/institutional websites (.gov/.edu/.org), or primary company announcements returned by Google Search. Reject blogs, forums, rumors, and satire.'
-                    : 'You are an investigative news researcher. Ground your briefing in current, verifiable web search findings. Keep the briefing focused, accurate, and concise.',
+                    ? 'You are a senior US & global fact-checking investigative journalist. Ground every claim strictly in premier US and international news agencies (AP, Reuters, NPR, NYT, WSJ, Bloomberg, CNBC, BBC, TechCrunch), official government/institutional websites (.gov/.edu/.org), or primary company announcements returned by Google Search. Prioritize US & global developments rather than minor regional stories. Reject blogs, forums, rumors, and satire.'
+                    : 'You are a US & global investigative news researcher. Ground your briefing in current, verifiable US and international web search findings. Keep the briefing focused, accurate, and concise.',
                   ...(modelName === PRIMARY_GEMINI_MODEL
                     ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                     : {}),

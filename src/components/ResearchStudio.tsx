@@ -414,7 +414,7 @@ export function ResearchStudio({
               maxLength={1000}
               value={customInstruction}
               onChange={(e) => setCustomInstruction(e.target.value)}
-              placeholder="Example: Write in natural Bengali with an authoritative newsroom tone, include 3 actionable takeaways, and end with a question..."
+              placeholder="Example: Write in an authoritative US & global newsroom tone, include 3 actionable takeaways, and end with a reader question..."
               className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
             />
           </div>

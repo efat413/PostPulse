@@ -37,30 +37,30 @@ const EXCLUDED_TIMEZONES = new Set([
 ]);
 
 const COMMON_TIMEZONES = [
-  'UTC',
-  'Asia/Dhaka',
-  'Asia/Karachi',
-  'Asia/Riyadh',
-  'Asia/Dubai',
-  'Asia/Qatar',
-  'Asia/Kuala_Lumpur',
-  'Asia/Jakarta',
-  'Asia/Bangkok',
-  'Asia/Singapore',
-  'Asia/Tokyo',
-  'Asia/Seoul',
-  'Asia/Shanghai',
-  'Europe/London',
-  'Europe/Paris',
-  'Europe/Berlin',
-  'Europe/Istanbul',
-  'Africa/Cairo',
   'America/New_York',
   'America/Chicago',
   'America/Denver',
   'America/Los_Angeles',
+  'UTC',
+  'Europe/London',
+  'Europe/Paris',
+  'Europe/Berlin',
   'America/Toronto',
   'America/Sao_Paulo',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Asia/Seoul',
+  'Asia/Shanghai',
+  'Asia/Dhaka',
+  'Asia/Karachi',
+  'Asia/Riyadh',
+  'Asia/Qatar',
+  'Asia/Kuala_Lumpur',
+  'Asia/Jakarta',
+  'Asia/Bangkok',
+  'Europe/Istanbul',
+  'Africa/Cairo',
   'Australia/Sydney',
   'Pacific/Auckland',
 ];
@@ -664,7 +664,7 @@ export function SchedulesView({
               maxLength={1000}
               value={customInstruction}
               onChange={(e) => setCustomInstruction(e.target.value)}
-              placeholder="e.g. Write in Bengali or English, highlight practical business impact..."
+              placeholder="e.g. Write with an authoritative US/global newsroom tone, highlight business impact..."
               className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>

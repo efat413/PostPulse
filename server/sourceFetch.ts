@@ -5,6 +5,7 @@ export interface RssFeedItem {
   title: string;
   link: string;
   date: string;
+  publishedAtMs?: number;
   summary: string;
   publisherName?: string;
   publisherHost?: string;
@@ -328,6 +329,26 @@ function formatRssItemSourceTitle(
   return baseTitle;
 }
 
+function parseRssTimestampMs(rawDate: string): number | undefined {
+  if (!rawDate) return undefined;
+  const parsed = Date.parse(rawDate.trim());
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  // Guard against future clock-skew dates floating artificially ahead of real breaking stories
+  const maxAllowed = Date.now() + 2 * 3600_000;
+  return parsed > maxAllowed ? maxAllowed : parsed;
+}
+
+function formatRelativeAge(publishedAtMs?: number): string {
+  if (!publishedAtMs) return '';
+  const diffMs = Math.max(0, Date.now() - publishedAtMs);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${Math.max(1, mins)}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
 function tryParseRssOrAtom(body: string, feedUrl: string): ExtractedSourceContext | null {
   const looksLikeFeed =
     /<rss\b/i.test(body) ||
@@ -345,18 +366,21 @@ function tryParseRssOrAtom(body: string, feedUrl: string): ExtractedSourceContex
   if (blocks.length === 0) return null;
 
   const isAggregator = isNewsAggregatorFeedUrl(feedUrl);
-  const parsedItems: RssFeedItem[] = [];
-  const relatedSources: GroundingSource[] = isAggregator
-    ? []
-    : [{ title: feedTitle.slice(0, 120), uri: feedUrl }];
+  const parsedEntries: Array<{
+    item: RssFeedItem;
+    sourceTitle: string;
+    originalIndex: number;
+  }> = [];
 
-  for (const block of blocks.slice(0, 15)) {
+  for (const [idx, block] of blocks.slice(0, 25).entries()) {
     const title = extractTagText(block, 'title') || 'Untitled Item';
     const rawLink = isAtom ? extractAtomLink(block) : extractTagText(block, 'link');
     const date =
       extractTagText(block, 'pubDate') ||
       extractTagText(block, 'published') ||
-      extractTagText(block, 'updated');
+      extractTagText(block, 'updated') ||
+      extractTagText(block, 'dc:date');
+    const publishedAtMs = parseRssTimestampMs(date);
     const rawSummary =
       extractTagText(block, 'content:encoded') ||
       extractTagText(block, 'description') ||
@@ -365,32 +389,57 @@ function tryParseRssOrAtom(body: string, feedUrl: string): ExtractedSourceContex
     const { publisherName, publisherHost } = extractRssSourceMetadata(block);
     const safeLink = unwrapCandidateItemUrl(rawLink, feedUrl);
 
-    if (safeLink && relatedSources.length < 8) {
-      relatedSources.push({
-        title: formatRssItemSourceTitle(title, safeLink, publisherName, publisherHost),
-        uri: safeLink,
-      });
-    }
-
-    parsedItems.push({
-      title: title.slice(0, 200),
-      link: safeLink,
-      date: date.slice(0, 80),
-      summary: rawSummary.slice(0, 650),
-      publisherName,
-      publisherHost,
+    parsedEntries.push({
+      item: {
+        title: title.slice(0, 200),
+        link: safeLink,
+        date: date.slice(0, 80),
+        publishedAtMs,
+        summary: rawSummary.slice(0, 650),
+        publisherName,
+        publisherHost,
+      },
+      sourceTitle: safeLink
+        ? formatRssItemSourceTitle(title, safeLink, publisherName, publisherHost)
+        : title.slice(0, 140),
+      originalIndex: idx,
     });
   }
 
+  // Sort strictly newest-first so pinned/older feed entries never outrank newly published stories
+  parsedEntries.sort((a, b) => {
+    const ta = a.item.publishedAtMs ?? -1;
+    const tb = b.item.publishedAtMs ?? -1;
+    if (tb !== ta) return tb - ta;
+    return a.originalIndex - b.originalIndex;
+  });
+
+  const parsedItems = parsedEntries.slice(0, 15).map((entry) => entry.item);
+  const relatedSources: GroundingSource[] = isAggregator
+    ? []
+    : [{ title: feedTitle.slice(0, 120), uri: feedUrl }];
+
+  for (const entry of parsedEntries) {
+    if (entry.item.link && relatedSources.length < 8) {
+      relatedSources.push({
+        title: entry.sourceTitle,
+        uri: entry.item.link,
+      });
+    }
+  }
+
   const lines = parsedItems.slice(0, 5).map((item, idx) => {
-    const metaParts = [item.publisherName, item.date, item.link].filter(Boolean).join(' · ');
+    const ageLabel = formatRelativeAge(item.publishedAtMs);
+    const metaParts = [item.publisherName, ageLabel, item.date, item.link]
+      .filter(Boolean)
+      .join(' · ');
     return `${idx + 1}. ${item.title}${metaParts ? ` (${metaParts})` : ''}\n${item.summary}`;
   });
 
   return {
     url: feedUrl,
     title: feedTitle.slice(0, 160),
-    summary: `RSS/Atom Feed: ${feedTitle}\n\nLatest Feed Stories:\n${lines.join('\n\n')}`.slice(
+    summary: `RSS/Atom Feed: ${feedTitle}\n\nMost Recently Published Stories (Newest First):\n${lines.join('\n\n')}`.slice(
       0,
       4800
     ),
@@ -473,6 +522,8 @@ export async function fetchSourceFromUrl(
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; PostPulse/1.0; +https://postpulse.online)',
         Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, text/plain;q=0.9',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
       },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
@@ -528,52 +579,64 @@ export async function fetchSourceFromUrl(
 }
 
 const NICHE_TRUSTED_RSS_FEEDS: Record<string, string[]> = {
-  'breaking news': ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.npr.org/1001/rss.xml'],
-  'world & geopolitics': ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://www.aljazeera.com/xml/rss/all.xml'],
-  'politics & policy': ['https://feeds.bbci.co.uk/news/politics/rss.xml', 'https://feeds.npr.org/1014/rss.xml'],
-  'tech & gadgets': ['https://feeds.bbci.co.uk/news/technology/rss.xml', 'https://www.theverge.com/rss/index.xml', 'https://feeds.npr.org/1019/rss.xml'],
+  'us & global breaking news': ['https://feeds.npr.org/1001/rss.xml', 'https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml', 'https://feeds.bbci.co.uk/news/world/rss.xml'],
+  'breaking news': ['https://feeds.npr.org/1001/rss.xml', 'https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml', 'https://feeds.bbci.co.uk/news/world/rss.xml'],
+  'us news & politics': ['https://rss.nytimes.com/services/xml/rss/nyt/US.xml', 'https://feeds.npr.org/1014/rss.xml', 'https://thehill.com/feed/'],
+  'world & geopolitics': ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.npr.org/1004/rss.xml', 'https://www.aljazeera.com/xml/rss/all.xml'],
+  'politics & policy': ['https://feeds.npr.org/1014/rss.xml', 'https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml', 'https://thehill.com/feed/'],
+  'tech & gadgets': ['https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml', 'https://www.theverge.com/rss/index.xml', 'https://feeds.npr.org/1019/rss.xml'],
+  'ai & technology': ['https://techcrunch.com/category/artificial-intelligence/feed/', 'https://feeds.arstechnica.com/arstechnica/index', 'https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml'],
   'ai & software': ['https://techcrunch.com/category/artificial-intelligence/feed/', 'https://feeds.arstechnica.com/arstechnica/index'],
   cybersecurity: ['https://www.bleepingcomputer.com/feed/', 'https://feeds.feedburner.com/TheHackersNews', 'https://krebsonsecurity.com/feed/'],
-  'business & startups': ['https://feeds.bbci.co.uk/news/business/rss.xml', 'https://techcrunch.com/feed/'],
-  'finance & markets': ['https://www.cnbc.com/id/10000664/device/rss/rss.html', 'https://www.cnbc.com/id/100003114/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'],
+  'global business & startups': ['https://rss.nytimes.com/services/xml/rss/nyt/Business.xml', 'https://techcrunch.com/feed/', 'https://feeds.npr.org/1006/rss.xml'],
+  'business & startups': ['https://rss.nytimes.com/services/xml/rss/nyt/Business.xml', 'https://techcrunch.com/feed/', 'https://feeds.bbci.co.uk/news/business/rss.xml'],
+  'us markets & economy': ['https://www.cnbc.com/id/10000664/device/rss/rss.html', 'https://www.cnbc.com/id/100003114/device/rss/rss.html', 'https://feeds.npr.org/1006/rss.xml'],
+  'finance & markets': ['https://www.cnbc.com/id/10000664/device/rss/rss.html', 'https://www.cnbc.com/id/100003114/device/rss/rss.html', 'https://feeds.npr.org/1006/rss.xml'],
   'crypto & web3': ['https://www.coindesk.com/arc/outboundfeeds/rss/', 'https://cointelegraph.com/rss', 'https://decrypt.co/feed'],
-  sports: ['https://feeds.bbci.co.uk/sport/rss.xml', 'https://www.skysports.com/rss/12040', 'https://www.theguardian.com/sport/rss'],
-  'health & wellness': ['https://feeds.bbci.co.uk/news/health/rss.xml', 'https://www.who.int/rss-feeds/news-english.xml', 'https://www.theguardian.com/lifeandstyle/health-and-wellbeing/rss'],
+  'us & global sports': ['https://www.cbssports.com/rss/headlines/', 'https://feeds.bbci.co.uk/sport/rss.xml', 'https://www.theguardian.com/sport/rss'],
+  sports: ['https://www.cbssports.com/rss/headlines/', 'https://feeds.bbci.co.uk/sport/rss.xml', 'https://www.theguardian.com/sport/rss'],
+  'health & wellness': ['https://rss.nytimes.com/services/xml/rss/nyt/Health.xml', 'https://feeds.bbci.co.uk/news/health/rss.xml', 'https://www.who.int/rss-feeds/news-english.xml'],
   'fitness & nutrition': ['https://www.theguardian.com/lifeandstyle/fitness/rss', 'https://www.sciencedaily.com/rss/health_medicine/nutrition.xml', 'https://www.sciencedaily.com/rss/health_medicine/fitness.xml'],
-  'science & space': ['https://www.nasa.gov/rss/dyn/breaking_news.rss', 'https://www.space.com/feeds/all', 'https://feeds.npr.org/1007/rss.xml', 'https://phys.org/rss-feed/'],
+  'science & space': ['https://www.nasa.gov/rss/dyn/breaking_news.rss', 'https://rss.nytimes.com/services/xml/rss/nyt/Science.xml', 'https://www.space.com/feeds/all', 'https://feeds.npr.org/1007/rss.xml'],
   'climate & energy': ['https://www.theguardian.com/environment/climate-crisis/rss', 'https://feeds.bbci.co.uk/news/science_and_environment/rss.xml'],
-  'entertainment & film': ['https://variety.com/feed/', 'https://www.hollywoodreporter.com/feed/', 'https://www.theguardian.com/film/rss', 'https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml'],
-  'celebrity & pop culture': ['https://billboard.com/feed/', 'https://www.theguardian.com/music/rss', 'https://variety.com/feed/', 'https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml'],
+  'hollywood & entertainment': ['https://variety.com/feed/', 'https://www.hollywoodreporter.com/feed/', 'https://feeds.npr.org/1008/rss.xml'],
+  'entertainment & film': ['https://variety.com/feed/', 'https://www.hollywoodreporter.com/feed/', 'https://www.theguardian.com/film/rss'],
+  'music & pop culture': ['https://billboard.com/feed/', 'https://feeds.npr.org/1008/rss.xml', 'https://variety.com/feed/'],
+  'celebrity & pop culture': ['https://billboard.com/feed/', 'https://feeds.npr.org/1008/rss.xml', 'https://variety.com/feed/'],
   'gaming & esports': ['https://www.eurogamer.net/feed', 'https://www.polygon.com/rss/index.xml', 'https://www.gamespot.com/feeds/news/'],
   'automotive & evs': ['https://electrek.co/feed/', 'https://www.theverge.com/rss/index.xml'],
-  'real estate & housing': ['https://www.cnbc.com/id/10000115/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'],
-  'travel & hospitality': ['https://www.theguardian.com/travel/rss', 'https://feeds.bbci.co.uk/news/world/rss.xml'],
+  'us real estate & housing': ['https://www.cnbc.com/id/10000115/device/rss/rss.html', 'https://rss.nytimes.com/services/xml/rss/nyt/RealEstate.xml'],
+  'real estate & housing': ['https://www.cnbc.com/id/10000115/device/rss/rss.html', 'https://rss.nytimes.com/services/xml/rss/nyt/RealEstate.xml'],
+  'travel & hospitality': ['https://rss.nytimes.com/services/xml/rss/nyt/Travel.xml', 'https://www.theguardian.com/travel/rss'],
+  'food & culture': ['https://feeds.npr.org/1053/rss.xml', 'https://www.theguardian.com/food/rss'],
   'food & recipes': ['https://feeds.npr.org/1053/rss.xml', 'https://www.theguardian.com/food/rss'],
+  'careers & education': ['https://feeds.npr.org/1013/rss.xml', 'https://www.theguardian.com/education/rss'],
   'education & careers': ['https://feeds.npr.org/1013/rss.xml', 'https://www.theguardian.com/education/rss'],
   'digital marketing & seo': ['https://www.searchenginejournal.com/feed/', 'https://feeds.feedburner.com/SearchEngineLand'],
   'e-commerce & retail': ['https://www.retaildive.com/feeds/news/', 'https://www.cnbc.com/id/10000116/device/rss/rss.html'],
 };
 
 const KEYWORD_TRUSTED_RSS_FEEDS: Array<{ pattern: RegExp; feeds: string[] }> = [
-  { pattern: /\b(bangladesh|dhaka|bd)\b/i, feeds: ['https://www.thedailystar.net/frontpage/rss.xml', 'https://www.tbsnews.net/top-news/rss.xml', 'https://www.prothomalo.com/feed'] },
-  { pattern: /\b(cricket|ipl|bpl|icc)\b/i, feeds: ['https://www.espncricinfo.com/rss/content/story/feeds/0.xml', 'https://feeds.bbci.co.uk/sport/rss.xml'] },
+  { pattern: /\b(us|usa|america|american|washington|congress|white house|senate|federal)\b/i, feeds: ['https://feeds.npr.org/1001/rss.xml', 'https://rss.nytimes.com/services/xml/rss/nyt/US.xml', 'https://thehill.com/feed/'] },
+  { pattern: /\b(nfl|nba|mlb|nhl|ncaa|ufc|super bowl)\b/i, feeds: ['https://www.cbssports.com/rss/headlines/', 'https://feeds.bbci.co.uk/sport/rss.xml'] },
+  { pattern: /\b(cricket|ipl|icc)\b/i, feeds: ['https://www.espncricinfo.com/rss/content/story/feeds/0.xml', 'https://feeds.bbci.co.uk/sport/rss.xml'] },
   { pattern: /\b(football|soccer|premier league|champions league)\b/i, feeds: ['https://www.skysports.com/rss/12040', 'https://feeds.bbci.co.uk/sport/rss.xml'] },
   { pattern: /\b(crypto|bitcoin|ethereum|blockchain|web3|defi)\b/i, feeds: ['https://www.coindesk.com/arc/outboundfeeds/rss/', 'https://cointelegraph.com/rss'] },
   { pattern: /\b(ai|artificial intelligence|llm|software|developer|coding|programming)\b/i, feeds: ['https://techcrunch.com/category/artificial-intelligence/feed/', 'https://feeds.arstechnica.com/arstechnica/index'] },
   { pattern: /\b(cyber|security|hack|ransomware|malware|privacy)\b/i, feeds: ['https://www.bleepingcomputer.com/feed/', 'https://krebsonsecurity.com/feed/'] },
-  { pattern: /\b(stock|market|finance|invest|economy|banking|trading)\b/i, feeds: ['https://www.cnbc.com/id/10000664/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'] },
+  { pattern: /\b(stock|market|wall street|nasdaq|s&p|fed|finance|invest|economy|banking|trading)\b/i, feeds: ['https://www.cnbc.com/id/10000664/device/rss/rss.html', 'https://rss.nytimes.com/services/xml/rss/nyt/Business.xml'] },
   { pattern: /\b(seo|marketing|ads|social media|content)\b/i, feeds: ['https://www.searchenginejournal.com/feed/', 'https://feeds.feedburner.com/SearchEngineLand'] },
   { pattern: /\b(ecommerce|e-commerce|retail|shopify|amazon)\b/i, feeds: ['https://www.retaildive.com/feeds/news/', 'https://www.cnbc.com/id/10000116/device/rss/rss.html'] },
-  { pattern: /\b(health|medicine|medical|wellness|mental)\b/i, feeds: ['https://feeds.bbci.co.uk/news/health/rss.xml', 'https://www.who.int/rss-feeds/news-english.xml'] },
+  { pattern: /\b(health|medicine|medical|wellness|mental|fda|cdc)\b/i, feeds: ['https://rss.nytimes.com/services/xml/rss/nyt/Health.xml', 'https://feeds.bbci.co.uk/news/health/rss.xml', 'https://www.who.int/rss-feeds/news-english.xml'] },
   { pattern: /\b(fitness|nutrition|diet|workout|gym)\b/i, feeds: ['https://www.theguardian.com/lifeandstyle/fitness/rss', 'https://www.sciencedaily.com/rss/health_medicine/nutrition.xml'] },
-  { pattern: /\b(space|nasa|science|physics|astronomy)\b/i, feeds: ['https://www.nasa.gov/rss/dyn/breaking_news.rss', 'https://www.space.com/feeds/all'] },
+  { pattern: /\b(space|nasa|science|physics|astronomy)\b/i, feeds: ['https://www.nasa.gov/rss/dyn/breaking_news.rss', 'https://rss.nytimes.com/services/xml/rss/nyt/Science.xml'] },
   { pattern: /\b(climate|energy|solar|environment|green)\b/i, feeds: ['https://www.theguardian.com/environment/climate-crisis/rss', 'https://feeds.bbci.co.uk/news/science_and_environment/rss.xml'] },
   { pattern: /\b(game|gaming|esports|playstation|xbox|nintendo)\b/i, feeds: ['https://www.eurogamer.net/feed', 'https://www.polygon.com/rss/index.xml'] },
-  { pattern: /\b(movie|film|cinema|tv|hollywood|entertainment)\b/i, feeds: ['https://variety.com/feed/', 'https://www.theguardian.com/film/rss'] },
-  { pattern: /\b(music|celebrity|pop culture)\b/i, feeds: ['https://billboard.com/feed/', 'https://www.theguardian.com/music/rss'] },
+  { pattern: /\b(movie|film|cinema|tv|hollywood|entertainment|oscars)\b/i, feeds: ['https://variety.com/feed/', 'https://www.hollywoodreporter.com/feed/'] },
+  { pattern: /\b(music|celebrity|pop culture|grammy)\b/i, feeds: ['https://billboard.com/feed/', 'https://feeds.npr.org/1008/rss.xml'] },
   { pattern: /\b(ev|electric vehicle|car|auto|tesla)\b/i, feeds: ['https://electrek.co/feed/', 'https://www.theverge.com/rss/index.xml'] },
-  { pattern: /\b(real estate|housing|property|mortgage)\b/i, feeds: ['https://www.cnbc.com/id/10000115/device/rss/rss.html', 'https://feeds.bbci.co.uk/news/business/rss.xml'] },
-  { pattern: /\b(travel|tourism|airline|hotel)\b/i, feeds: ['https://www.theguardian.com/travel/rss', 'https://feeds.bbci.co.uk/news/world/rss.xml'] },
+  { pattern: /\b(real estate|housing|property|mortgage)\b/i, feeds: ['https://www.cnbc.com/id/10000115/device/rss/rss.html', 'https://rss.nytimes.com/services/xml/rss/nyt/RealEstate.xml'] },
+  { pattern: /\b(travel|tourism|airline|hotel)\b/i, feeds: ['https://rss.nytimes.com/services/xml/rss/nyt/Travel.xml', 'https://www.theguardian.com/travel/rss'] },
   { pattern: /\b(food|recipe|cooking|culinary|restaurant)\b/i, feeds: ['https://feeds.npr.org/1053/rss.xml', 'https://www.theguardian.com/food/rss'] },
   { pattern: /\b(education|university|school|career|job)\b/i, feeds: ['https://feeds.npr.org/1013/rss.xml', 'https://www.theguardian.com/education/rss'] },
 ];
@@ -606,12 +669,12 @@ function selectTrustedFeedsForNiche(niche: string, customTopic = ''): string[] {
       return feeds;
     }
   }
-  return ['https://feeds.bbci.co.uk/news/world/rss.xml', 'https://feeds.npr.org/1001/rss.xml'];
+  return ['https://feeds.npr.org/1001/rss.xml', 'https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml', 'https://feeds.bbci.co.uk/news/world/rss.xml'];
 }
 
 function buildNewsSearchFeedUrls(query: string): string[] {
   const cleanQuery = query.replace(/[&/]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const encoded = encodeURIComponent(cleanQuery || 'breaking news');
+  const encoded = encodeURIComponent(cleanQuery || 'US global breaking news');
   return [
     `https://www.bing.com/news/search?q=${encoded}&format=rss&mkt=en-US&setLang=en`,
     `https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en`,
@@ -640,24 +703,30 @@ export async function fetchLiveNewsFallbackContext(params: {
   const niche = params.niche.trim();
   const customTopic = params.topic?.trim() || '';
   const nicheFeeds = selectTrustedFeedsForNiche(niche, customTopic);
-  const searchQuery = customTopic ? `${customTopic} ${niche}` : niche;
+  const needsUsGlobalQualifier =
+    !customTopic && !/\b(us|usa|american|world|global|hollywood)\b/i.test(niche);
+  const searchQuery = customTopic
+    ? `${customTopic} ${niche}`
+    : needsUsGlobalQualifier
+      ? `US global ${niche}`
+      : niche;
   const searchFeeds = buildNewsSearchFeedUrls(searchQuery);
 
-  // Prefer Google News RSS (with <source> publisher metadata) + curated niche trusted RSS feeds
+  // Prefer US & Global curated trusted RSS feeds + Google News US RSS
   const candidateFeeds = customTopic
     ? [
         searchFeeds[1],
         nicheFeeds[0],
         nicheFeeds[1],
-        'https://feeds.bbci.co.uk/news/world/rss.xml',
+        'https://feeds.npr.org/1001/rss.xml',
         searchFeeds[0],
       ].filter(Boolean)
     : [
         nicheFeeds[0],
         nicheFeeds[1],
         searchFeeds[1],
-        'https://feeds.bbci.co.uk/news/world/rss.xml',
         'https://feeds.npr.org/1001/rss.xml',
+        'https://feeds.bbci.co.uk/news/world/rss.xml',
       ].filter(Boolean);
 
   const inWorker = isCloudflareWorkerRuntime();
@@ -719,10 +788,17 @@ export async function fetchLiveNewsFallbackContext(params: {
         }
       }
 
+      const nowMs = Date.now();
+      const recentWindowMs = 18 * 3600_000;
       const freshTrusted = trustedItems.filter(
         (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
       );
-      if (freshTrusted.length >= (inWorker ? 1 : 3)) {
+      const hasBreakingFreshTrusted = freshTrusted.some(
+        (entry) =>
+          typeof entry.item.publishedAtMs === 'number' &&
+          nowMs - entry.item.publishedAtMs <= recentWindowMs
+      );
+      if (inWorker ? hasBreakingFreshTrusted : freshTrusted.length >= 4 && feedIdx >= 1) {
         break;
       }
       if (inWorker && feedIdx >= 1 && trustedItems.length > 0) {
@@ -732,7 +808,7 @@ export async function fetchLiveNewsFallbackContext(params: {
         const freshGeneral = generalItems.filter(
           (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
         );
-        if (freshGeneral.length >= 2) {
+        if (freshGeneral.length >= 2 && feedIdx >= 1) {
           break;
         }
       }
@@ -748,10 +824,21 @@ export async function fetchLiveNewsFallbackContext(params: {
     return null;
   }
 
+  // Sort all collected stories strictly newest-first by publishedAtMs so the most recently uploaded story leads
+  collectedItems.sort((a, b) => (b.item.publishedAtMs ?? -1) - (a.item.publishedAtMs ?? -1));
+
   const uncovered = collectedItems.filter(
     (entry) => !isTopicAlreadyCovered(entry.item.title, normalizedRecent)
   );
-  const selected = (uncovered.length > 0 ? uncovered : collectedItems).slice(0, 5);
+  const pool = uncovered.length > 0 ? uncovered : collectedItems;
+  const maxFreshAgeMs = 72 * 3600_000;
+  const nowSelectionMs = Date.now();
+  const recentPool = pool.filter(
+    (entry) =>
+      typeof entry.item.publishedAtMs === 'number' &&
+      nowSelectionMs - entry.item.publishedAtMs <= maxFreshAgeMs
+  );
+  const selected = (recentPool.length > 0 ? recentPool : pool).slice(0, 5);
   const lead = selected[0];
 
   // Best-effort full-article enrichment on the #1 direct story when RSS snippet is short
@@ -777,7 +864,8 @@ export async function fetchLiveNewsFallbackContext(params: {
   }
 
   const lines = selected.map((entry, idx) => {
-    const metaParts = [entry.item.publisherName, entry.item.date, entry.item.link]
+    const ageLabel = formatRelativeAge(entry.item.publishedAtMs);
+    const metaParts = [entry.item.publisherName, ageLabel, entry.item.date, entry.item.link]
       .filter(Boolean)
       .join(' · ');
     return `${idx + 1}. ${entry.item.title}${metaParts ? ` (${metaParts})` : ''}\n${entry.item.summary}`;
@@ -790,8 +878,8 @@ export async function fetchLiveNewsFallbackContext(params: {
   return {
     url: lead.item.link,
     title: `Live Trusted News (${customTopic || niche})`,
-    summary: `Live Verified News Stories for "${customTopic || niche}" (${
-      uncovered.length > 0 ? 'Fresh Uncovered Stories' : 'Latest Stories'
+    summary: `Most Recently Published Verified News for "${customTopic || niche}" (${
+      uncovered.length > 0 ? 'Newest Uncovered Stories First' : 'Newest Available Stories'
     }):\n\n${lines.join('\n\n')}${leadBlock}`.slice(0, 4800),
     feedType: 'rss',
     relatedSources: selected.map((entry) => entry.source),
