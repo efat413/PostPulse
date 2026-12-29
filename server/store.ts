@@ -907,6 +907,14 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       firstComment: typeof meta.firstComment === 'string' ? meta.firstComment : undefined,
       firstCommentResults: Array.isArray(meta.firstCommentResults) ? meta.firstCommentResults : [],
       queueOrder: typeof meta.queueOrder === 'number' ? meta.queueOrder : null,
+      recurrence:
+        meta.recurrence === 'daily' ||
+        meta.recurrence === 'weekly' ||
+        meta.recurrence === 'monthly'
+          ? meta.recurrence
+          : 'none',
+      recurrenceEndAt: typeof meta.recurrenceEndAt === 'string' ? meta.recurrenceEndAt : null,
+      parentRecurringId: typeof meta.parentRecurringId === 'string' ? meta.parentRecurringId : null,
       targetConnectionIds: safeParseJson<string[]>(r.target_connection_ids_json, []),
       status,
       scheduledAt: r.scheduled_at ?? null,
@@ -1554,6 +1562,9 @@ async function persistDiffToD1(
         firstComment: p.firstComment,
         firstCommentResults: p.firstCommentResults ?? [],
         queueOrder: p.queueOrder ?? null,
+        recurrence: p.recurrence ?? 'none',
+        recurrenceEndAt: p.recurrenceEndAt ?? null,
+        parentRecurringId: p.parentRecurringId ?? null,
       };
       statements.push({
         sql: `INSERT OR REPLACE INTO custom_posts (id, user_id, title, caption, platform_captions_json, media_type, media_url, link_url, target_connection_ids_json, status, scheduled_at, timezone, published_at, results_json, meta_json, created_at, updated_at)

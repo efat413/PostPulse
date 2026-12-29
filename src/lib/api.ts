@@ -2,11 +2,14 @@ import type {
   ActivityLog,
   AdminBackendOverview,
   AutomationSchedule,
+  CalendarQueueSettings,
   ConnectionPingResult,
   ConnectionSummary,
   CustomPostMediaType,
   CustomPostRecord,
+  CustomPostRecurrence,
   FreeImageCandidate,
+  ScheduleConflict,
   GeneratedContentBundle,
   InboxAttachment,
   InboxChannelPingResult,
@@ -691,6 +694,72 @@ export const api = {
       method: 'DELETE',
       token,
     });
+  },
+  rescheduleCustomPost(
+    token: string,
+    id: string,
+    payload: {
+      scheduledAt: string;
+      timezone?: string;
+      recurrence?: CustomPostRecurrence;
+      recurrenceEndAt?: string | null;
+      status?: 'scheduled' | 'queued';
+    }
+  ) {
+    return requestJson<{ customPost: CustomPostRecord; conflicts: ScheduleConflict[] }>(
+      `/api/custom-posts/${id}/reschedule`,
+      {
+        method: 'POST',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  getCalendarOverview(token: string) {
+    return requestJson<{
+      posts: CustomPostRecord[];
+      conflicts: ScheduleConflict[];
+      queueSettings: CalendarQueueSettings;
+      cronSchedule: string;
+    }>('/api/calendar/overview', { token });
+  },
+  updateQueueSettings(
+    token: string,
+    payload: { paused?: boolean; defaultTimezone?: string }
+  ) {
+    return requestJson<{ queueSettings: CalendarQueueSettings }>(
+      '/api/calendar/queue-settings',
+      {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  swapQueuedPosts(token: string, postIdA: string, postIdB: string) {
+    return requestJson<{ ok: boolean }>('/api/calendar/queue-swap', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ postIdA, postIdB }),
+    });
+  },
+  bulkSchedulePosts(
+    token: string,
+    payload: {
+      postIds: string[];
+      startAt: string;
+      intervalHours: number;
+      timezone?: string;
+    }
+  ) {
+    return requestJson<{ updated: CustomPostRecord[]; conflicts: ScheduleConflict[] }>(
+      '/api/calendar/bulk-schedule',
+      {
+        method: 'POST',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
   },
   getSmmDashboard(
     token: string,

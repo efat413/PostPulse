@@ -3,9 +3,11 @@ import {
   ALL_PLATFORMS,
   PLATFORM_META,
   type ActivityLog,
+  type CalendarQueueSettings,
   type ConnectionPingResult,
   type ConnectionSummary,
   type CustomPostRecord,
+  type CustomPostRecurrence,
   type InboxAttachment,
   type InboxAttachmentType,
   type InboxConversationStatus,
@@ -60,7 +62,11 @@ import {
 } from './crypto.ts';
 import {
   computeNextQueueSlotIso,
+  detectScheduleConflicts,
   dispatchCustomPost,
+  getUserQueueSettings,
+  isScheduledTimeInPast,
+  setUserQueueSettings,
   validateCustomPostInput,
 } from './customPosts.ts';
 import { d1Query, isD1Configured } from './d1.ts';
@@ -4791,6 +4797,12 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           400
         );
       }
+      if (mode === 'schedule' && validation.scheduledAt && isScheduledTimeInPast(validation.scheduledAt)) {
+        return jsonResponse(
+          { error: 'Cannot schedule a post in the past. Choose a future date and time.' },
+          400
+        );
+      }
 
       const db = await refreshDbFromD1();
       const ownedConnIds = new Set(
@@ -4837,6 +4849,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         firstComment: validation.firstComment,
         firstCommentResults: [],
         queueOrder,
+        recurrence: validation.recurrence,
+        recurrenceEndAt: validation.recurrenceEndAt,
+        parentRecurringId: null,
         targetConnectionIds: validTargets,
         status:
           mode === 'schedule'
@@ -5011,10 +5026,36 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         scheduledAt:
           body.scheduledAt !== undefined ? body.scheduledAt : existing.scheduledAt,
         timezone: body.timezone !== undefined ? body.timezone : existing.timezone,
+        recurrence:
+          body.recurrence !== undefined ? body.recurrence : existing.recurrence,
+        recurrenceEndAt:
+          body.recurrenceEndAt !== undefined
+            ? body.recurrenceEndAt
+            : existing.recurrenceEndAt,
       };
       const validation = validateCustomPostInput(merged);
       if (validation.ok === false) {
         return jsonResponse({ error: validation.error }, 400);
+      }
+
+      const nextStatusCandidate =
+        body.status === 'queued' ||
+        body.status === 'scheduled' ||
+        body.status === 'draft' ||
+        body.status === 'cancelled'
+          ? body.status
+          : existing.status;
+
+      if (
+        nextStatusCandidate === 'scheduled' &&
+        body.scheduledAt !== undefined &&
+        validation.scheduledAt &&
+        isScheduledTimeInPast(validation.scheduledAt)
+      ) {
+        return jsonResponse(
+          { error: 'Cannot schedule a post in the past. Choose a future date and time.' },
+          400
+        );
       }
 
       const ownedConnIds = new Set(
@@ -5049,6 +5090,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         target.targetConnectionIds = validTargets;
         target.scheduledAt = validation.scheduledAt;
         target.timezone = validation.timezone;
+        target.recurrence = validation.recurrence;
+        target.recurrenceEndAt = validation.recurrenceEndAt;
         if (body.status === 'queued') {
           target.status = 'queued';
           target.scheduledAt =
@@ -5071,6 +5114,213 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       });
 
       return jsonResponse({ customPost: updated });
+    }
+
+    const customPostRescheduleMatch =
+      /^\/api\/custom-posts\/([a-zA-Z0-9_-]{3,80})\/reschedule$/.exec(pathname);
+    if (method === 'POST' && customPostRescheduleMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const postId = customPostRescheduleMatch[1];
+      const body = await readJsonBody(request);
+      const rawDate = typeof body.scheduledAt === 'string' ? body.scheduledAt.trim() : '';
+      if (!rawDate) {
+        return jsonResponse({ error: 'A future scheduled date/time is required.' }, 400);
+      }
+      const parsedDate = new Date(rawDate);
+      if (Number.isNaN(parsedDate.getTime())) {
+        return jsonResponse({ error: 'Invalid date/time format.' }, 400);
+      }
+      const iso = parsedDate.toISOString();
+      if (isScheduledTimeInPast(iso)) {
+        return jsonResponse(
+          { error: 'Cannot reschedule a post into the past. Choose a future date/time.' },
+          400
+        );
+      }
+      const recurrence: CustomPostRecurrence | undefined =
+        body.recurrence === 'none' ||
+        body.recurrence === 'daily' ||
+        body.recurrence === 'weekly' ||
+        body.recurrence === 'monthly'
+          ? body.recurrence
+          : undefined;
+      let recurrenceEndAt: string | null | undefined = undefined;
+      if (body.recurrenceEndAt === null || body.recurrenceEndAt === '') {
+        recurrenceEndAt = null;
+      } else if (typeof body.recurrenceEndAt === 'string' && body.recurrenceEndAt.trim()) {
+        const parsedEnd = new Date(body.recurrenceEndAt.trim());
+        if (Number.isNaN(parsedEnd.getTime())) {
+          return jsonResponse({ error: 'Invalid recurring end date.' }, 400);
+        }
+        recurrenceEndAt = parsedEnd.toISOString();
+      }
+      const tz =
+        typeof body.timezone === 'string' && body.timezone.trim()
+          ? body.timezone.trim().slice(0, 64)
+          : undefined;
+
+      let updated: CustomPostRecord | null = null;
+      let notFound = false;
+      let alreadyPublished = false;
+      await saveDb((draft) => {
+        const target = (draft.customPosts ?? []).find(
+          (p) => p.id === postId && p.userId === auth.user.id
+        );
+        if (!target) {
+          notFound = true;
+          return;
+        }
+        if (target.status === 'published') {
+          alreadyPublished = true;
+          return;
+        }
+        target.scheduledAt = iso;
+        target.status = body.status === 'queued' ? 'queued' : 'scheduled';
+        if (tz) target.timezone = tz;
+        if (recurrence !== undefined) target.recurrence = recurrence;
+        if (recurrenceEndAt !== undefined) target.recurrenceEndAt = recurrenceEndAt;
+        target.updatedAt = new Date().toISOString();
+        updated = structuredClone(target);
+      });
+      if (notFound) return jsonResponse({ error: 'Custom post not found.' }, 404);
+      if (alreadyPublished) {
+        return jsonResponse(
+          { error: 'Published posts cannot be rescheduled. Duplicate it to schedule again.' },
+          400
+        );
+      }
+      const refreshed = await refreshDbFromD1();
+      const userPosts = (refreshed.customPosts ?? []).filter((p) => p.userId === auth.user.id);
+      return jsonResponse({
+        customPost: updated,
+        conflicts: detectScheduleConflicts(userPosts),
+      });
+    }
+
+    // --- PART 06: Content Calendar & Queue Management ---
+    if (method === 'GET' && pathname === '/api/calendar/overview') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const posts = (db.customPosts ?? [])
+        .filter((p) => p.userId === auth.user.id)
+        .sort((a, b) => (a.scheduledAt || a.createdAt).localeCompare(b.scheduledAt || b.createdAt));
+      const conflicts = detectScheduleConflicts(posts);
+      const queueSettings = await getUserQueueSettings(auth.user.id);
+      return jsonResponse({
+        posts,
+        conflicts,
+        queueSettings,
+        cronSchedule: '*/5 * * * *',
+      });
+    }
+
+    if (method === 'PATCH' && pathname === '/api/calendar/queue-settings') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const patch: Partial<Pick<CalendarQueueSettings, 'paused' | 'defaultTimezone'>> = {};
+      if (typeof body.paused === 'boolean') patch.paused = body.paused;
+      if (typeof body.defaultTimezone === 'string' && body.defaultTimezone.trim()) {
+        patch.defaultTimezone = body.defaultTimezone.trim().slice(0, 64);
+      }
+      const queueSettings = await setUserQueueSettings(auth.user.id, patch);
+      return jsonResponse({ queueSettings });
+    }
+
+    if (method === 'POST' && pathname === '/api/calendar/queue-swap') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const postIdA = typeof body.postIdA === 'string' ? body.postIdA.trim() : '';
+      const postIdB = typeof body.postIdB === 'string' ? body.postIdB.trim() : '';
+      if (!postIdA || !postIdB || postIdA === postIdB) {
+        return jsonResponse({ error: 'Provide two distinct queued post IDs to swap.' }, 400);
+      }
+      let swapped = false;
+      await saveDb((draft) => {
+        const a = (draft.customPosts ?? []).find(
+          (p) => p.id === postIdA && p.userId === auth.user.id && p.status === 'queued'
+        );
+        const b = (draft.customPosts ?? []).find(
+          (p) => p.id === postIdB && p.userId === auth.user.id && p.status === 'queued'
+        );
+        if (!a || !b) return;
+        const tempSched = a.scheduledAt;
+        a.scheduledAt = b.scheduledAt;
+        b.scheduledAt = tempSched;
+        const nowIso = new Date().toISOString();
+        a.updatedAt = nowIso;
+        b.updatedAt = nowIso;
+        swapped = true;
+      });
+      if (!swapped) {
+        return jsonResponse({ error: 'Both posts must be in your active queue.' }, 404);
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/calendar/bulk-schedule') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const postIds = Array.isArray(body.postIds)
+        ? Array.from(
+            new Set(
+              body.postIds
+                .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                .filter(Boolean)
+            )
+          ).slice(0, 50)
+        : [];
+      if (postIds.length === 0) {
+        return jsonResponse({ error: 'Select at least one post for bulk scheduling.' }, 400);
+      }
+      const rawStart = typeof body.startAt === 'string' ? body.startAt.trim() : '';
+      const startDate = new Date(rawStart);
+      if (!rawStart || Number.isNaN(startDate.getTime())) {
+        return jsonResponse({ error: 'Provide a valid starting date and time.' }, 400);
+      }
+      if (isScheduledTimeInPast(startDate.toISOString())) {
+        return jsonResponse({ error: 'Bulk schedule start time must be in the future.' }, 400);
+      }
+      const intervalHoursRaw = Number(body.intervalHours);
+      const intervalHours =
+        Number.isFinite(intervalHoursRaw) && intervalHoursRaw >= 0.5 && intervalHoursRaw <= 720
+          ? intervalHoursRaw
+          : 24;
+      const tz =
+        typeof body.timezone === 'string' && body.timezone.trim()
+          ? body.timezone.trim().slice(0, 64)
+          : undefined;
+
+      const updated: CustomPostRecord[] = [];
+      const intervalMs = Math.round(intervalHours * 60 * 60 * 1000);
+      await saveDb((draft) => {
+        let slotIdx = 0;
+        const nowIso = new Date().toISOString();
+        for (const id of postIds) {
+          const target = (draft.customPosts ?? []).find(
+            (p) => p.id === id && p.userId === auth.user.id && p.status !== 'published'
+          );
+          if (!target) continue;
+          const slotIso = new Date(startDate.getTime() + slotIdx * intervalMs).toISOString();
+          target.scheduledAt = slotIso;
+          target.status = 'scheduled';
+          if (tz) target.timezone = tz;
+          target.updatedAt = nowIso;
+          updated.push(structuredClone(target));
+          slotIdx += 1;
+        }
+      });
+
+      const refreshed = await refreshDbFromD1();
+      const userPosts = (refreshed.customPosts ?? []).filter((p) => p.userId === auth.user.id);
+      return jsonResponse({
+        updated,
+        conflicts: detectScheduleConflicts(userPosts),
+      });
     }
 
     if (method === 'DELETE' && customPostItemMatch) {

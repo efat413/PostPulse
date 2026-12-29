@@ -807,6 +807,8 @@ export interface CustomPostFirstCommentResult {
   createdAt: string;
 }
 
+export type CustomPostRecurrence = 'none' | 'daily' | 'weekly' | 'monthly';
+
 export interface CustomPostRecord {
   id: string;
   userId: string;
@@ -827,6 +829,9 @@ export interface CustomPostRecord {
   firstComment?: string;
   firstCommentResults?: CustomPostFirstCommentResult[];
   queueOrder?: number | null;
+  recurrence?: CustomPostRecurrence;
+  recurrenceEndAt?: string | null;
+  parentRecurringId?: string | null;
   targetConnectionIds: string[];
   status: CustomPostStatus;
   scheduledAt: string | null;
@@ -835,6 +840,19 @@ export interface CustomPostRecord {
   results: CustomPostTargetResult[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CalendarQueueSettings {
+  paused: boolean;
+  defaultTimezone: string;
+  updatedAt: string;
+}
+
+export interface ScheduleConflict {
+  postIdA: string;
+  postIdB: string;
+  sharedConnectionIds: string[];
+  minutesApart: number;
 }
 
 // --- SMM Platform: Part 01 (Social Dashboard) & Part 02 (Social Account Management) ---

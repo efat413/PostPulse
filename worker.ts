@@ -1,3 +1,4 @@
+import { runDueCustomPosts } from './server/customPosts.ts';
 import {
   setD1Binding,
   syncWorkerEnv,
@@ -122,9 +123,14 @@ export default {
   ): Promise<void> {
     detectAndBindEnvironment(env);
     ctx.waitUntil(
-      runDueSchedules().catch((err) => {
-        console.error('Cloudflare Worker cron runDueSchedules failed:', err);
-      })
+      Promise.allSettled([
+        runDueSchedules().catch((err) => {
+          console.error('Cloudflare Worker cron runDueSchedules failed:', err);
+        }),
+        runDueCustomPosts().catch((err) => {
+          console.error('Cloudflare Worker cron runDueCustomPosts failed:', err);
+        }),
+      ])
     );
   },
 };

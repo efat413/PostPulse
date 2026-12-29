@@ -1,13 +1,17 @@
 import type {
+  CalendarQueueSettings,
   CustomPostFirstCommentResult,
   CustomPostMediaType,
   CustomPostRecord,
+  CustomPostRecurrence,
   CustomPostStatus,
   CustomPostTargetResult,
   GeneratedContentBundle,
   PlatformId,
+  ScheduleConflict,
 } from '../src/types.ts';
 import { decryptCredentials } from './crypto.ts';
+import { d1Query, isD1Configured } from './d1.ts';
 import {
   publishWithFailover,
   validatePublicHttpsUrl,
@@ -15,6 +19,143 @@ import {
   type ImageByteCache,
 } from './publishers.ts';
 import { appendLog, refreshDbFromD1, saveDb, type StoredConnection } from './store.ts';
+
+const QUEUE_CONFIG_ID = 'smm_queue_settings';
+const globalQueueCache = globalThis as typeof globalThis & {
+  __postpulseQueueSettings?: Map<string, CalendarQueueSettings>;
+};
+const memQueueSettings: Map<string, CalendarQueueSettings> =
+  (globalQueueCache.__postpulseQueueSettings ??= new Map());
+
+async function loadAllQueueSettings(): Promise<Record<string, CalendarQueueSettings>> {
+  if (isD1Configured()) {
+    try {
+      const res = await d1Query<{ config_json: string }>(
+        'SELECT config_json FROM site_config WHERE id = ? LIMIT 1',
+        [QUEUE_CONFIG_ID]
+      );
+      const raw = res.results[0]?.config_json;
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, CalendarQueueSettings>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [uid, cfg] of Object.entries(parsed)) {
+            memQueueSettings.set(uid, cfg);
+          }
+          return parsed;
+        }
+      }
+      return {};
+    } catch {
+      // Fallback to in-memory cache if D1 lookup fails temporarily
+    }
+  }
+  return Object.fromEntries(memQueueSettings.entries());
+}
+
+export async function getUserQueueSettings(userId: string): Promise<CalendarQueueSettings> {
+  const all = await loadAllQueueSettings();
+  return (
+    all[userId] ?? {
+      paused: false,
+      defaultTimezone: 'UTC',
+      updatedAt: new Date().toISOString(),
+    }
+  );
+}
+
+export async function setUserQueueSettings(
+  userId: string,
+  patch: Partial<Pick<CalendarQueueSettings, 'paused' | 'defaultTimezone'>>
+): Promise<CalendarQueueSettings> {
+  const all = await loadAllQueueSettings();
+  const prev = all[userId] ?? {
+    paused: false,
+    defaultTimezone: 'UTC',
+    updatedAt: new Date().toISOString(),
+  };
+  const next: CalendarQueueSettings = {
+    paused: typeof patch.paused === 'boolean' ? patch.paused : prev.paused,
+    defaultTimezone:
+      typeof patch.defaultTimezone === 'string' && patch.defaultTimezone.trim()
+        ? patch.defaultTimezone.trim().slice(0, 64)
+        : prev.defaultTimezone,
+    updatedAt: new Date().toISOString(),
+  };
+  all[userId] = next;
+  memQueueSettings.set(userId, next);
+  if (isD1Configured()) {
+    await d1Query(
+      `INSERT OR REPLACE INTO site_config (id, config_json, updated_at) VALUES (?, ?, ?)`,
+      [QUEUE_CONFIG_ID, JSON.stringify(all), next.updatedAt]
+    ).catch(() => {});
+  }
+  return next;
+}
+
+export function isScheduledTimeInPast(iso: string, graceMs = 30_000): boolean {
+  const ts = new Date(iso).getTime();
+  return !Number.isFinite(ts) || ts < Date.now() - graceMs;
+}
+
+export function computeNextRecurrenceIso(
+  baseIso: string,
+  recurrence: CustomPostRecurrence
+): string | null {
+  if (recurrence === 'none') return null;
+  const base = new Date(baseIso);
+  if (Number.isNaN(base.getTime())) return null;
+  const next = new Date(base.getTime());
+  if (recurrence === 'daily') {
+    next.setUTCDate(next.getUTCDate() + 1);
+  } else if (recurrence === 'weekly') {
+    next.setUTCDate(next.getUTCDate() + 7);
+  } else if (recurrence === 'monthly') {
+    next.setUTCMonth(next.getUTCMonth() + 1);
+  }
+  while (next.getTime() <= Date.now() + 60_000) {
+    if (recurrence === 'daily') next.setUTCDate(next.getUTCDate() + 1);
+    else if (recurrence === 'weekly') next.setUTCDate(next.getUTCDate() + 7);
+    else next.setUTCMonth(next.getUTCMonth() + 1);
+  }
+  return next.toISOString();
+}
+
+export function detectScheduleConflicts(
+  posts: CustomPostRecord[],
+  windowMinutes = 15
+): ScheduleConflict[] {
+  const active = posts
+    .filter((p) => (p.status === 'scheduled' || p.status === 'queued') && p.scheduledAt)
+    .map((p) => ({
+      post: p,
+      ts: new Date(p.scheduledAt as string).getTime(),
+    }))
+    .filter((item) => Number.isFinite(item.ts))
+    .sort((a, b) => a.ts - b.ts);
+
+  const conflicts: ScheduleConflict[] = [];
+  const windowMs = windowMinutes * 60 * 1000;
+
+  for (let i = 0; i < active.length; i += 1) {
+    const a = active[i];
+    const setA = new Set(a.post.targetConnectionIds);
+    for (let j = i + 1; j < active.length; j += 1) {
+      const b = active[j];
+      const diffMs = Math.abs(b.ts - a.ts);
+      if (diffMs > windowMs) break;
+      const shared = b.post.targetConnectionIds.filter((id) => setA.has(id));
+      if (shared.length > 0) {
+        conflicts.push({
+          postIdA: a.post.id,
+          postIdB: b.post.id,
+          sharedConnectionIds: shared,
+          minutesApart: Math.round(diffMs / 60_000),
+        });
+      }
+    }
+  }
+  return conflicts;
+}
 
 const runningCustomPostIds = new Set<string>();
 const MAX_CAROUSEL_IMAGES = 10;
@@ -796,6 +937,8 @@ export function validateCustomPostInput(input: Record<string, unknown>):
       targetConnectionIds: string[];
       scheduledAt: string | null;
       timezone?: string;
+      recurrence: CustomPostRecurrence;
+      recurrenceEndAt: string | null;
     }
   | { ok: false; error: string } {
   const caption = typeof input.caption === 'string' ? input.caption.trim() : '';
@@ -945,6 +1088,22 @@ export function validateCustomPostInput(input: Record<string, unknown>):
       ? input.timezone.trim().slice(0, 64)
       : undefined;
 
+  const recurrence: CustomPostRecurrence =
+    input.recurrence === 'daily' ||
+    input.recurrence === 'weekly' ||
+    input.recurrence === 'monthly'
+      ? input.recurrence
+      : 'none';
+
+  let recurrenceEndAt: string | null = null;
+  if (typeof input.recurrenceEndAt === 'string' && input.recurrenceEndAt.trim()) {
+    const parsedEnd = new Date(input.recurrenceEndAt.trim());
+    if (Number.isNaN(parsedEnd.getTime())) {
+      return { ok: false, error: 'Recurring end date is invalid.' };
+    }
+    recurrenceEndAt = parsedEnd.toISOString();
+  }
+
   const platformCaptions: Partial<Record<PlatformId, string>> = {};
   if (input.platformCaptions && typeof input.platformCaptions === 'object') {
     for (const [k, v] of Object.entries(input.platformCaptions as Record<string, unknown>)) {
@@ -1005,6 +1164,8 @@ export function validateCustomPostInput(input: Record<string, unknown>):
     targetConnectionIds,
     scheduledAt,
     timezone,
+    recurrence,
+    recurrenceEndAt,
   };
 }
 
@@ -1205,6 +1366,40 @@ export async function dispatchCustomPost(postId: string): Promise<CustomPostReco
       target.firstCommentResults = firstCommentResults;
       target.publishedAt = successes > 0 ? target.publishedAt || finishedIso : target.publishedAt;
       target.updatedAt = finishedIso;
+
+      // Spawn the next recurring occurrence as a fresh draft-clean scheduled post (never re-publish same ID).
+      if (
+        successes > 0 &&
+        target.recurrence &&
+        target.recurrence !== 'none' &&
+        target.scheduledAt
+      ) {
+        const nextOccIso = computeNextRecurrenceIso(target.scheduledAt, target.recurrence);
+        const endMs = target.recurrenceEndAt ? new Date(target.recurrenceEndAt).getTime() : null;
+        const alreadySpawned = draft.customPosts.some(
+          (p) => p.parentRecurringId === target.id
+        );
+        if (
+          nextOccIso &&
+          !alreadySpawned &&
+          (endMs === null || !Number.isFinite(endMs) || new Date(nextOccIso).getTime() <= endMs)
+        ) {
+          const nextId = `cpost_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          draft.customPosts.unshift({
+            ...structuredClone(target),
+            id: nextId,
+            status: 'scheduled',
+            scheduledAt: nextOccIso,
+            publishedAt: null,
+            results: [],
+            firstCommentResults: [],
+            parentRecurringId: target.id,
+            createdAt: finishedIso,
+            updatedAt: finishedIso,
+          });
+        }
+      }
+
       updatedPost = structuredClone(target);
 
       appendLog(draft, {
@@ -1224,9 +1419,13 @@ export async function dispatchCustomPost(postId: string): Promise<CustomPostReco
 
 export async function runDueCustomPosts(): Promise<number> {
   const db = await refreshDbFromD1();
+  const queueSettings = await loadAllQueueSettings();
   const nowMs = Date.now();
   const due = (db.customPosts ?? []).filter((p) => {
     if ((p.status !== 'scheduled' && p.status !== 'queued') || !p.scheduledAt) return false;
+    if (p.status === 'queued' && queueSettings[p.userId]?.paused) {
+      return false;
+    }
     const ts = new Date(p.scheduledAt).getTime();
     return Number.isFinite(ts) && ts <= nowMs;
   });

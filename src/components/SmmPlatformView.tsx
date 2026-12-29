@@ -1,13 +1,27 @@
 import React from 'react';
-import { Inbox, LayoutDashboard, MessageSquareText, PenSquare, Users } from 'lucide-react';
+import {
+  CalendarDays,
+  Inbox,
+  LayoutDashboard,
+  MessageSquareText,
+  PenSquare,
+  Users,
+} from 'lucide-react';
 import type { ConnectionSummary } from '../types';
 import { CustomPostsView } from './CustomPostsView';
 import { SmmAccountsView } from './SmmAccountsView';
+import { SmmCalendarView } from './SmmCalendarView';
 import { SmmCommentsView } from './SmmCommentsView';
 import { SmmDashboardView } from './SmmDashboardView';
 import { UnifiedInboxView } from './UnifiedInboxView';
 
-export type SmmTabId = 'dashboard' | 'accounts' | 'custom-posts' | 'inbox' | 'comments';
+export type SmmTabId =
+  | 'dashboard'
+  | 'accounts'
+  | 'custom-posts'
+  | 'calendar'
+  | 'inbox'
+  | 'comments';
 
 interface SmmPlatformViewProps {
   token: string;
@@ -40,8 +54,14 @@ export const SMM_TABS: {
   {
     id: 'custom-posts',
     label: 'Custom Posts',
-    description: 'Manual captions, images/videos & targeted Page scheduling',
+    description: 'Manual captions, images/videos & targeted Page publishing',
     icon: PenSquare,
+  },
+  {
+    id: 'calendar',
+    label: 'Content Calendar',
+    description: 'Monthly, weekly & daily scheduler, queue & Cloudflare Cron',
+    icon: CalendarDays,
   },
   {
     id: 'inbox',
@@ -70,7 +90,7 @@ export function SmmPlatformView({
 
   return (
     <div className="space-y-6">
-      {/* Active SMM Page Header (sub-navigation now lives in the left sidebar) */}
+      {/* Active SMM Page Header (sub-navigation lives in the left sidebar) */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-1">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
@@ -102,6 +122,14 @@ export function SmmPlatformView({
           token={token}
           connections={connections}
           onGoToConnections={onGoToConnections}
+        />
+      )}
+
+      {activeTab === 'calendar' && (
+        <SmmCalendarView
+          token={token}
+          connections={connections}
+          onGoToComposer={() => onTabChange('custom-posts')}
         />
       )}
 
