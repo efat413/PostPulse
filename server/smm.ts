@@ -22,6 +22,7 @@ import {
   type StoredSmmAccount,
   type StoredSmmComment,
 } from './store.ts';
+import { analyzeCommentRisk } from './smmComments.ts';
 
 const EXPIRING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const PASSWORD_KEY_REGEX = /password|passwd|passcode/i;
@@ -1054,10 +1055,17 @@ export function applySyncOutcomeToDb(
   );
   target.updatedAt = nowIso;
 
-  // Persist real synced comments (replacing old snapshot for this account so counts stay accurate)
+  // Persist real synced comments (preserving local moderation notes/assignments across re-syncs)
   if (outcome.commentsSynced) {
+    const prevByExtId = new Map(
+      draft.smmComments
+        .filter((c) => c.accountId === target.id)
+        .map((c) => [c.externalCommentId, c])
+    );
     draft.smmComments = draft.smmComments.filter((c) => c.accountId !== target.id);
     for (const c of outcome.comments) {
+      const prev = prevByExtId.get(c.externalCommentId);
+      const risk = analyzeCommentRisk(c.text);
       draft.smmComments.unshift({
         id: `smmc_${target.platform}_${c.externalCommentId}`.slice(0, 120),
         userId: target.userId,
@@ -1068,8 +1076,16 @@ export function applySyncOutcomeToDb(
         externalCommentId: c.externalCommentId,
         authorName: c.authorName,
         text: c.text,
-        replied: c.replied,
-        replyCount: c.replyCount,
+        replied: c.replied || Boolean(prev?.replied && c.replyCount === 0),
+        replyCount: Math.max(c.replyCount, prev?.replyCount ?? 0),
+        isHidden: prev?.isHidden ?? false,
+        isLiked: prev?.isLiked ?? false,
+        isPinned: prev?.isPinned ?? false,
+        assignedTo: prev?.assignedTo ?? null,
+        internalNotes: prev?.internalNotes ?? [],
+        sentiment: risk.sentiment,
+        isSpam: risk.isSpam,
+        spamReason: risk.spamReason,
         commentedAt: c.commentedAt,
         syncedAt: nowIso,
       });

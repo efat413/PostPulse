@@ -3,11 +3,16 @@ import {
   type ActivityLog,
   type AutomationSchedule,
   type CustomPostRecord,
+  type InboxAttachment,
   type InboxConversation,
+  type InboxConversationStatus,
+  type InboxInternalNote,
   type InboxMessage,
+  type InboxPriority,
   type InboxSupportedPlatform,
   type PlatformId,
   type PostRecord,
+  type SavedReplyRecord,
   type SiteConfig,
   type SmmAccountHealthStatus,
   type SmmAccountMetrics,
@@ -132,6 +137,10 @@ export interface StoredSmmComment extends SmmCommentRecord {
   userId: string;
 }
 
+export interface StoredSavedReply extends SavedReplyRecord {
+  userId: string;
+}
+
 export interface DatabaseSchema {
   users: StoredUser[];
   connections: StoredConnection[];
@@ -143,6 +152,7 @@ export interface DatabaseSchema {
   messagingChannels: StoredMessagingChannel[];
   inboxConversations: StoredInboxConversation[];
   inboxMessages: StoredInboxMessage[];
+  savedReplies: StoredSavedReply[];
   customPosts: CustomPostRecord[];
   smmAccounts: StoredSmmAccount[];
   smmComments: StoredSmmComment[];
@@ -330,6 +340,7 @@ function getMemoryDb(): DatabaseSchema {
       messagingChannels: [],
       inboxConversations: [],
       inboxMessages: [],
+      savedReplies: [],
       customPosts: [],
       smmAccounts: [],
       smmComments: [],
@@ -530,6 +541,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     channelsRes,
     convsRes,
     msgsRes,
+    savedRepliesRes,
     customPostsRes,
     smmAccountsRes,
     smmCommentsRes,
@@ -575,11 +587,15 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       params: [],
     },
     {
-      sql: 'SELECT id, user_id, channel_id, platform, external_user_id, sender_name, sender_handle, status, unread_count, last_message_text, last_message_at, created_at, updated_at FROM inbox_conversations ORDER BY last_message_at DESC LIMIT 500',
+      sql: 'SELECT id, user_id, channel_id, platform, external_user_id, sender_name, sender_handle, status, unread_count, last_message_text, last_message_at, meta_json, created_at, updated_at FROM inbox_conversations ORDER BY last_message_at DESC LIMIT 500',
       params: [],
     },
     {
-      sql: 'SELECT id, user_id, conversation_id, channel_id, platform, direction, external_message_id, text, delivery_status, error_message, created_at FROM inbox_messages ORDER BY created_at ASC LIMIT 2000',
+      sql: 'SELECT id, user_id, conversation_id, channel_id, platform, direction, external_message_id, text, delivery_status, error_message, meta_json, created_at FROM inbox_messages ORDER BY created_at ASC LIMIT 2000',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, title, text, shortcut, created_at, updated_at FROM saved_replies ORDER BY updated_at DESC LIMIT 200',
       params: [],
     },
     {
@@ -591,7 +607,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       params: [],
     },
     {
-      sql: 'SELECT id, user_id, account_id, platform, post_external_id, post_title, external_comment_id, author_name, text, replied, reply_count, commented_at, synced_at FROM smm_comments ORDER BY commented_at DESC LIMIT 500',
+      sql: 'SELECT id, user_id, account_id, platform, post_external_id, post_title, external_comment_id, author_name, text, replied, reply_count, meta_json, commented_at, synced_at FROM smm_comments ORDER BY commented_at DESC LIMIT 500',
       params: [],
     },
   ])) as unknown as [
@@ -605,11 +621,12 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     { results: Array<{ id: string; config_json: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; email: string; code_hash: string; token_hash: string; expires_at: string; attempts: number; used_at: string | null; created_at: string }> },
     { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; verify_token_hash: string | null; enabled: number; updated_at: string }> },
-    { results: Array<{ id: string; user_id: string; channel_id: string; platform: string; external_user_id: string; sender_name: string; sender_handle: string | null; status: string; unread_count: number; last_message_text: string; last_message_at: string; created_at: string; updated_at: string }> },
-    { results: Array<{ id: string; user_id: string; conversation_id: string; channel_id: string; platform: string; direction: string; external_message_id: string | null; text: string; delivery_status: string; error_message: string | null; created_at: string }> },
+    { results: Array<{ id: string; user_id: string; channel_id: string; platform: string; external_user_id: string; sender_name: string; sender_handle: string | null; status: string; unread_count: number; last_message_text: string; last_message_at: string; meta_json: string | null; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; conversation_id: string; channel_id: string; platform: string; direction: string; external_message_id: string | null; text: string; delivery_status: string; error_message: string | null; meta_json: string | null; created_at: string }> },
+    { results: Array<{ id: string; user_id: string; title: string; text: string; shortcut: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; title: string | null; caption: string; platform_captions_json: string | null; media_type: string; media_url: string | null; link_url: string | null; target_connection_ids_json: string; status: string; scheduled_at: string | null; timezone: string | null; published_at: string | null; results_json: string; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; enabled: number; is_active: number; health_status: string; token_status: string; token_expires_at: string | null; permission_status: string; permissions_json: string; profile_json: string; metrics_json: string; settings_json: string; last_synced_at: string | null; last_error: string | null; created_at: string; updated_at: string }> },
-    { results: Array<{ id: string; user_id: string; account_id: string; platform: string; post_external_id: string; post_title: string | null; external_comment_id: string; author_name: string; text: string; replied: number; reply_count: number; commented_at: string; synced_at: string }> },
+    { results: Array<{ id: string; user_id: string; account_id: string; platform: string; post_external_id: string; post_title: string | null; external_comment_id: string; author_name: string; text: string; replied: number; reply_count: number; meta_json: string | null; commented_at: string; synced_at: string }> },
   ];
 
   const users: StoredUser[] = usersRes.results.map((r) => ({
@@ -782,37 +799,73 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     updatedAt: r.updated_at,
   }));
 
-  const inboxConversations: StoredInboxConversation[] = convsRes.results.map((r) => ({
+  const inboxConversations: StoredInboxConversation[] = convsRes.results.map((r) => {
+    const meta = safeParseJson<{
+      avatarUrl?: string | null;
+      priority?: InboxPriority;
+      assignedTo?: string | null;
+      tags?: string[];
+      internalNotes?: InboxInternalNote[];
+      lastInboundAt?: string | null;
+      lastDirection?: 'inbound' | 'outbound';
+    }>(r.meta_json, {});
+    const status: InboxConversationStatus =
+      r.status === 'pending' || r.status === 'resolved' || r.status === 'archived'
+        ? r.status
+        : 'open';
+    return {
+      id: r.id,
+      userId: r.user_id,
+      channelId: r.channel_id,
+      platform: r.platform as InboxSupportedPlatform,
+      externalUserId: r.external_user_id,
+      senderName: r.sender_name,
+      senderHandle: r.sender_handle ?? undefined,
+      avatarUrl: meta.avatarUrl ?? null,
+      status,
+      priority: meta.priority ?? 'normal',
+      assignedTo: meta.assignedTo ?? null,
+      tags: Array.isArray(meta.tags) ? meta.tags : [],
+      internalNotes: Array.isArray(meta.internalNotes) ? meta.internalNotes : [],
+      unreadCount: Number(r.unread_count) || 0,
+      lastMessageText: r.last_message_text,
+      lastMessageAt: r.last_message_at,
+      lastInboundAt: meta.lastInboundAt ?? null,
+      lastDirection: meta.lastDirection,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  });
+
+  const inboxMessages: StoredInboxMessage[] = msgsRes.results.map((r) => {
+    const meta = safeParseJson<{ attachment?: InboxAttachment }>(r.meta_json, {});
+    return {
+      id: r.id,
+      userId: r.user_id,
+      conversationId: r.conversation_id,
+      channelId: r.channel_id,
+      platform: r.platform as InboxSupportedPlatform,
+      direction: r.direction === 'outbound' ? 'outbound' : 'inbound',
+      externalMessageId: r.external_message_id ?? undefined,
+      text: r.text,
+      attachment: meta.attachment,
+      deliveryStatus:
+        r.delivery_status === 'sent' || r.delivery_status === 'failed'
+          ? r.delivery_status
+          : 'received',
+      errorMessage: r.error_message ?? undefined,
+      createdAt: r.created_at,
+    };
+  });
+
+  const savedReplies: StoredSavedReply[] = savedRepliesRes.results.map((r) => ({
     id: r.id,
     userId: r.user_id,
-    channelId: r.channel_id,
-    platform: r.platform as InboxSupportedPlatform,
-    externalUserId: r.external_user_id,
-    senderName: r.sender_name,
-    senderHandle: r.sender_handle ?? undefined,
-    status: r.status === 'resolved' ? 'resolved' : 'open',
-    unreadCount: Number(r.unread_count) || 0,
-    lastMessageText: r.last_message_text,
-    lastMessageAt: r.last_message_at,
+    title: r.title,
+    text: r.text,
+    shortcut: r.shortcut ?? undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-  }));
-
-  const inboxMessages: StoredInboxMessage[] = msgsRes.results.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    conversationId: r.conversation_id,
-    channelId: r.channel_id,
-    platform: r.platform as InboxSupportedPlatform,
-    direction: r.direction === 'outbound' ? 'outbound' : 'inbound',
-    externalMessageId: r.external_message_id ?? undefined,
-    text: r.text,
-    deliveryStatus:
-      r.delivery_status === 'sent' || r.delivery_status === 'failed'
-        ? r.delivery_status
-        : 'received',
-    errorMessage: r.error_message ?? undefined,
-    createdAt: r.created_at,
   }));
 
   const customPosts: CustomPostRecord[] = customPostsRes.results.map((r) => ({
@@ -907,21 +960,41 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     updatedAt: r.updated_at,
   }));
 
-  const smmComments: StoredSmmComment[] = smmCommentsRes.results.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    accountId: r.account_id,
-    platform: r.platform as SmmPlatformId,
-    postExternalId: r.post_external_id,
-    postTitle: r.post_title ?? null,
-    externalCommentId: r.external_comment_id,
-    authorName: r.author_name,
-    text: r.text,
-    replied: Boolean(r.replied),
-    replyCount: Number(r.reply_count) || 0,
-    commentedAt: r.commented_at,
-    syncedAt: r.synced_at,
-  }));
+  const smmComments: StoredSmmComment[] = smmCommentsRes.results.map((r) => {
+    const meta = safeParseJson<{
+      isHidden?: boolean;
+      isLiked?: boolean;
+      isPinned?: boolean;
+      assignedTo?: string | null;
+      internalNotes?: InboxInternalNote[];
+      sentiment?: 'positive' | 'neutral' | 'negative';
+      isSpam?: boolean;
+      spamReason?: string | null;
+    }>(r.meta_json, {});
+    return {
+      id: r.id,
+      userId: r.user_id,
+      accountId: r.account_id,
+      platform: r.platform as SmmPlatformId,
+      postExternalId: r.post_external_id,
+      postTitle: r.post_title ?? null,
+      externalCommentId: r.external_comment_id,
+      authorName: r.author_name,
+      text: r.text,
+      replied: Boolean(r.replied),
+      replyCount: Number(r.reply_count) || 0,
+      isHidden: Boolean(meta.isHidden),
+      isLiked: Boolean(meta.isLiked),
+      isPinned: Boolean(meta.isPinned),
+      assignedTo: meta.assignedTo ?? null,
+      internalNotes: Array.isArray(meta.internalNotes) ? meta.internalNotes : [],
+      sentiment: meta.sentiment ?? 'neutral',
+      isSpam: Boolean(meta.isSpam),
+      spamReason: meta.spamReason ?? null,
+      commentedAt: r.commented_at,
+      syncedAt: r.synced_at,
+    };
+  });
 
   const hydrated: DatabaseSchema = {
     users,
@@ -934,6 +1007,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     messagingChannels,
     inboxConversations,
     inboxMessages,
+    savedReplies,
     customPosts,
     smmAccounts,
     smmComments,
@@ -1026,6 +1100,7 @@ function buildRowMaps(db: DatabaseSchema) {
       (db.inboxConversations ?? []).map((c) => [c.id, JSON.stringify(c)])
     ),
     inboxMessages: new Map((db.inboxMessages ?? []).map((m) => [m.id, JSON.stringify(m)])),
+    savedReplies: new Map((db.savedReplies ?? []).map((r) => [r.id, JSON.stringify(r)])),
     customPosts: new Map((db.customPosts ?? []).map((p) => [p.id, JSON.stringify(p)])),
     smmAccounts: new Map((db.smmAccounts ?? []).map((a) => [a.id, JSON.stringify(a)])),
     smmComments: new Map((db.smmComments ?? []).map((c) => [c.id, JSON.stringify(c)])),
@@ -1341,9 +1416,18 @@ async function persistDiffToD1(
   pushBulkDeleteStatements(statements, 'inbox_conversations', 'id', deletedConvIds);
   for (const c of db.inboxConversations ?? []) {
     if (before.inboxConversations.get(c.id) !== JSON.stringify(c)) {
+      const metaJson = JSON.stringify({
+        avatarUrl: c.avatarUrl ?? null,
+        priority: c.priority ?? 'normal',
+        assignedTo: c.assignedTo ?? null,
+        tags: c.tags ?? [],
+        internalNotes: c.internalNotes ?? [],
+        lastInboundAt: c.lastInboundAt ?? null,
+        lastDirection: c.lastDirection,
+      });
       statements.push({
-        sql: `INSERT OR REPLACE INTO inbox_conversations (id, user_id, channel_id, platform, external_user_id, sender_name, sender_handle, status, unread_count, last_message_text, last_message_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT OR REPLACE INTO inbox_conversations (id, user_id, channel_id, platform, external_user_id, sender_name, sender_handle, status, unread_count, last_message_text, last_message_at, meta_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
           c.id,
           c.userId,
@@ -1356,6 +1440,7 @@ async function persistDiffToD1(
           c.unreadCount,
           c.lastMessageText,
           c.lastMessageAt,
+          metaJson,
           c.createdAt,
           c.updatedAt,
         ],
@@ -1375,10 +1460,10 @@ async function persistDiffToD1(
   const changedMsgs = (db.inboxMessages ?? []).filter(
     (m) => before.inboxMessages.get(m.id) !== JSON.stringify(m)
   );
-  const msgChunkSize = 8;
+  const msgChunkSize = 7;
   for (let i = 0; i < changedMsgs.length; i += msgChunkSize) {
     const chunk = changedMsgs.slice(i, i + msgChunkSize);
-    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
     const params: Array<string | number | null> = [];
     for (const m of chunk) {
       params.push(
@@ -1392,14 +1477,34 @@ async function persistDiffToD1(
         m.text,
         m.deliveryStatus,
         m.errorMessage ?? null,
+        m.attachment ? JSON.stringify({ attachment: m.attachment }) : null,
         m.createdAt
       );
     }
     statements.push({
-      sql: `INSERT OR REPLACE INTO inbox_messages (id, user_id, conversation_id, channel_id, platform, direction, external_message_id, text, delivery_status, error_message, created_at)
+      sql: `INSERT OR REPLACE INTO inbox_messages (id, user_id, conversation_id, channel_id, platform, direction, external_message_id, text, delivery_status, error_message, meta_json, created_at)
        VALUES ${valuesSql}`,
       params,
     });
+  }
+
+  // Saved replies diff
+  const afterReplies = new Map((db.savedReplies ?? []).map((r) => [r.id, r]));
+  const deletedReplyIds: string[] = [];
+  for (const [id] of before.savedReplies) {
+    if (!afterReplies.has(id)) {
+      deletedReplyIds.push(id);
+    }
+  }
+  pushBulkDeleteStatements(statements, 'saved_replies', 'id', deletedReplyIds);
+  for (const r of db.savedReplies ?? []) {
+    if (before.savedReplies.get(r.id) !== JSON.stringify(r)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO saved_replies (id, user_id, title, text, shortcut, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        params: [r.id, r.userId, r.title, r.text, r.shortcut ?? null, r.createdAt, r.updatedAt],
+      });
+    }
   }
 
   // Custom posts diff
@@ -1491,12 +1596,22 @@ async function persistDiffToD1(
   const changedComments = (db.smmComments ?? []).filter(
     (c) => before.smmComments.get(c.id) !== JSON.stringify(c)
   );
-  const commentChunkSize = 7;
+  const commentChunkSize = 6;
   for (let i = 0; i < changedComments.length; i += commentChunkSize) {
     const chunk = changedComments.slice(i, i + commentChunkSize);
-    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
     const params: Array<string | number | null> = [];
     for (const c of chunk) {
+      const metaJson = JSON.stringify({
+        isHidden: Boolean(c.isHidden),
+        isLiked: Boolean(c.isLiked),
+        isPinned: Boolean(c.isPinned),
+        assignedTo: c.assignedTo ?? null,
+        internalNotes: c.internalNotes ?? [],
+        sentiment: c.sentiment ?? 'neutral',
+        isSpam: Boolean(c.isSpam),
+        spamReason: c.spamReason ?? null,
+      });
       params.push(
         c.id,
         c.userId,
@@ -1509,12 +1624,13 @@ async function persistDiffToD1(
         c.text,
         c.replied ? 1 : 0,
         c.replyCount,
+        metaJson,
         c.commentedAt,
         c.syncedAt
       );
     }
     statements.push({
-      sql: `INSERT OR REPLACE INTO smm_comments (id, user_id, account_id, platform, post_external_id, post_title, external_comment_id, author_name, text, replied, reply_count, commented_at, synced_at)
+      sql: `INSERT OR REPLACE INTO smm_comments (id, user_id, account_id, platform, post_external_id, post_title, external_comment_id, author_name, text, replied, reply_count, meta_json, commented_at, synced_at)
        VALUES ${valuesSql}`,
       params,
     });

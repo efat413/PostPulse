@@ -542,9 +542,33 @@ export const PLATFORM_META: Record<
 
 export type InboxPlatform = 'whatsapp' | 'facebook' | 'instagram' | 'telegram' | 'tiktok';
 export type InboxSupportedPlatform = Exclude<InboxPlatform, 'tiktok'>;
-export type InboxConversationStatus = 'open' | 'resolved';
+export type InboxConversationStatus = 'open' | 'pending' | 'resolved' | 'archived';
+export type InboxPriority = 'low' | 'normal' | 'high' | 'urgent';
 export type InboxMessageDirection = 'inbound' | 'outbound';
 export type InboxDeliveryStatus = 'received' | 'sent' | 'failed';
+export type InboxAttachmentType = 'image' | 'video' | 'file';
+
+export interface InboxAttachment {
+  type: InboxAttachmentType;
+  url: string;
+  label?: string;
+}
+
+export interface InboxInternalNote {
+  id: string;
+  text: string;
+  author: string;
+  createdAt: string;
+}
+
+export interface SavedReplyRecord {
+  id: string;
+  title: string;
+  text: string;
+  shortcut?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface MessagingChannelSummary {
   id: string;
@@ -566,10 +590,18 @@ export interface InboxConversation {
   externalUserId: string;
   senderName: string;
   senderHandle?: string;
+  avatarUrl?: string | null;
   status: InboxConversationStatus;
+  priority?: InboxPriority;
+  assignedTo?: string | null;
+  tags?: string[];
+  internalNotes?: InboxInternalNote[];
   unreadCount: number;
   lastMessageText: string;
   lastMessageAt: string;
+  lastInboundAt?: string | null;
+  lastDirection?: InboxMessageDirection;
+  messageCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -582,6 +614,7 @@ export interface InboxMessage {
   direction: InboxMessageDirection;
   externalMessageId?: string;
   text: string;
+  attachment?: InboxAttachment;
   deliveryStatus: InboxDeliveryStatus;
   errorMessage?: string;
   createdAt: string;
@@ -590,13 +623,56 @@ export interface InboxMessage {
 export interface InboxOverview {
   channels: MessagingChannelSummary[];
   conversations: InboxConversation[];
+  savedReplies: SavedReplyRecord[];
+  staffOptions: string[];
   totalUnread: number;
   openCount: number;
+  unrepliedCount: number;
   metaWebhookUrl: string;
   telegramWebhookBaseUrl: string;
   metaAppSecretConfigured: boolean;
   metaVerifyTokenEnvConfigured: boolean;
 }
+
+export const INBOX_PLATFORM_CAPABILITIES: Record<
+  InboxSupportedPlatform,
+  {
+    image: boolean;
+    video: boolean;
+    file: boolean;
+    windowHours: number | null;
+    windowNote: string;
+  }
+> = {
+  whatsapp: {
+    image: true,
+    video: true,
+    file: true,
+    windowHours: 24,
+    windowNote: 'Meta 24-hour customer service window applies after the last inbound message.',
+  },
+  facebook: {
+    image: true,
+    video: true,
+    file: true,
+    windowHours: 24,
+    windowNote: 'Meta 24-hour standard messaging window applies after the last inbound message.',
+  },
+  instagram: {
+    image: true,
+    video: false,
+    file: false,
+    windowHours: 24,
+    windowNote: 'Instagram Messaging API supports image attachments only within the 24-hour window.',
+  },
+  telegram: {
+    image: true,
+    video: true,
+    file: true,
+    windowHours: null,
+    windowNote: 'Telegram Bot API supports image, video, and document attachments with no 24-hour window limit.',
+  },
+};
 
 export interface InboxChannelPingResult {
   ok: boolean;
@@ -814,6 +890,8 @@ export interface SmmSocialAccountSummary {
   updatedAt: string;
 }
 
+export type SmmCommentSentiment = 'positive' | 'neutral' | 'negative';
+
 export interface SmmCommentRecord {
   id: string;
   accountId: string;
@@ -825,9 +903,66 @@ export interface SmmCommentRecord {
   text: string;
   replied: boolean;
   replyCount: number;
+  isHidden?: boolean;
+  isLiked?: boolean;
+  isPinned?: boolean;
+  assignedTo?: string | null;
+  internalNotes?: InboxInternalNote[];
+  sentiment?: SmmCommentSentiment;
+  isSpam?: boolean;
+  spamReason?: string | null;
   commentedAt: string;
   syncedAt: string;
 }
+
+export interface SmmCommentCapability {
+  sync: boolean;
+  reply: boolean;
+  like: boolean;
+  hide: boolean;
+  delete: boolean;
+  pin: boolean;
+  reason?: string;
+}
+
+export const SMM_COMMENT_CAPABILITIES: Partial<Record<SmmPlatformId, SmmCommentCapability>> = {
+  facebook: {
+    sync: true,
+    reply: true,
+    like: true,
+    hide: true,
+    delete: true,
+    pin: false,
+    reason: 'Meta Graph API does not support pinning comments remotely.',
+  },
+  instagram: {
+    sync: true,
+    reply: true,
+    like: false,
+    hide: true,
+    delete: true,
+    pin: false,
+    reason: 'Instagram Graph API supports reply, hide/unhide, and delete only (no like or pin endpoint).',
+  },
+  youtube: {
+    sync: true,
+    reply: true,
+    like: false,
+    hide: true,
+    delete: true,
+    pin: false,
+    reason: 'YouTube Data API v3 supports reply, hold/publish moderation, and delete only (no like or pin endpoint).',
+  },
+  tiktok: {
+    sync: false,
+    reply: false,
+    like: false,
+    hide: false,
+    delete: false,
+    pin: false,
+    reason: 'TikTok standard Open API does not expose comment management endpoints (partner approval required).',
+  },
+};
 
 export interface SmmPlatformStat {
   platform: SmmPlatformId;

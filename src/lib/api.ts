@@ -8,20 +8,24 @@ import type {
   CustomPostRecord,
   FreeImageCandidate,
   GeneratedContentBundle,
+  InboxAttachment,
   InboxChannelPingResult,
   InboxConversation,
   InboxConversationStatus,
   InboxMessage,
   InboxOverview,
+  InboxPriority,
   InboxSupportedPlatform,
   MessagingChannelSummary,
   PlatformId,
   PlatformPublishResult,
   PostRecord,
   RemoteDeletePlatformResult,
+  SavedReplyRecord,
   ScheduleRunProgress,
   SiteConfig,
   SmmAccountSettings,
+  SmmCommentRecord,
   SmmDashboardOverview,
   SmmDashboardRange,
   SmmPlatformId,
@@ -531,20 +535,33 @@ export const api = {
       { token }
     );
   },
-  replyInboxConversation(token: string, conversationId: string, text: string) {
+  replyInboxConversation(
+    token: string,
+    conversationId: string,
+    text: string,
+    attachment?: InboxAttachment
+  ) {
     return requestJson<{ ok: boolean; message: InboxMessage }>(
       `/api/inbox/conversations/${conversationId}/reply`,
       {
         method: 'POST',
         token,
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, ...(attachment ? { attachment } : {}) }),
       }
     );
   },
   updateInboxConversation(
     token: string,
     conversationId: string,
-    payload: { status?: InboxConversationStatus; unreadCount?: number }
+    payload: {
+      status?: InboxConversationStatus;
+      unreadCount?: number;
+      priority?: InboxPriority;
+      assignedTo?: string | null;
+      tags?: string[];
+      addNote?: string;
+      removeNoteId?: string;
+    }
   ) {
     return requestJson<{ conversation: InboxConversation }>(
       `/api/inbox/conversations/${conversationId}`,
@@ -554,6 +571,22 @@ export const api = {
         body: JSON.stringify(payload),
       }
     );
+  },
+  createSavedReply(
+    token: string,
+    payload: { title: string; text: string; shortcut?: string }
+  ) {
+    return requestJson<{ savedReply: SavedReplyRecord }>('/api/inbox/saved-replies', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteSavedReply(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/inbox/saved-replies/${id}`, {
+      method: 'DELETE',
+      token,
+    });
   },
   deleteInboxConversation(token: string, conversationId: string) {
     return requestJson<{ ok: boolean }>(`/api/inbox/conversations/${conversationId}`, {
@@ -721,6 +754,53 @@ export const api = {
   },
   deleteSmmAccount(token: string, id: string) {
     return requestJson<{ ok: boolean }>(`/api/smm/accounts/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  getSmmComments(token: string) {
+    return requestJson<{
+      comments: SmmCommentRecord[];
+      accounts: Array<{
+        id: string;
+        platform: SmmPlatformId;
+        label: string;
+        commentsSynced: boolean;
+        enabled: boolean;
+      }>;
+      staffOptions: string[];
+    }>('/api/smm/comments', { token });
+  },
+  replySmmComment(token: string, id: string, text: string) {
+    return requestJson<{ ok: boolean; comment: SmmCommentRecord; externalReplyId?: string }>(
+      `/api/smm/comments/${encodeURIComponent(id)}/reply`,
+      { method: 'POST', token, body: JSON.stringify({ text }) }
+    );
+  },
+  likeSmmComment(token: string, id: string) {
+    return requestJson<{ ok: boolean; comment: SmmCommentRecord }>(
+      `/api/smm/comments/${encodeURIComponent(id)}/like`,
+      { method: 'POST', token }
+    );
+  },
+  hideSmmComment(token: string, id: string, hidden: boolean) {
+    return requestJson<{ ok: boolean; comment: SmmCommentRecord }>(
+      `/api/smm/comments/${encodeURIComponent(id)}/hide`,
+      { method: 'POST', token, body: JSON.stringify({ hidden }) }
+    );
+  },
+  updateSmmComment(
+    token: string,
+    id: string,
+    payload: { assignedTo?: string | null; addNote?: string; removeNoteId?: string }
+  ) {
+    return requestJson<{ comment: SmmCommentRecord }>(
+      `/api/smm/comments/${encodeURIComponent(id)}`,
+      { method: 'PATCH', token, body: JSON.stringify(payload) }
+    );
+  },
+  deleteSmmComment(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/smm/comments/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       token,
     });

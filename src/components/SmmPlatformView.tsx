@@ -1,12 +1,13 @@
 import React from 'react';
-import { Inbox, LayoutDashboard, PenSquare, Users } from 'lucide-react';
+import { Inbox, LayoutDashboard, MessageSquareText, PenSquare, Users } from 'lucide-react';
 import type { ConnectionSummary } from '../types';
 import { CustomPostsView } from './CustomPostsView';
 import { SmmAccountsView } from './SmmAccountsView';
+import { SmmCommentsView } from './SmmCommentsView';
 import { SmmDashboardView } from './SmmDashboardView';
 import { UnifiedInboxView } from './UnifiedInboxView';
 
-export type SmmTabId = 'dashboard' | 'accounts' | 'custom-posts' | 'inbox';
+export type SmmTabId = 'dashboard' | 'accounts' | 'custom-posts' | 'inbox' | 'comments';
 
 interface SmmPlatformViewProps {
   token: string;
@@ -47,6 +48,12 @@ export const SMM_TABS: {
     label: 'Unified Inbox',
     description: 'All connected social media messages in one place',
     icon: Inbox,
+  },
+  {
+    id: 'comments',
+    label: 'Comments',
+    description: 'Manage Facebook, Instagram, YouTube & TikTok comments via Official API',
+    icon: MessageSquareText,
   },
 ];
 
@@ -104,6 +111,8 @@ export function SmmPlatformView({
           onUnreadCountChange={onUnreadCountChange}
         />
       )}
+
+      {activeTab === 'comments' && <SmmCommentsView token={token} />}
     </div>
   );
 }

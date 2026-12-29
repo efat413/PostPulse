@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS inbox_conversations (
   unread_count INTEGER NOT NULL DEFAULT 0,
   last_message_text TEXT NOT NULL,
   last_message_at TEXT NOT NULL,
+  meta_json TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -173,10 +174,23 @@ CREATE TABLE IF NOT EXISTS inbox_messages (
   text TEXT NOT NULL,
   delivery_status TEXT NOT NULL,
   error_message TEXT,
+  meta_json TEXT,
   created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_inbox_msg_conv_created ON inbox_messages (conversation_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS saved_replies (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL,
+  shortcut TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_replies_user ON saved_replies (user_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS custom_posts (
   id TEXT PRIMARY KEY,
@@ -237,6 +251,7 @@ CREATE TABLE IF NOT EXISTS smm_comments (
   text TEXT NOT NULL,
   replied INTEGER NOT NULL DEFAULT 0,
   reply_count INTEGER NOT NULL DEFAULT 0,
+  meta_json TEXT,
   commented_at TEXT NOT NULL,
   synced_at TEXT NOT NULL
 );

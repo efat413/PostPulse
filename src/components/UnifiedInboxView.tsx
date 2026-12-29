@@ -1,34 +1,53 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
   ArrowLeft,
+  Bell,
+  BellOff,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
+  FileText,
+  Image as ImageIcon,
   Inbox,
   KeyRound,
+  Mail,
   MailOpen,
   MessageSquare,
+  Paperclip,
   Plus,
   RefreshCw,
   Search,
   Send,
   Settings2,
   ShieldCheck,
+  Smile,
   Sparkles,
+  StickyNote,
+  Tag,
   Trash2,
+  UserCheck,
+  Video,
   Webhook,
   Wifi,
+  X,
+  Zap,
 } from 'lucide-react';
-import { api, formatShortTime } from '../lib/api';
+import { api, formatShortTime, safeExternalHref } from '../lib/api';
 import {
   INBOX_PLATFORMS,
+  INBOX_PLATFORM_CAPABILITIES,
   INBOX_PLATFORM_META,
+  type InboxAttachmentType,
   type InboxChannelPingResult,
   type InboxConversation,
+  type InboxConversationStatus,
   type InboxMessage,
   type InboxOverview,
   type InboxPlatform,
+  type InboxPriority,
   type InboxSupportedPlatform,
   type MessagingChannelSummary,
 } from '../types';
@@ -81,8 +100,115 @@ const PLATFORM_TINT: Record<InboxPlatform, string> = {
   tiktok: 'bg-slate-100 text-slate-600 border-slate-200',
 };
 
+const PRIORITY_STYLE: Record<InboxPriority, string> = {
+  low: 'bg-slate-100 text-slate-600',
+  normal: 'bg-slate-100 text-slate-700',
+  high: 'bg-amber-100 text-amber-800',
+  urgent: 'bg-red-100 text-red-700',
+};
+
+const QUICK_EMOJIS = ['😊', '👍', '🙏', '✅', '❤️', '🎉', '🔥', '📦', '⏰', '👋', '💬', '🤝'];
+
 type InboxTab = 'messages' | 'channels';
-type StatusFilter = 'all' | 'open' | 'unread' | 'resolved';
+type StatusFilter =
+  | 'all'
+  | 'unread'
+  | 'read'
+  | 'unreplied'
+  | 'replied'
+  | 'pending'
+  | 'resolved'
+  | 'archived';
+type TimeFilter =
+  | 'all'
+  | '1h'
+  | '12h'
+  | '24h'
+  | '7d'
+  | '30d'
+  | 'today'
+  | 'yesterday'
+  | 'custom';
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function getWindowStatus(conv: InboxConversation): {
+  expired: boolean;
+  label: string;
+  tone: 'ok' | 'warn' | 'expired' | 'unlimited';
+} {
+  const caps = INBOX_PLATFORM_CAPABILITIES[conv.platform];
+  if (!caps.windowHours) {
+    return { expired: false, label: 'No 24h limit', tone: 'unlimited' };
+  }
+  if (!conv.lastInboundAt) {
+    return { expired: false, label: `${caps.windowHours}h window policy`, tone: 'ok' };
+  }
+  const elapsedHours = (Date.now() - new Date(conv.lastInboundAt).getTime()) / (1000 * 60 * 60);
+  if (!Number.isFinite(elapsedHours)) {
+    return { expired: false, label: `${caps.windowHours}h window policy`, tone: 'ok' };
+  }
+  const remaining = caps.windowHours - elapsedHours;
+  if (remaining <= 0) {
+    return {
+      expired: true,
+      label: `24h window expired (${Math.floor(elapsedHours)}h ago)`,
+      tone: 'expired',
+    };
+  }
+  if (remaining <= 3) {
+    return {
+      expired: false,
+      label: `${Math.ceil(remaining)}h left in 24h window`,
+      tone: 'warn',
+    };
+  }
+  return {
+    expired: false,
+    label: `${Math.floor(remaining)}h left in 24h window`,
+    tone: 'ok',
+  };
+}
+
+function matchesTimeFilter(
+  iso: string,
+  filter: TimeFilter,
+  customStart: string,
+  customEnd: string
+): boolean {
+  if (filter === 'all') return true;
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return false;
+  const now = Date.now();
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  if (filter === '1h') return now - ts <= 60 * 60 * 1000;
+  if (filter === '12h') return now - ts <= 12 * 60 * 60 * 1000;
+  if (filter === '24h') return now - ts <= 24 * 60 * 60 * 1000;
+  if (filter === '7d') return now - ts <= 7 * 24 * 60 * 60 * 1000;
+  if (filter === '30d') return now - ts <= 30 * 24 * 60 * 60 * 1000;
+  if (filter === 'today') return ts >= startOfToday.getTime();
+  if (filter === 'yesterday') {
+    const startYesterday = startOfToday.getTime() - 24 * 60 * 60 * 1000;
+    return ts >= startYesterday && ts < startOfToday.getTime();
+  }
+  if (filter === 'custom') {
+    if (customStart) {
+      const s = new Date(`${customStart}T00:00:00`).getTime();
+      if (Number.isFinite(s) && ts < s) return false;
+    }
+    if (customEnd) {
+      const e = new Date(`${customEnd}T23:59:59`).getTime();
+      if (Number.isFinite(e) && ts > e) return false;
+    }
+  }
+  return true;
+}
 
 interface UnifiedInboxViewProps {
   token: string;
@@ -97,17 +223,48 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Filters
   const [platformFilter, setPlatformFilter] = useState<'all' | InboxSupportedPlatform>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [timeFilter, setTimeFilter] = useState<TimeFilter>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
+  const [staffFilter, setStaffFilter] = useState<string>('all');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | InboxPriority>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
+  // Active thread
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(true);
   const [messages, setMessages] = useState<InboxMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [convActionBusy, setConvActionBusy] = useState(false);
+
+  // Composer state
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
-  const [convActionBusy, setConvActionBusy] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [quickReplyOpen, setQuickReplyOpen] = useState(false);
+  const [newSavedTitle, setNewSavedTitle] = useState('');
+  const [newSavedText, setNewSavedText] = useState('');
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [attachType, setAttachType] = useState<InboxAttachmentType>('image');
+  const [attachUrl, setAttachUrl] = useState('');
+
+  // Sidebar metadata editors
+  const [tagDraft, setTagDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
+
+  // New message notifications
+  const [newMsgBanner, setNewMsgBanner] = useState<string | null>(null);
+  const [browserNotifOn, setBrowserNotifOn] = useState(false);
+  const prevUnreadRef = useRef<number | null>(null);
+
+  // Delete inline confirm
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
 
   // Channels form state
   const [newPlatform, setNewPlatform] = useState<InboxSupportedPlatform>('whatsapp');
@@ -135,6 +292,26 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
       else setLoading(true);
       try {
         const data = await api.getInboxOverview(token);
+        if (
+          prevUnreadRef.current !== null &&
+          data.totalUnread > prevUnreadRef.current
+        ) {
+          const diff = data.totalUnread - prevUnreadRef.current;
+          const msg = `${diff} new incoming message${diff > 1 ? 's' : ''} received.`;
+          setNewMsgBanner(msg);
+          if (
+            browserNotifOn &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification('New Inbox Message', { body: msg });
+            } catch {
+              // ignore browser notification errors
+            }
+          }
+        }
+        prevUnreadRef.current = data.totalUnread;
         setOverview(data);
         onUnreadCountChange?.(data.totalUnread);
         setError(null);
@@ -149,14 +326,14 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
         setRefreshing(false);
       }
     },
-    [token, onUnreadCountChange]
+    [token, onUnreadCountChange, browserNotifOn]
   );
 
   useEffect(() => {
     void loadOverview(false);
     const interval = window.setInterval(() => {
       void loadOverview(true);
-    }, 15_000);
+    }, 10_000);
     return () => window.clearInterval(interval);
   }, [loadOverview]);
 
@@ -174,6 +351,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
               c.id === convId ? { ...c, unreadCount: 0 } : c
             );
             const totalUnread = conversations.reduce((s, c) => s + (c.unreadCount || 0), 0);
+            prevUnreadRef.current = totalUnread;
             onUnreadCountChange?.(totalUnread);
             return { ...prev, conversations, totalUnread };
           });
@@ -188,6 +366,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
   );
 
   useEffect(() => {
+    setConfirmDeleteConvId(null);
     if (!selectedConvId) {
       setMessages([]);
       return;
@@ -200,38 +379,112 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, selectedConvId]);
 
-  const filteredConversations = useMemo(() => {
-    const list = overview?.conversations ?? [];
-    const q = searchQuery.trim().toLowerCase();
-    return list.filter((c) => {
-      if (platformFilter !== 'all' && c.platform !== platformFilter) return false;
-      if (statusFilter === 'open' && c.status !== 'open') return false;
-      if (statusFilter === 'resolved' && c.status !== 'resolved') return false;
-      if (statusFilter === 'unread' && (c.unreadCount || 0) === 0) return false;
-      if (q) {
-        const hay = `${c.senderName} ${c.senderHandle ?? ''} ${c.lastMessageText} ${c.channelLabel ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [overview?.conversations, platformFilter, statusFilter, searchQuery]);
-
   const activeConversation: InboxConversation | null = useMemo(() => {
     if (!selectedConvId) return null;
     return overview?.conversations.find((c) => c.id === selectedConvId) ?? null;
   }, [overview?.conversations, selectedConvId]);
 
+  // Reset attachment type when switching to a platform that doesn't support the selected type
+  useEffect(() => {
+    if (!activeConversation) return;
+    const caps = INBOX_PLATFORM_CAPABILITIES[activeConversation.platform];
+    if (!caps[attachType]) {
+      setAttachType('image');
+    }
+  }, [activeConversation, attachType]);
+
+  const filteredConversations = useMemo(() => {
+    const list = overview?.conversations ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = list.filter((c) => {
+      if (platformFilter !== 'all' && c.platform !== platformFilter) return false;
+      if (statusFilter === 'unread' && (c.unreadCount || 0) === 0) return false;
+      if (statusFilter === 'read' && (c.unreadCount || 0) > 0) return false;
+      if (statusFilter === 'unreplied' && c.lastDirection !== 'inbound') return false;
+      if (statusFilter === 'replied' && c.lastDirection !== 'outbound') return false;
+      if (statusFilter === 'pending' && c.status !== 'pending') return false;
+      if (statusFilter === 'resolved' && c.status !== 'resolved') return false;
+      if (statusFilter === 'archived' && c.status !== 'archived') return false;
+      if (staffFilter !== 'all') {
+        if (staffFilter === '__unassigned__' && c.assignedTo) return false;
+        if (staffFilter !== '__unassigned__' && c.assignedTo !== staffFilter) return false;
+      }
+      if (priorityFilter !== 'all' && (c.priority ?? 'normal') !== priorityFilter) return false;
+      if (!matchesTimeFilter(c.lastMessageAt, timeFilter, customStart, customEnd)) return false;
+      if (q) {
+        const hay = `${c.senderName} ${c.senderHandle ?? ''} ${c.lastMessageText} ${c.channelLabel ?? ''} ${(c.tags ?? []).join(' ')} ${c.assignedTo ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return filtered.sort((a, b) =>
+      sortOrder === 'newest'
+        ? b.lastMessageAt.localeCompare(a.lastMessageAt)
+        : a.lastMessageAt.localeCompare(b.lastMessageAt)
+    );
+  }, [
+    overview?.conversations,
+    platformFilter,
+    statusFilter,
+    staffFilter,
+    priorityFilter,
+    timeFilter,
+    customStart,
+    customEnd,
+    searchQuery,
+    sortOrder,
+  ]);
+
+  async function toggleBrowserNotifications() {
+    if (typeof Notification === 'undefined') {
+      setNotice('Browser notifications are not supported in this browser.');
+      return;
+    }
+    if (browserNotifOn) {
+      setBrowserNotifOn(false);
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setBrowserNotifOn(true);
+      setNotice('Desktop notifications enabled for new incoming messages.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === 'granted') {
+      setBrowserNotifOn(true);
+      setNotice('Desktop notifications enabled for new incoming messages.');
+    } else {
+      setNotice('Notification permission was declined. In-app banners remain active.');
+    }
+  }
+
   async function handleSendReply(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    if (!activeConversation || !replyText.trim() || sendingReply) return;
+    if (!activeConversation || sendingReply) return;
+    const trimmedText = replyText.trim();
+    const trimmedUrl = attachUrl.trim();
+    if (!trimmedText && !trimmedUrl) return;
+
     setSendingReply(true);
     setError(null);
     try {
-      const res = await api.replyInboxConversation(token, activeConversation.id, replyText.trim());
+      const attachment = trimmedUrl ? { type: attachType, url: trimmedUrl } : undefined;
+      const res = await api.replyInboxConversation(
+        token,
+        activeConversation.id,
+        trimmedText,
+        attachment
+      );
       setMessages((prev) => [...prev, res.message]);
       setReplyText('');
+      setAttachUrl('');
+      setAttachOpen(false);
+      setEmojiOpen(false);
+      setQuickReplyOpen(false);
       if (!res.ok && res.message.errorMessage) {
-        setNotice(`Reply saved with delivery issue: ${res.message.errorMessage}`);
+        setError(`Delivery failed: ${res.message.errorMessage}`);
+      } else {
+        setNotice('Reply sent successfully.');
       }
       await loadOverview(true);
     } catch (err) {
@@ -241,13 +494,14 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     }
   }
 
-  async function handleToggleConversationStatus() {
+  async function handleUpdateConv(payload: Parameters<typeof api.updateInboxConversation>[2], okMsg?: string) {
     if (!activeConversation || convActionBusy) return;
     setConvActionBusy(true);
+    setError(null);
     try {
-      const nextStatus = activeConversation.status === 'open' ? 'resolved' : 'open';
-      await api.updateInboxConversation(token, activeConversation.id, { status: nextStatus });
+      await api.updateInboxConversation(token, activeConversation.id, payload);
       await loadOverview(true);
+      if (okMsg) setNotice(okMsg);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update conversation.');
     } finally {
@@ -255,17 +509,57 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     }
   }
 
-  async function handleMarkUnread() {
-    if (!activeConversation || convActionBusy) return;
-    setConvActionBusy(true);
+  async function handleAddTag(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeConversation) return;
+    const clean = tagDraft.trim();
+    if (!clean) return;
+    const next = Array.from(new Set([...(activeConversation.tags ?? []), clean])).slice(0, 12);
+    setTagDraft('');
+    await handleUpdateConv({ tags: next });
+  }
+
+  async function handleRemoveTag(tag: string) {
+    if (!activeConversation) return;
+    const next = (activeConversation.tags ?? []).filter((t) => t !== tag);
+    await handleUpdateConv({ tags: next });
+  }
+
+  async function handleAddNote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeConversation || !noteDraft.trim()) return;
+    const text = noteDraft.trim();
+    setNoteDraft('');
+    await handleUpdateConv({ addNote: text }, 'Internal note added.');
+  }
+
+  async function handleCreateSavedReply(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newSavedTitle.trim() || !newSavedText.trim() || savingTemplate) return;
+    setSavingTemplate(true);
+    setError(null);
     try {
-      await api.updateInboxConversation(token, activeConversation.id, { unreadCount: 1 });
+      await api.createSavedReply(token, {
+        title: newSavedTitle.trim(),
+        text: newSavedText.trim(),
+      });
+      setNewSavedTitle('');
+      setNewSavedText('');
       await loadOverview(true);
-      setNotice('Conversation marked as unread.');
+      setNotice('Saved reply template created.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to mark unread.');
+      setError(err instanceof Error ? err.message : 'Unable to save reply template.');
     } finally {
-      setConvActionBusy(false);
+      setSavingTemplate(false);
+    }
+  }
+
+  async function handleDeleteSavedReply(id: string) {
+    try {
+      await api.deleteSavedReply(token, id);
+      await loadOverview(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete template.');
     }
   }
 
@@ -275,6 +569,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     try {
       await api.deleteInboxConversation(token, activeConversation.id);
       setSelectedConvId(null);
+      setConfirmDeleteConvId(null);
       setMobileThreadOpen(false);
       await loadOverview(true);
       setNotice('Conversation deleted.');
@@ -411,28 +706,22 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
 
   const totalConversations = overview?.conversations.length ?? 0;
   const totalUnread = overview?.totalUnread ?? 0;
+  const unrepliedCount = overview?.unrepliedCount ?? 0;
   const openCount = overview?.openCount ?? 0;
   const enabledChannelsCount = (overview?.channels ?? []).filter((c) => c.enabled).length;
+  const staffOptions = overview?.staffOptions ?? [];
+  const savedReplies = overview?.savedReplies ?? [];
+
+  const activeCaps = activeConversation
+    ? INBOX_PLATFORM_CAPABILITIES[activeConversation.platform]
+    : null;
+  const activeWindow = activeConversation ? getWindowStatus(activeConversation) : null;
 
   return (
-    <div className="space-y-6">
-      {/* Separate Messaging Control Dashboard Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-            <Inbox className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-lg font-bold text-slate-900 leading-tight">
-              Unified Messaging Dashboard
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Separate control center for WhatsApp, Facebook Messenger, Instagram DMs, and Telegram Bot conversations.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+    <div className="space-y-5">
+      {/* Header Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200">
             <button
               type="button"
@@ -464,12 +753,31 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
               <span>Channels &amp; Webhooks</span>
             </button>
           </div>
+          <span className="text-[11px] text-slate-500 hidden md:inline">
+            Near real-time sync every 10s · Strict deduplication enabled
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => void toggleBrowserNotifications()}
+            className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 ${
+              browserNotifOn
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+            }`}
+            title="Toggle browser notification alerts"
+          >
+            {browserNotifOn ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+            <span>{browserNotifOn ? 'Alerts On' : 'Alerts'}</span>
+          </button>
 
           <button
             type="button"
             disabled={refreshing}
             onClick={() => void loadOverview(true)}
-            className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50"
+            className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
@@ -477,36 +785,60 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
         </div>
       </div>
 
-      {/* 4-Column Messaging KPI Strip */}
-      <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-200 grid grid-cols-2 lg:grid-cols-4 gap-px">
-        <div className="bg-white p-4 sm:p-5 min-w-0">
-          <div className="text-xs font-medium text-slate-500">Total Conversations</div>
-          <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+      {/* New Incoming Message Toast Banner */}
+      {newMsgBanner && (
+        <div className="p-3 bg-blue-600 text-white rounded-lg text-xs font-medium flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 shrink-0" />
+            <span>{newMsgBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNewMsgBanner(null)}
+            className="text-blue-100 hover:text-white"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* KPI Strip — Unread and Unreplied kept strictly separate */}
+      <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-200 grid grid-cols-2 lg:grid-cols-5 gap-px">
+        <div className="bg-white p-3.5 min-w-0">
+          <div className="text-[11px] font-medium text-slate-500">All Threads</div>
+          <div className="mt-1 text-xl font-semibold text-slate-900 font-mono tabular-nums">
             {totalConversations}
           </div>
         </div>
-        <div className="bg-white p-4 sm:p-5 min-w-0">
-          <div className="text-xs font-medium text-slate-500">Unread Messages</div>
-          <div className="mt-1.5 text-2xl font-semibold text-blue-600 font-mono tabular-nums">
+        <div className="bg-white p-3.5 min-w-0">
+          <div className="text-[11px] font-medium text-slate-500">Unread</div>
+          <div className="mt-1 text-xl font-semibold text-blue-600 font-mono tabular-nums">
             {totalUnread}
           </div>
         </div>
-        <div className="bg-white p-4 sm:p-5 min-w-0">
-          <div className="text-xs font-medium text-slate-500">Open Threads</div>
-          <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+        <div className="bg-white p-3.5 min-w-0">
+          <div className="text-[11px] font-medium text-slate-500">Unreplied</div>
+          <div className="mt-1 text-xl font-semibold text-amber-600 font-mono tabular-nums">
+            {unrepliedCount}
+          </div>
+        </div>
+        <div className="bg-white p-3.5 min-w-0">
+          <div className="text-[11px] font-medium text-slate-500">Open</div>
+          <div className="mt-1 text-xl font-semibold text-slate-900 font-mono tabular-nums">
             {openCount}
           </div>
         </div>
-        <div className="bg-white p-4 sm:p-5 min-w-0">
-          <div className="text-xs font-medium text-slate-500">Active Channels</div>
-          <div className="mt-1.5 text-2xl font-semibold text-emerald-600 font-mono tabular-nums">
+        <div className="bg-white p-3.5 min-w-0 col-span-2 lg:col-span-1">
+          <div className="text-[11px] font-medium text-slate-500">Active Channels</div>
+          <div className="mt-1 text-xl font-semibold text-emerald-600 font-mono tabular-nums">
             {enabledChannelsCount} / {INBOX_PLATFORMS.length}
           </div>
         </div>
       </div>
 
       {error && (
-        <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex items-center justify-between gap-3">
+        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span className="break-words">{error}</span>
@@ -522,7 +854,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
       )}
 
       {notice && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-800 flex items-center justify-between gap-3">
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span className="break-words">{notice}</span>
@@ -538,27 +870,27 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
       )}
 
       {activeTab === 'messages' ? (
-        <div className="space-y-4">
-          {/* Filter Bar */}
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="space-y-3">
+          {/* Comprehensive Filter Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setPlatformFilter('all')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors ${
                   platformFilter === 'all'
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                All Channels
+                All Platforms
               </button>
               {INBOX_PLATFORMS.map((p) => (
                 <button
                   key={p}
                   type="button"
                   onClick={() => setPlatformFilter(p)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 ${
                     platformFilter === p
                       ? 'bg-blue-600 text-white border-blue-600'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -568,43 +900,121 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                   <span>{INBOX_PLATFORM_META[p].shortName}</span>
                 </button>
               ))}
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                aria-label="Filter by conversation status"
-              >
-                <option value="all">All Status</option>
-                <option value="open">Open Only</option>
-                <option value="unread">Unread Only</option>
-                <option value="resolved">Resolved</option>
-              </select>
-
-              <div className="relative flex-1 sm:w-56 min-w-[160px]">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <div className="ml-auto relative flex-1 sm:flex-none sm:w-56 min-w-[160px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search sender or text..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="Search name, text, tag..."
+                  className="w-full pl-8 pr-2.5 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+                aria-label="Filter by message status"
+              >
+                <option value="all">All Status</option>
+                <option value="unread">Unread</option>
+                <option value="read">Read</option>
+                <option value="unreplied">Unreplied</option>
+                <option value="replied">Replied</option>
+                <option value="pending">Pending</option>
+                <option value="resolved">Resolved</option>
+                <option value="archived">Archived</option>
+              </select>
+
+              <select
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value as 'newest' | 'oldest')}
+                className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+                aria-label="Sort order"
+              >
+                <option value="newest">Newest First</option>
+                <option value="oldest">Oldest First</option>
+              </select>
+
+              <select
+                value={timeFilter}
+                onChange={(e) => setTimeFilter(e.target.value as TimeFilter)}
+                className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+                aria-label="Filter by timeframe"
+              >
+                <option value="all">All Time</option>
+                <option value="1h">Last 1 Hour</option>
+                <option value="12h">Last 12 Hours</option>
+                <option value="24h">Last 24 Hours</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="custom">Custom Date Range</option>
+              </select>
+
+              <select
+                value={staffFilter}
+                onChange={(e) => setStaffFilter(e.target.value)}
+                className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+                aria-label="Filter by assigned staff"
+              >
+                <option value="all">All Staff</option>
+                <option value="__unassigned__">Unassigned</option>
+                {staffOptions.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={priorityFilter}
+                onChange={(e) => setPriorityFilter(e.target.value as 'all' | InboxPriority)}
+                className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+                aria-label="Filter by priority"
+              >
+                <option value="all">All Priority</option>
+                <option value="urgent">Urgent</option>
+                <option value="high">High</option>
+                <option value="normal">Normal</option>
+                <option value="low">Low</option>
+              </select>
+
+              {timeFilter === 'custom' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={customStart}
+                    onChange={(e) => setCustomStart(e.target.value)}
+                    className="px-2 py-1 text-xs border border-slate-200 rounded-lg"
+                    aria-label="Start date"
+                  />
+                  <span className="text-xs text-slate-400">to</span>
+                  <input
+                    type="date"
+                    value={customEnd}
+                    onChange={(e) => setCustomEnd(e.target.value)}
+                    className="px-2 py-1 text-xs border border-slate-200 rounded-lg"
+                    aria-label="End date"
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Split-Pane Inbox */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[540px]">
-            {/* Conversation List */}
+          {/* 3-Pane Unified Inbox */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[580px]">
+            {/* Left: Conversation List */}
             <div
-              className={`lg:col-span-4 border-r border-slate-200 flex flex-col max-h-[640px] ${
+              className={`lg:col-span-4 border-r border-slate-200 flex flex-col max-h-[680px] ${
                 mobileThreadOpen ? 'hidden lg:flex' : 'flex'
               }`}
             >
-              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
+              <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-700">
                   Conversations ({filteredConversations.length})
                 </span>
@@ -625,26 +1035,21 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                 {loading && !overview ? (
                   <div className="p-8 text-center text-xs text-slate-500">Loading inbox...</div>
                 ) : filteredConversations.length === 0 ? (
-                  <div className="p-8 text-center space-y-3">
+                  <div className="p-8 text-center space-y-2.5">
                     <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
                       <MessageSquare className="w-5 h-5" />
                     </div>
-                    <div className="text-sm font-medium text-slate-800">No conversations yet</div>
-                    <p className="text-xs text-slate-500 max-w-[240px] mx-auto">
-                      Connect a messaging channel or send a sample test message to try the dashboard right away.
+                    <div className="text-sm font-medium text-slate-800">No matching conversations</div>
+                    <p className="text-xs text-slate-500 max-w-[230px] mx-auto">
+                      Adjust your filters or connect a messaging channel to start receiving customer messages.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('channels')}
-                      className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-lg inline-flex items-center gap-1.5"
-                    >
-                      <Settings2 className="w-3.5 h-3.5" />
-                      <span>Open Channels &amp; Webhooks</span>
-                    </button>
                   </div>
                 ) : (
                   filteredConversations.map((conv) => {
                     const isSelected = conv.id === selectedConvId;
+                    const isUnread = (conv.unreadCount || 0) > 0;
+                    const isUnreplied = conv.lastDirection === 'inbound';
+                    const safeAvatar = conv.avatarUrl ? safeExternalHref(conv.avatarUrl) : null;
                     return (
                       <button
                         key={conv.id}
@@ -653,47 +1058,74 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                           setSelectedConvId(conv.id);
                           setMobileThreadOpen(true);
                         }}
-                        className={`w-full text-left p-3.5 transition-colors flex items-start gap-3 ${
+                        className={`w-full text-left p-3 transition-colors flex items-start gap-2.5 ${
                           isSelected
                             ? 'bg-blue-50/80 border-l-2 border-l-blue-600'
                             : 'hover:bg-slate-50'
                         }`}
                       >
-                        <div
-                          className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
-                            PLATFORM_TINT[conv.platform]
-                          }`}
-                        >
-                          <InboxPlatformBadge platform={conv.platform} className="w-4 h-4" />
+                        <div className="relative shrink-0">
+                          {safeAvatar ? (
+                            <img
+                              src={safeAvatar}
+                              alt={conv.senderName}
+                              className="w-9 h-9 rounded-full object-cover border border-slate-200"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-slate-800 text-white text-xs font-semibold flex items-center justify-center">
+                              {getInitials(conv.senderName)}
+                            </div>
+                          )}
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full border flex items-center justify-center ${PLATFORM_TINT[conv.platform]}`}
+                            title={INBOX_PLATFORM_META[conv.platform].name}
+                          >
+                            <InboxPlatformBadge platform={conv.platform} className="w-2.5 h-2.5" />
+                          </span>
                         </div>
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-semibold text-slate-900 truncate">
+                            <span
+                              className={`text-xs truncate ${
+                                isUnread ? 'font-bold text-slate-900' : 'font-semibold text-slate-800'
+                              }`}
+                            >
                               {conv.senderName}
                             </span>
-                            <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                            <span className="text-[10px] text-slate-400 font-mono tabular-nums shrink-0">
                               {formatShortTime(conv.lastMessageAt)}
                             </span>
                           </div>
                           <div className="text-xs text-slate-500 truncate mt-0.5">
                             {conv.lastMessageText}
                           </div>
-                          <div className="mt-1.5 flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                  conv.status === 'open' ? 'bg-emerald-500' : 'bg-slate-300'
-                                }`}
-                              />
-                              <span className="truncate">
-                                {INBOX_PLATFORM_META[conv.platform].shortName}
-                                {conv.channelLabel ? ` · ${conv.channelLabel}` : ''}
+
+                          <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                            {isUnread && (
+                              <span className="px-1.5 py-0.5 text-[10px] leading-none font-semibold bg-blue-600 text-white rounded font-mono tabular-nums">
+                                {conv.unreadCount} unread
                               </span>
-                            </div>
-                            {conv.unreadCount > 0 && (
-                              <span className="px-1.5 py-0.5 text-[10px] leading-none font-semibold bg-blue-600 text-white rounded font-mono tabular-nums shrink-0">
-                                {conv.unreadCount}
+                            )}
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] leading-none font-medium rounded ${
+                                isUnreplied
+                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              }`}
+                            >
+                              {isUnreplied ? 'Unreplied' : 'Replied'}
+                            </span>
+                            {conv.status !== 'open' && (
+                              <span className="px-1.5 py-0.5 text-[10px] leading-none font-medium rounded bg-slate-100 text-slate-600 capitalize">
+                                {conv.status}
+                              </span>
+                            )}
+                            {conv.priority && conv.priority !== 'normal' && (
+                              <span
+                                className={`px-1.5 py-0.5 text-[10px] leading-none font-medium rounded capitalize ${PRIORITY_STYLE[conv.priority]}`}
+                              >
+                                {conv.priority}
                               </span>
                             )}
                           </div>
@@ -705,9 +1137,9 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
               </div>
             </div>
 
-            {/* Active Conversation Thread */}
+            {/* Center + Right: Thread & Details */}
             <div
-              className={`lg:col-span-8 flex flex-col max-h-[640px] ${
+              className={`lg:col-span-8 flex flex-col max-h-[680px] ${
                 mobileThreadOpen ? 'flex' : 'hidden lg:flex'
               }`}
             >
@@ -718,14 +1150,14 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                     Select a conversation to view and reply
                   </div>
                   <p className="text-xs text-slate-400 max-w-sm">
-                    Incoming messages from WhatsApp, Facebook, Instagram, and Telegram appear here in one unified thread.
+                    Incoming messages from WhatsApp, Facebook, Instagram, and Telegram appear here with separate unread and unreplied tracking.
                   </p>
                 </div>
               ) : (
                 <>
                   {/* Thread Header */}
-                  <div className="px-4 py-3 border-b border-slate-200 bg-white flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="px-3.5 py-2.5 border-b border-slate-200 bg-white flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
                         onClick={() => setMobileThreadOpen(false)}
@@ -734,151 +1166,588 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                       >
                         <ArrowLeft className="w-4 h-4" />
                       </button>
-                      <div
-                        className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
-                          PLATFORM_TINT[activeConversation.platform]
-                        }`}
-                      >
-                        <InboxPlatformBadge
-                          platform={activeConversation.platform}
-                          className="w-4 h-4"
-                        />
-                      </div>
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 truncate">
-                          {activeConversation.senderName}
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-slate-900 truncate">
+                            {activeConversation.senderName}
+                          </span>
+                          {activeWindow && (
+                            <span
+                              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded border ${
+                                activeWindow.tone === 'expired'
+                                  ? 'bg-red-50 border-red-200 text-red-700'
+                                  : activeWindow.tone === 'warn'
+                                    ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                    : activeWindow.tone === 'unlimited'
+                                      ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                              }`}
+                            >
+                              <Clock className="w-3 h-3" />
+                              {activeWindow.label}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           {INBOX_PLATFORM_META[activeConversation.platform].name}
-                          {activeConversation.senderHandle
-                            ? ` · ${activeConversation.senderHandle}`
-                            : ''}
-                          {activeConversation.channelLabel
-                            ? ` · ${activeConversation.channelLabel}`
-                            : ''}
+                          {activeConversation.senderHandle ? ` · ${activeConversation.senderHandle}` : ''}
+                          {activeConversation.channelLabel ? ` · ${activeConversation.channelLabel}` : ''}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
+                    <div className="flex items-center gap-1 shrink-0 flex-wrap">
+                      <select
+                        value={activeConversation.status}
                         disabled={convActionBusy}
-                        onClick={() => void handleToggleConversationStatus()}
-                        className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1 ${
-                          activeConversation.status === 'open'
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
-                            : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                        }`}
+                        onChange={(e) =>
+                          void handleUpdateConv(
+                            { status: e.target.value as InboxConversationStatus },
+                            `Conversation marked as ${e.target.value}.`
+                          )
+                        }
+                        className="px-2 py-1 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700"
+                        aria-label="Conversation status"
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{activeConversation.status === 'open' ? 'Resolve' : 'Reopen'}</span>
-                      </button>
+                        <option value="open">Open</option>
+                        <option value="pending">Pending</option>
+                        <option value="resolved">Resolved</option>
+                        <option value="archived">Archived</option>
+                      </select>
+
                       <button
                         type="button"
                         disabled={convActionBusy}
-                        onClick={() => void handleMarkUnread()}
-                        title="Mark unread"
+                        onClick={() =>
+                          void handleUpdateConv(
+                            { unreadCount: activeConversation.unreadCount > 0 ? 0 : 1 },
+                            activeConversation.unreadCount > 0
+                              ? 'Marked as read.'
+                              : 'Marked as unread.'
+                          )
+                        }
+                        title={activeConversation.unreadCount > 0 ? 'Mark as read' : 'Mark as unread'}
                         className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border border-slate-200"
                       >
-                        <MailOpen className="w-3.5 h-3.5" />
+                        {activeConversation.unreadCount > 0 ? (
+                          <MailOpen className="w-3.5 h-3.5" />
+                        ) : (
+                          <Mail className="w-3.5 h-3.5" />
+                        )}
                       </button>
+
                       <button
                         type="button"
                         disabled={convActionBusy}
-                        onClick={() => void handleDeleteConversation()}
-                        title="Delete conversation"
-                        className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg border border-slate-200"
+                        onClick={() =>
+                          void handleUpdateConv(
+                            { status: 'archived' },
+                            'Conversation archived.'
+                          )
+                        }
+                        title="Archive conversation"
+                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border border-slate-200"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Archive className="w-3.5 h-3.5" />
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDetailsOpen((prev) => !prev)}
+                        className={`px-2 py-1 text-xs font-medium rounded-lg border ${
+                          detailsOpen
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        Details
+                      </button>
+
+                      {confirmDeleteConvId === activeConversation.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={convActionBusy}
+                            onClick={() => void handleDeleteConversation()}
+                            className="px-2 py-1 text-[11px] font-semibold bg-red-600 text-white rounded-md"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteConvId(null)}
+                            className="px-1.5 py-1 text-[11px] text-slate-600 hover:bg-slate-100 rounded-md"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteConvId(activeConversation.id)}
+                          title="Delete conversation"
+                          className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg border border-slate-200"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {/* Message Timeline */}
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/70">
-                    {messagesLoading ? (
-                      <div className="py-10 text-center text-xs text-slate-500">
-                        Loading messages...
-                      </div>
-                    ) : messages.length === 0 ? (
-                      <div className="py-10 text-center text-xs text-slate-500">
-                        No messages recorded in this thread yet.
-                      </div>
-                    ) : (
-                      messages.map((msg) => {
-                        const isOut = msg.direction === 'outbound';
-                        return (
-                          <div
-                            key={msg.id}
-                            className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}
-                          >
-                            <div
-                              className={`max-w-[82%] sm:max-w-[70%] rounded-xl px-3.5 py-2.5 text-sm shadow-xs border ${
-                                isOut
-                                  ? 'bg-blue-600 text-white border-blue-600'
-                                  : 'bg-white text-slate-900 border-slate-200'
-                              }`}
-                            >
-                              <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+                  {/* Body: Timeline + Optional Details Drawer */}
+                  <div className="flex-1 flex min-h-0 overflow-hidden">
+                    <div className="flex-1 flex flex-col min-w-0">
+                      {/* Messages */}
+                      <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-slate-50/70">
+                        {messagesLoading ? (
+                          <div className="py-10 text-center text-xs text-slate-500">
+                            Loading messages...
+                          </div>
+                        ) : messages.length === 0 ? (
+                          <div className="py-10 text-center text-xs text-slate-500">
+                            No messages recorded in this thread yet.
+                          </div>
+                        ) : (
+                          messages.map((msg) => {
+                            const isOut = msg.direction === 'outbound';
+                            const safeAttUrl = msg.attachment?.url
+                              ? safeExternalHref(msg.attachment.url)
+                              : null;
+                            return (
                               <div
-                                className={`mt-1.5 flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums ${
-                                  isOut ? 'text-blue-100' : 'text-slate-400'
-                                }`}
+                                key={msg.id}
+                                className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}
                               >
-                                <span>{formatShortTime(msg.createdAt)}</span>
-                                {isOut && (
-                                  <span
-                                    className={
-                                      msg.deliveryStatus === 'failed'
-                                        ? 'text-amber-200 font-semibold'
-                                        : ''
-                                    }
+                                <div
+                                  className={`max-w-[85%] rounded-xl px-3 py-2 text-sm shadow-xs border ${
+                                    isOut
+                                      ? 'bg-blue-600 text-white border-blue-600'
+                                      : 'bg-white text-slate-900 border-slate-200'
+                                  }`}
+                                >
+                                  {msg.attachment && safeAttUrl && (
+                                    <div className="mb-2">
+                                      {msg.attachment.type === 'image' ? (
+                                        <a href={safeAttUrl} target="_blank" rel="noreferrer">
+                                          <img
+                                            src={safeAttUrl}
+                                            alt="Attachment"
+                                            className="max-h-48 rounded-lg object-cover border border-white/20"
+                                          />
+                                        </a>
+                                      ) : (
+                                        <a
+                                          href={safeAttUrl}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className={`inline-flex items-center gap-1.5 text-xs underline ${
+                                            isOut ? 'text-blue-100' : 'text-blue-600'
+                                          }`}
+                                        >
+                                          {msg.attachment.type === 'video' ? (
+                                            <Video className="w-3.5 h-3.5" />
+                                          ) : (
+                                            <FileText className="w-3.5 h-3.5" />
+                                          )}
+                                          <span className="truncate max-w-[200px]">
+                                            {msg.attachment.label || `${msg.attachment.type} attachment`}
+                                          </span>
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+                                  <div className="whitespace-pre-wrap break-words text-xs sm:text-sm">
+                                    {msg.text}
+                                  </div>
+                                  <div
+                                    className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums ${
+                                      isOut ? 'text-blue-100' : 'text-slate-400'
+                                    }`}
                                   >
-                                    {msg.deliveryStatus === 'sent' ? '· Sent' : '· Not delivered'}
-                                  </span>
-                                )}
+                                    <span>{formatShortTime(msg.createdAt)}</span>
+                                    {isOut && (
+                                      <span
+                                        className={
+                                          msg.deliveryStatus === 'failed'
+                                            ? 'text-amber-200 font-semibold'
+                                            : ''
+                                        }
+                                      >
+                                        {msg.deliveryStatus === 'sent'
+                                          ? '· Delivered to API'
+                                          : '· Failed'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {isOut && msg.deliveryStatus === 'failed' && msg.errorMessage && (
+                                    <div className="mt-1.5 pt-1 border-t border-blue-500/40 text-[11px] text-amber-100 break-words">
+                                      {msg.errorMessage}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                              {isOut && msg.deliveryStatus === 'failed' && msg.errorMessage && (
-                                <div className="mt-1.5 pt-1.5 border-t border-blue-500/40 text-[11px] text-amber-100 break-words">
-                                  {msg.errorMessage}
+                            );
+                          })
+                        )}
+                        <div ref={messagesEndRef} />
+                      </div>
+
+                      {/* Composer Popovers */}
+                      {(emojiOpen || quickReplyOpen || attachOpen) && (
+                        <div className="px-3 py-2.5 border-t border-slate-200 bg-slate-50 space-y-2">
+                          {emojiOpen && (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {QUICK_EMOJIS.map((em) => (
+                                <button
+                                  key={em}
+                                  type="button"
+                                  onClick={() => setReplyText((prev) => `${prev}${em}`)}
+                                  className="w-8 h-8 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-base flex items-center justify-center"
+                                >
+                                  {em}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {quickReplyOpen && (
+                            <div className="space-y-2 max-h-44 overflow-y-auto">
+                              <div className="text-[11px] font-semibold text-slate-700">
+                                Saved / Quick Replies ({savedReplies.length})
+                              </div>
+                              {savedReplies.length === 0 ? (
+                                <div className="text-[11px] text-slate-500">
+                                  No saved replies yet. Add one below for instant reuse.
+                                </div>
+                              ) : (
+                                <div className="space-y-1">
+                                  {savedReplies.map((sr) => (
+                                    <div
+                                      key={sr.id}
+                                      className="flex items-start justify-between gap-2 bg-white border border-slate-200 rounded-lg p-2"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setReplyText(sr.text);
+                                          setQuickReplyOpen(false);
+                                        }}
+                                        className="text-left flex-1 min-w-0"
+                                      >
+                                        <div className="text-xs font-semibold text-slate-900 truncate">
+                                          {sr.title}
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 truncate">
+                                          {sr.text}
+                                        </div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteSavedReply(sr.id)}
+                                        className="p-1 text-slate-400 hover:text-red-600"
+                                        title="Delete template"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  ))}
                                 </div>
                               )}
+                              <form
+                                onSubmit={(e) => void handleCreateSavedReply(e)}
+                                className="flex flex-col sm:flex-row gap-1.5 pt-1 border-t border-slate-200"
+                              >
+                                <input
+                                  type="text"
+                                  value={newSavedTitle}
+                                  onChange={(e) => setNewSavedTitle(e.target.value)}
+                                  placeholder="Template title"
+                                  className="px-2 py-1 text-xs bg-white border border-slate-300 rounded-md sm:w-36"
+                                />
+                                <input
+                                  type="text"
+                                  value={newSavedText}
+                                  onChange={(e) => setNewSavedText(e.target.value)}
+                                  placeholder="Reply text..."
+                                  className="flex-1 px-2 py-1 text-xs bg-white border border-slate-300 rounded-md"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={savingTemplate || !newSavedTitle.trim() || !newSavedText.trim()}
+                                  className="px-2.5 py-1 text-xs font-medium bg-slate-900 text-white rounded-md disabled:opacity-50"
+                                >
+                                  Save
+                                </button>
+                              </form>
                             </div>
-                          </div>
-                        );
-                      })
-                    )}
-                    <div ref={messagesEndRef} />
-                  </div>
+                          )}
 
-                  {/* Reply Composer */}
-                  <form
-                    onSubmit={(e) => void handleSendReply(e)}
-                    className="p-3 bg-white border-t border-slate-200 flex items-end gap-2.5"
-                  >
-                    <textarea
-                      rows={2}
-                      value={replyText}
-                      onChange={(e) => setReplyText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleSendReply();
-                        }
-                      }}
-                      placeholder={`Reply to ${activeConversation.senderName} via ${INBOX_PLATFORM_META[activeConversation.platform].shortName}... (Enter to send)`}
-                      className="flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sendingReply || !replyText.trim()}
-                      className="px-4 py-2.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg inline-flex items-center gap-1.5 shrink-0"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{sendingReply ? 'Sending...' : 'Send'}</span>
-                    </button>
-                  </form>
+                          {attachOpen && activeCaps && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {(['image', 'video', 'file'] as InboxAttachmentType[]).map((t) => {
+                                  const supported = activeCaps[t];
+                                  return (
+                                    <button
+                                      key={t}
+                                      type="button"
+                                      disabled={!supported}
+                                      onClick={() => setAttachType(t)}
+                                      title={
+                                        supported
+                                          ? `Attach ${t} URL`
+                                          : `${INBOX_PLATFORM_META[activeConversation.platform].shortName} API does not support ${t} attachments`
+                                      }
+                                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md border inline-flex items-center gap-1 capitalize disabled:opacity-40 disabled:cursor-not-allowed ${
+                                        attachType === t && supported
+                                          ? 'bg-blue-600 text-white border-blue-600'
+                                          : 'bg-white text-slate-700 border-slate-200'
+                                      }`}
+                                    >
+                                      {t === 'image' ? (
+                                        <ImageIcon className="w-3 h-3" />
+                                      ) : t === 'video' ? (
+                                        <Video className="w-3 h-3" />
+                                      ) : (
+                                        <FileText className="w-3 h-3" />
+                                      )}
+                                      <span>{t}</span>
+                                      {!supported && <span className="text-[9px]">(N/A)</span>}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <input
+                                type="url"
+                                value={attachUrl}
+                                onChange={(e) => setAttachUrl(e.target.value)}
+                                placeholder={`Public HTTPS ${attachType} URL...`}
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md font-mono"
+                              />
+                              <p className="text-[10px] text-slate-500">{activeCaps.windowNote}</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Reply Composer */}
+                      <form
+                        onSubmit={(e) => void handleSendReply(e)}
+                        className="p-2.5 bg-white border-t border-slate-200 space-y-2"
+                      >
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEmojiOpen((v) => !v);
+                              setQuickReplyOpen(false);
+                              setAttachOpen(false);
+                            }}
+                            className={`p-1.5 rounded-md border text-xs ${
+                              emojiOpen
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                            title="Insert emoji"
+                          >
+                            <Smile className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickReplyOpen((v) => !v);
+                              setEmojiOpen(false);
+                              setAttachOpen(false);
+                            }}
+                            className={`px-2 py-1 rounded-md border text-xs inline-flex items-center gap-1 ${
+                              quickReplyOpen
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                            title="Quick / Saved Replies"
+                          >
+                            <Zap className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Saved Reply</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachOpen((v) => !v);
+                              setEmojiOpen(false);
+                              setQuickReplyOpen(false);
+                            }}
+                            className={`px-2 py-1 rounded-md border text-xs inline-flex items-center gap-1 ${
+                              attachOpen || attachUrl.trim()
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                            title="Attach media URL"
+                          >
+                            <Paperclip className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Attach</span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-end gap-2">
+                          <textarea
+                            rows={2}
+                            value={replyText}
+                            onChange={(e) => setReplyText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                void handleSendReply();
+                              }
+                            }}
+                            placeholder={`Reply via ${INBOX_PLATFORM_META[activeConversation.platform].shortName}... (Enter to send)`}
+                            className="flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={sendingReply || (!replyText.trim() && !attachUrl.trim())}
+                            className="px-3.5 py-2.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg inline-flex items-center gap-1.5 shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{sendingReply ? 'Sending...' : 'Send'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+
+                    {/* Right: Metadata / Assignment / Tags / Internal Notes Drawer */}
+                    {detailsOpen && (
+                      <div className="hidden md:flex w-64 shrink-0 border-l border-slate-200 bg-white flex-col overflow-y-auto p-3.5 space-y-4">
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1">
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Assign to Staff</span>
+                          </label>
+                          <select
+                            value={activeConversation.assignedTo ?? ''}
+                            onChange={(e) =>
+                              void handleUpdateConv({
+                                assignedTo: e.target.value || null,
+                              })
+                            }
+                            className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+                          >
+                            <option value="">Unassigned</option>
+                            {staffOptions.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-slate-700">
+                            Priority
+                          </label>
+                          <select
+                            value={activeConversation.priority ?? 'normal'}
+                            onChange={(e) =>
+                              void handleUpdateConv({
+                                priority: e.target.value as InboxPriority,
+                              })
+                            }
+                            className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
+                          >
+                            <option value="low">Low</option>
+                            <option value="normal">Normal</option>
+                            <option value="high">High</option>
+                            <option value="urgent">Urgent</option>
+                          </select>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1">
+                            <Tag className="w-3.5 h-3.5" />
+                            <span>Customer Tags</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {(activeConversation.tags ?? []).map((tag) => (
+                              <span
+                                key={tag}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-700 rounded"
+                              >
+                                {tag}
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRemoveTag(tag)}
+                                  className="text-slate-400 hover:text-red-600"
+                                  aria-label={`Remove tag ${tag}`}
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                          <form onSubmit={(e) => void handleAddTag(e)} className="flex gap-1">
+                            <input
+                              type="text"
+                              value={tagDraft}
+                              onChange={(e) => setTagDraft(e.target.value)}
+                              placeholder="Add tag..."
+                              className="flex-1 min-w-0 px-2 py-1 text-xs border border-slate-200 rounded-md"
+                            />
+                            <button
+                              type="submit"
+                              className="px-2 py-1 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-md"
+                            >
+                              Add
+                            </button>
+                          </form>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1">
+                            <StickyNote className="w-3.5 h-3.5" />
+                            <span>Internal Notes ({(activeConversation.internalNotes ?? []).length})</span>
+                          </div>
+                          <form onSubmit={(e) => void handleAddNote(e)} className="space-y-1.5">
+                            <textarea
+                              rows={2}
+                              value={noteDraft}
+                              onChange={(e) => setNoteDraft(e.target.value)}
+                              placeholder="Private team note..."
+                              className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md resize-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!noteDraft.trim() || convActionBusy}
+                              className="w-full py-1 text-xs font-medium bg-slate-900 text-white rounded-md disabled:opacity-50"
+                            >
+                              Save Note
+                            </button>
+                          </form>
+                          <div className="space-y-1.5">
+                            {(activeConversation.internalNotes ?? []).map((n) => (
+                              <div
+                                key={n.id}
+                                className="p-2 bg-amber-50 border border-amber-200 rounded-md text-[11px] space-y-1"
+                              >
+                                <div className="text-slate-800 whitespace-pre-wrap break-words">
+                                  {n.text}
+                                </div>
+                                <div className="flex items-center justify-between text-[10px] text-amber-800">
+                                  <span className="truncate">{n.author}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleUpdateConv({ removeNoteId: n.id })}
+                                    className="hover:text-red-700"
+                                    title="Delete note"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
             </div>
@@ -978,13 +1847,13 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
             </p>
           </div>
 
-          {/* Add Messaging Channel */}
+          {/* Connected Channels */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Messaging Channels</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Connect business messaging accounts separately from your publishing connections.
+                  Connect business messaging accounts via official API tokens only.
                 </p>
               </div>
               <button
@@ -1078,7 +1947,6 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
               </form>
             )}
 
-            {/* Connected Channels List */}
             <div className="space-y-3">
               {(overview?.channels ?? []).length === 0 ? (
                 <div className="p-6 text-center bg-slate-50 border border-dashed border-slate-300 rounded-lg text-xs text-slate-500">
@@ -1095,9 +1963,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                     >
                       <div className="flex items-start gap-3 min-w-0">
                         <div
-                          className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
-                            PLATFORM_TINT[ch.platform]
-                          }`}
+                          className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${PLATFORM_TINT[ch.platform]}`}
                         >
                           <InboxPlatformBadge platform={ch.platform} className="w-5 h-5" />
                         </div>
@@ -1187,7 +2053,6 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
               )}
             </div>
 
-            {/* TikTok Limitation Notice */}
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg flex items-start gap-3">
               <div className="w-8 h-8 rounded-lg bg-slate-200/80 text-slate-600 flex items-center justify-center shrink-0">
                 <InboxPlatformBadge platform="tiktok" className="w-4 h-4" />

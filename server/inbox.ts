@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import {
   INBOX_PLATFORMS,
+  INBOX_PLATFORM_CAPABILITIES,
   INBOX_PLATFORM_META,
+  type InboxAttachment,
   type InboxChannelPingResult,
   type InboxSupportedPlatform,
 } from '../src/types.ts';
@@ -255,8 +257,10 @@ export async function sendChannelReply(params: {
   channel: StoredMessagingChannel;
   recipientExternalId: string;
   text: string;
+  attachment?: InboxAttachment;
+  lastInboundAt?: string | null;
 }): Promise<{ ok: boolean; externalMessageId?: string; error?: string }> {
-  const { channel, recipientExternalId, text } = params;
+  const { channel, recipientExternalId, text, attachment, lastInboundAt } = params;
   const creds = decryptCredentials(channel.encryptedCredentials);
   if (!creds) {
     return {
@@ -265,9 +269,88 @@ export async function sendChannelReply(params: {
     };
   }
 
+  const caps = INBOX_PLATFORM_CAPABILITIES[channel.platform];
+
+  // Enforce standard Meta 24-hour customer messaging window if last inbound timestamp is recorded
+  if (caps.windowHours && lastInboundAt) {
+    const lastMs = new Date(lastInboundAt).getTime();
+    if (Number.isFinite(lastMs)) {
+      const hoursElapsed = (Date.now() - lastMs) / (1000 * 60 * 60);
+      if (hoursElapsed > caps.windowHours) {
+        return {
+          ok: false,
+          error: `${INBOX_PLATFORM_META[channel.platform].shortName} 24-hour messaging window has expired (${Math.floor(hoursElapsed)}h since last customer message). Wait for the customer to message again or use an approved template.`,
+        };
+      }
+    }
+  }
+
+  // Validate attachment type support & public HTTPS URL
+  let validAttachmentUrl: string | null = null;
+  if (attachment) {
+    if (!caps[attachment.type]) {
+      return {
+        ok: false,
+        error: `${INBOX_PLATFORM_META[channel.platform].shortName} official API does not support ${attachment.type} attachments in standard replies.`,
+      };
+    }
+    const parsedUrl = validatePublicHttpsUrl(attachment.url);
+    if (!parsedUrl) {
+      return {
+        ok: false,
+        error: 'Attachment must be a valid public HTTPS URL.',
+      };
+    }
+    validAttachmentUrl = parsedUrl.toString();
+  }
+
   try {
     if (channel.platform === 'telegram') {
       const botToken = creds.botToken?.trim() || '';
+      if (attachment && validAttachmentUrl) {
+        const endpoint =
+          attachment.type === 'image'
+            ? 'sendPhoto'
+            : attachment.type === 'video'
+              ? 'sendVideo'
+              : 'sendDocument';
+        const mediaField =
+          attachment.type === 'image'
+            ? 'photo'
+            : attachment.type === 'video'
+              ? 'video'
+              : 'document';
+        const res = await fetch(
+          `https://api.telegram.org/bot${encodeURIComponent(botToken)}/${endpoint}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: recipientExternalId,
+              [mediaField]: validAttachmentUrl,
+              caption: text ? text.slice(0, 1024) : undefined,
+            }),
+            signal: AbortSignal.timeout(15000),
+          }
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          description?: string;
+          result?: { message_id?: number };
+        } | null;
+        if (!res.ok || !data?.ok) {
+          return {
+            ok: false,
+            error: data?.description || `Telegram ${endpoint} failed (HTTP ${res.status}).`,
+          };
+        }
+        return {
+          ok: true,
+          externalMessageId:
+            data.result?.message_id !== undefined ? String(data.result.message_id) : undefined,
+        };
+      }
+
       const res = await fetch(
         `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
         {
@@ -301,6 +384,24 @@ export async function sendChannelReply(params: {
     if (channel.platform === 'whatsapp') {
       const phoneNumberId = creds.phoneNumberId?.trim() || '';
       const accessToken = creds.accessToken?.trim() || '';
+      const payload =
+        attachment && validAttachmentUrl
+          ? {
+              messaging_product: 'whatsapp',
+              to: recipientExternalId,
+              type: attachment.type === 'file' ? 'document' : attachment.type,
+              [attachment.type === 'file' ? 'document' : attachment.type]: {
+                link: validAttachmentUrl,
+                ...(text ? { caption: text.slice(0, 1024) } : {}),
+              },
+            }
+          : {
+              messaging_product: 'whatsapp',
+              to: recipientExternalId,
+              type: 'text',
+              text: { body: text.slice(0, 4096) },
+            };
+
       const res = await fetch(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
         {
@@ -309,13 +410,8 @@ export async function sendChannelReply(params: {
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            to: recipientExternalId,
-            type: 'text',
-            text: { body: text.slice(0, 4096) },
-          }),
-          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000),
         }
       );
       const data = (await res.json().catch(() => null)) as {
@@ -335,33 +431,71 @@ export async function sendChannelReply(params: {
     const nodeId = channel.platform === 'facebook' ? creds.pageId : creds.igUserId;
     const token =
       channel.platform === 'facebook' ? creds.pageAccessToken : creds.accessToken;
-    const res = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(nodeId || '')}/messages`,
-      {
+    const apiUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(nodeId || '')}/messages`;
+    const headers = {
+      Authorization: `Bearer ${token || ''}`,
+      'Content-Type': 'application/json',
+    };
+
+    let lastMessageId: string | undefined;
+    if (attachment && validAttachmentUrl) {
+      const attachRes = await fetch(apiUrl, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token || ''}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
+        body: JSON.stringify({
+          recipient: { id: recipientExternalId },
+          messaging_type: channel.platform === 'facebook' ? 'RESPONSE' : undefined,
+          message: {
+            attachment: {
+              type: attachment.type,
+              payload: {
+                url: validAttachmentUrl,
+                ...(channel.platform === 'facebook' ? { is_reusable: false } : {}),
+              },
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const attachData = (await attachRes.json().catch(() => null)) as {
+        message_id?: string;
+        error?: { message?: string };
+      } | null;
+      if (!attachRes.ok) {
+        return {
+          ok: false,
+          error:
+            attachData?.error?.message || `Meta attachment send failed (HTTP ${attachRes.status}).`,
+        };
+      }
+      lastMessageId = attachData?.message_id;
+    }
+
+    if (text) {
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers,
         body: JSON.stringify({
           recipient: { id: recipientExternalId },
           messaging_type: channel.platform === 'facebook' ? 'RESPONSE' : undefined,
           message: { text: text.slice(0, 2000) },
         }),
         signal: AbortSignal.timeout(12000),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        message_id?: string;
+        error?: { message?: string };
+      } | null;
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data?.error?.message || `Meta messaging API failed (HTTP ${res.status}).`,
+        };
       }
-    );
-    const data = (await res.json().catch(() => null)) as {
-      message_id?: string;
-      error?: { message?: string };
-    } | null;
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: data?.error?.message || `Meta messaging API failed (HTTP ${res.status}).`,
-      };
+      lastMessageId = data?.message_id ?? lastMessageId;
     }
-    return { ok: true, externalMessageId: data?.message_id };
+
+    return { ok: true, externalMessageId: lastMessageId };
   } catch (err) {
     return {
       ok: false,
@@ -630,19 +764,30 @@ export function upsertInboundMessageInDb(
       externalUserId: incoming.externalUserId,
       senderName: incoming.senderName.slice(0, 120),
       senderHandle: incoming.senderHandle?.slice(0, 80),
+      avatarUrl: null,
       status: 'open',
+      priority: 'normal',
+      assignedTo: null,
+      tags: [],
+      internalNotes: [],
       unreadCount: 1,
       lastMessageText: incoming.text.slice(0, 240),
       lastMessageAt: nowIso,
+      lastInboundAt: nowIso,
+      lastDirection: 'inbound',
       createdAt: nowIso,
       updatedAt: nowIso,
     };
     draft.inboxConversations.unshift(conv);
   } else {
-    conv.status = 'open';
+    if (conv.status === 'resolved' || conv.status === 'archived') {
+      conv.status = 'open';
+    }
     conv.unreadCount = (conv.unreadCount || 0) + 1;
     conv.lastMessageText = incoming.text.slice(0, 240);
     conv.lastMessageAt = nowIso;
+    conv.lastInboundAt = nowIso;
+    conv.lastDirection = 'inbound';
     conv.updatedAt = nowIso;
     if (incoming.senderName && conv.senderName.startsWith('Messenger User ')) {
       conv.senderName = incoming.senderName.slice(0, 120);

@@ -519,6 +519,7 @@ const SCHEMA_STATEMENTS: string[] = [
     unread_count INTEGER NOT NULL DEFAULT 0,
     last_message_text TEXT NOT NULL,
     last_message_at TEXT NOT NULL,
+    meta_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -534,9 +535,20 @@ const SCHEMA_STATEMENTS: string[] = [
     text TEXT NOT NULL,
     delivery_status TEXT NOT NULL,
     error_message TEXT,
+    meta_json TEXT,
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_inbox_msg_conv_created ON inbox_messages (conversation_id, created_at ASC)`,
+  `CREATE TABLE IF NOT EXISTS saved_replies (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    shortcut TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_saved_replies_user ON saved_replies (user_id, updated_at DESC)`,
   `CREATE TABLE IF NOT EXISTS custom_posts (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -592,6 +604,7 @@ const SCHEMA_STATEMENTS: string[] = [
     text TEXT NOT NULL,
     replied INTEGER NOT NULL DEFAULT 0,
     reply_count INTEGER NOT NULL DEFAULT 0,
+    meta_json TEXT,
     commented_at TEXT NOT NULL,
     synced_at TEXT NOT NULL
   )`,
@@ -607,27 +620,42 @@ export async function ensureD1Schema(): Promise<void> {
   let tablesAlreadyExist = false;
   let colNames: Set<string> | null = null;
   try {
-    const [existingTables, scheduleCols] = await d1QueryMulti([
+    const [existingTables, scheduleCols, convCols, msgCols, commentCols] = await d1QueryMulti([
       {
         sql: `SELECT name FROM sqlite_master
          WHERE type = 'table'
-           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'custom_posts', 'smm_accounts', 'smm_comments')`,
+           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'saved_replies', 'custom_posts', 'smm_accounts', 'smm_comments')`,
         params: [],
       },
-      {
-        sql: 'PRAGMA table_info(schedules)',
-        params: [],
-      },
+      { sql: 'PRAGMA table_info(schedules)', params: [] },
+      { sql: 'PRAGMA table_info(inbox_conversations)', params: [] },
+      { sql: 'PRAGMA table_info(inbox_messages)', params: [] },
+      { sql: 'PRAGMA table_info(smm_comments)', params: [] },
     ]);
-    if (existingTables.results.length >= 15) {
+    if (existingTables.results.length >= 16) {
       tablesAlreadyExist = true;
     }
-    if (scheduleCols.results.length > 0) {
-      colNames = new Set(
-        scheduleCols.results
+    const readCols = (res: { results: Record<string, unknown>[] }) =>
+      new Set(
+        res.results
           .map((col) => (typeof col.name === 'string' ? col.name : ''))
           .filter(Boolean)
       );
+    if (scheduleCols.results.length > 0) {
+      colNames = readCols(scheduleCols);
+    }
+    const extraAlters: D1StatementInput[] = [];
+    if (convCols.results.length > 0 && !readCols(convCols).has('meta_json')) {
+      extraAlters.push({ sql: 'ALTER TABLE inbox_conversations ADD COLUMN meta_json TEXT', params: [] });
+    }
+    if (msgCols.results.length > 0 && !readCols(msgCols).has('meta_json')) {
+      extraAlters.push({ sql: 'ALTER TABLE inbox_messages ADD COLUMN meta_json TEXT', params: [] });
+    }
+    if (commentCols.results.length > 0 && !readCols(commentCols).has('meta_json')) {
+      extraAlters.push({ sql: 'ALTER TABLE smm_comments ADD COLUMN meta_json TEXT', params: [] });
+    }
+    if (extraAlters.length > 0) {
+      await d1Batch(extraAlters).catch(() => {});
     }
   } catch {
     // Fall back to full schema initialization if sqlite_master check is unavailable

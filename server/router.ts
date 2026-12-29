@@ -6,8 +6,12 @@ import {
   type ConnectionPingResult,
   type ConnectionSummary,
   type CustomPostRecord,
+  type InboxAttachment,
+  type InboxAttachmentType,
   type InboxConversationStatus,
+  type InboxInternalNote,
   type InboxOverview,
+  type InboxPriority,
   type InboxSupportedPlatform,
   type MessagingChannelSummary,
   type PlatformId,
@@ -15,7 +19,9 @@ import {
   type PostRecord,
   type PostStatus,
   type RemoteDeletePlatformResult,
+  type SavedReplyRecord,
   type SiteConfig,
+  type SmmCommentRecord,
   type SmmDashboardRange,
   type SmmSocialAccountSummary,
   type SystemKeyPingItem,
@@ -96,6 +102,12 @@ import {
   toSmmAccountSummary,
   validateSmmAccountInput,
 } from './smm.ts';
+import {
+  deleteOfficialComment,
+  likeOfficialComment,
+  replyToOfficialComment,
+  setOfficialCommentHidden,
+} from './smmComments.ts';
 import type { StoredSmmAccount } from './store.ts';
 import {
   buildBlogLinkedSocialContent,
@@ -4082,30 +4094,84 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         updatedAt: c.updatedAt,
       }));
 
+      const msgStatsByConv = new Map<
+        string,
+        { count: number; lastDirection: 'inbound' | 'outbound'; lastInboundAt: string | null }
+      >();
+      for (const m of db.inboxMessages ?? []) {
+        if (m.userId !== userId) continue;
+        const cur = msgStatsByConv.get(m.conversationId) ?? {
+          count: 0,
+          lastDirection: m.direction,
+          lastInboundAt: null,
+        };
+        cur.count += 1;
+        cur.lastDirection = m.direction;
+        if (m.direction === 'inbound') {
+          if (!cur.lastInboundAt || m.createdAt > cur.lastInboundAt) {
+            cur.lastInboundAt = m.createdAt;
+          }
+        }
+        msgStatsByConv.set(m.conversationId, cur);
+      }
+
       const conversations = (db.inboxConversations ?? [])
         .filter((c) => c.userId === userId)
         .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt))
-        .map((c) => ({
-          id: c.id,
-          channelId: c.channelId,
-          channelLabel: channelLabelMap.get(c.channelId),
-          platform: c.platform,
-          externalUserId: c.externalUserId,
-          senderName: c.senderName,
-          senderHandle: c.senderHandle,
-          status: c.status,
-          unreadCount: c.unreadCount,
-          lastMessageText: c.lastMessageText,
-          lastMessageAt: c.lastMessageAt,
-          createdAt: c.createdAt,
-          updatedAt: c.updatedAt,
-        }));
+        .map((c) => {
+          const stat = msgStatsByConv.get(c.id);
+          return {
+            id: c.id,
+            channelId: c.channelId,
+            channelLabel: channelLabelMap.get(c.channelId),
+            platform: c.platform,
+            externalUserId: c.externalUserId,
+            senderName: c.senderName,
+            senderHandle: c.senderHandle,
+            avatarUrl: c.avatarUrl ?? null,
+            status: c.status,
+            priority: c.priority ?? 'normal',
+            assignedTo: c.assignedTo ?? null,
+            tags: c.tags ?? [],
+            internalNotes: c.internalNotes ?? [],
+            unreadCount: c.unreadCount,
+            lastMessageText: c.lastMessageText,
+            lastMessageAt: c.lastMessageAt,
+            lastInboundAt: c.lastInboundAt ?? stat?.lastInboundAt ?? null,
+            lastDirection: c.lastDirection ?? stat?.lastDirection ?? 'inbound',
+            messageCount: stat?.count ?? 0,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+          };
+        });
+
+      const savedReplies: SavedReplyRecord[] = (db.savedReplies ?? [])
+        .filter((r) => r.userId === userId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(({ userId: _uid, ...rest }) => rest);
+
+      const staffSet = new Set<string>();
+      for (const u of db.users) {
+        if (u.approvalStatus === 'approved' && !u.isGuest && u.displayName) {
+          staffSet.add(u.displayName);
+        }
+      }
+      staffSet.add(auth.user.displayName);
+
+      const unrepliedCount = conversations.filter(
+        (c) =>
+          (c.status === 'open' || c.status === 'pending') &&
+          c.lastDirection === 'inbound'
+      ).length;
 
       const overview: InboxOverview = {
         channels,
         conversations,
+        savedReplies,
+        staffOptions: Array.from(staffSet).slice(0, 40),
         totalUnread: conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
         openCount: conversations.filter((c) => c.status === 'open').length,
+        unrepliedCount,
         metaWebhookUrl: `${origin}/api/webhooks/meta`,
         telegramWebhookBaseUrl: `${origin}/api/webhooks/telegram/`,
         metaAppSecretConfigured: Boolean(getEnv('META_APP_SECRET')?.trim()),
@@ -4351,8 +4417,31 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const convId = inboxConvReplyMatch[1];
       const body = await readJsonBody(request);
       const text = typeof body.text === 'string' ? body.text.trim() : '';
-      if (!text || text.length > 4000) {
-        return jsonResponse({ error: 'Reply message must be between 1 and 4000 characters.' }, 400);
+      let attachment: InboxAttachment | undefined;
+      if (body.attachment && typeof body.attachment === 'object') {
+        const rawAtt = body.attachment as Record<string, unknown>;
+        const attType =
+          rawAtt.type === 'image' || rawAtt.type === 'video' || rawAtt.type === 'file'
+            ? (rawAtt.type as InboxAttachmentType)
+            : null;
+        const attUrl = typeof rawAtt.url === 'string' ? rawAtt.url.trim() : '';
+        if (attType && attUrl) {
+          const valid = validatePublicHttpsUrl(attUrl);
+          if (!valid) {
+            return jsonResponse({ error: 'Attachment URL must be a valid public HTTPS URL.' }, 400);
+          }
+          attachment = {
+            type: attType,
+            url: valid.toString(),
+            label: typeof rawAtt.label === 'string' ? rawAtt.label.trim().slice(0, 80) : undefined,
+          };
+        }
+      }
+      if (!text && !attachment) {
+        return jsonResponse({ error: 'Enter a reply message or attach a valid HTTPS media file.' }, 400);
+      }
+      if (text.length > 4000) {
+        return jsonResponse({ error: 'Reply message must be 4000 characters or fewer.' }, 400);
       }
 
       const db = await refreshDbFromD1();
@@ -4379,6 +4468,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           channel,
           recipientExternalId: conv.externalUserId,
           text,
+          attachment,
+          lastInboundAt: conv.lastInboundAt ?? null,
         });
         if (sent.ok) {
           deliveryStatus = 'sent';
@@ -4391,6 +4482,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       const nowIso = new Date().toISOString();
       const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const previewText = text || (attachment ? `[${attachment.type} attachment]` : '');
 
       await saveDb((draft) => {
         draft.inboxMessages ??= [];
@@ -4402,7 +4494,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           platform: conv.platform,
           direction: 'outbound',
           externalMessageId,
-          text,
+          text: text || `[${attachment?.type ?? 'file'} attachment]`,
+          attachment,
           deliveryStatus,
           errorMessage,
           createdAt: nowIso,
@@ -4412,7 +4505,11 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         );
         if (target) {
           target.unreadCount = 0;
-          target.lastMessageText = text.slice(0, 240);
+          // Only mark conversation as replied (lastDirection = outbound) when delivery actually succeeded!
+          if (deliveryStatus === 'sent') {
+            target.lastDirection = 'outbound';
+          }
+          target.lastMessageText = previewText.slice(0, 240);
           target.lastMessageAt = nowIso;
           target.updatedAt = nowIso;
         }
@@ -4427,7 +4524,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           platform: conv.platform,
           direction: 'outbound',
           externalMessageId,
-          text,
+          text: text || `[${attachment?.type ?? 'file'} attachment]`,
+          attachment,
           deliveryStatus,
           errorMessage,
           createdAt: nowIso,
@@ -4448,11 +4546,56 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           (c) => c.id === convId && c.userId === auth.user.id
         );
         if (!target) return;
-        if (body.status === 'open' || body.status === 'resolved') {
+        if (
+          body.status === 'open' ||
+          body.status === 'pending' ||
+          body.status === 'resolved' ||
+          body.status === 'archived'
+        ) {
           target.status = body.status as InboxConversationStatus;
         }
         if (typeof body.unreadCount === 'number' && Number.isFinite(body.unreadCount)) {
           target.unreadCount = Math.max(0, Math.min(999, Math.round(body.unreadCount)));
+        }
+        if (
+          body.priority === 'low' ||
+          body.priority === 'normal' ||
+          body.priority === 'high' ||
+          body.priority === 'urgent'
+        ) {
+          target.priority = body.priority as InboxPriority;
+        }
+        if (body.assignedTo === null) {
+          target.assignedTo = null;
+        } else if (typeof body.assignedTo === 'string') {
+          target.assignedTo = body.assignedTo.trim().slice(0, 80) || null;
+        }
+        if (Array.isArray(body.tags)) {
+          target.tags = Array.from(
+            new Set(
+              body.tags
+                .map((t) => (typeof t === 'string' ? t.trim().slice(0, 32) : ''))
+                .filter(Boolean)
+            )
+          ).slice(0, 12);
+        }
+        if (typeof body.addNote === 'string' && body.addNote.trim()) {
+          target.internalNotes ??= [];
+          const note: InboxInternalNote = {
+            id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            text: body.addNote.trim().slice(0, 600),
+            author: auth.user.displayName || auth.user.email,
+            createdAt: new Date().toISOString(),
+          };
+          target.internalNotes.unshift(note);
+          if (target.internalNotes.length > 50) {
+            target.internalNotes = target.internalNotes.slice(0, 50);
+          }
+        }
+        if (typeof body.removeNoteId === 'string' && body.removeNoteId) {
+          target.internalNotes = (target.internalNotes ?? []).filter(
+            (n) => n.id !== body.removeNoteId
+          );
         }
         target.updatedAt = new Date().toISOString();
         const { userId: _uid, ...rest } = target;
@@ -4544,6 +4687,72 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       });
 
       return jsonResponse({ ok: true, conversationId: createdConvId }, 201);
+    }
+
+    // --- Saved Replies (Quick Templates) ---
+    if (method === 'GET' && pathname === '/api/inbox/saved-replies') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const savedReplies: SavedReplyRecord[] = (db.savedReplies ?? [])
+        .filter((r) => r.userId === auth.user.id)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(({ userId: _uid, ...rest }) => rest);
+      return jsonResponse({ savedReplies });
+    }
+
+    if (method === 'POST' && pathname === '/api/inbox/saved-replies') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : '';
+      const text = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+      const shortcut =
+        typeof body.shortcut === 'string' && body.shortcut.trim()
+          ? body.shortcut.trim().slice(0, 32)
+          : undefined;
+      if (!title || !text) {
+        return jsonResponse({ error: 'Title and reply text are required.' }, 400);
+      }
+      const nowIso = new Date().toISOString();
+      const id = `srep_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await saveDb((draft) => {
+        draft.savedReplies ??= [];
+        draft.savedReplies.unshift({
+          id,
+          userId: auth.user.id,
+          title,
+          text,
+          shortcut,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      });
+      return jsonResponse(
+        { savedReply: { id, title, text, shortcut, createdAt: nowIso, updatedAt: nowIso } },
+        201
+      );
+    }
+
+    const savedReplyDeleteMatch = /^\/api\/inbox\/saved-replies\/([a-zA-Z0-9_-]{3,80})$/.exec(
+      pathname
+    );
+    if (method === 'DELETE' && savedReplyDeleteMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const replyId = savedReplyDeleteMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.savedReplies ?? []).length;
+        draft.savedReplies = (draft.savedReplies ?? []).filter(
+          (r) => !(r.id === replyId && r.userId === auth.user.id)
+        );
+        removed = draft.savedReplies.length < before;
+      });
+      if (!removed) {
+        return jsonResponse({ error: 'Saved reply not found.' }, 404);
+      }
+      return jsonResponse({ ok: true });
     }
 
     // --- Custom Posts (Manual / Scheduled with Specific Page & Account Selection) ---
@@ -5043,6 +5252,228 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       if (!removed) {
         return jsonResponse({ error: 'Social account not found.' }, 404);
       }
+      return jsonResponse({ ok: true });
+    }
+
+    // --- SMM Platform: Part 04 (Comment Management) ---
+    if (method === 'GET' && pathname === '/api/smm/comments') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const userAccounts = (db.smmAccounts ?? []).filter((a) => a.userId === auth.user.id);
+      const accountMap = new Map(userAccounts.map((a) => [a.id, a.label]));
+      const comments: SmmCommentRecord[] = (db.smmComments ?? [])
+        .filter((c) => c.userId === auth.user.id)
+        .sort((a, b) => b.commentedAt.localeCompare(a.commentedAt))
+        .map(({ userId: _uid, ...rest }) => rest);
+
+      const staffSet = new Set<string>();
+      for (const u of db.users) {
+        if (u.approvalStatus === 'approved' && !u.isGuest && u.displayName) {
+          staffSet.add(u.displayName);
+        }
+      }
+      staffSet.add(auth.user.displayName);
+
+      return jsonResponse({
+        comments,
+        accounts: userAccounts.map((a) => ({
+          id: a.id,
+          platform: a.platform,
+          label: accountMap.get(a.id) ?? a.label,
+          commentsSynced: Boolean(a.metrics?.commentsSynced),
+          enabled: a.enabled,
+        })),
+        staffOptions: Array.from(staffSet).slice(0, 40),
+      });
+    }
+
+    const smmCommentReplyMatch =
+      /^\/api\/smm\/comments\/([a-zA-Z0-9_.:-]{3,140})\/reply$/.exec(pathname);
+    if (method === 'POST' && smmCommentReplyMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const commentId = decodeURIComponent(smmCommentReplyMatch[1]);
+      const body = await readJsonBody(request);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text || text.length > 2000) {
+        return jsonResponse({ error: 'Reply must be between 1 and 2000 characters.' }, 400);
+      }
+      const db = await refreshDbFromD1();
+      const comment = (db.smmComments ?? []).find(
+        (c) => c.id === commentId && c.userId === auth.user.id
+      );
+      if (!comment) {
+        return jsonResponse({ error: 'Comment not found.' }, 404);
+      }
+      const account = (db.smmAccounts ?? []).find(
+        (a) => a.id === comment.accountId && a.userId === auth.user.id
+      );
+      if (!account || !account.enabled) {
+        return jsonResponse({ error: 'Connected account is missing or paused.' }, 400);
+      }
+      const result = await replyToOfficialComment({ account, comment, text });
+      if (!result.ok) {
+        return jsonResponse({ error: result.error || 'Unable to reply to comment.' }, 400);
+      }
+      let updated: SmmCommentRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.smmComments ?? []).find(
+          (c) => c.id === commentId && c.userId === auth.user.id
+        );
+        if (!target) return;
+        target.replied = true;
+        target.replyCount = (target.replyCount || 0) + 1;
+        const { userId: _uid, ...rest } = target;
+        updated = rest;
+      });
+      return jsonResponse({ ok: true, comment: updated, externalReplyId: result.externalReplyId });
+    }
+
+    const smmCommentLikeMatch =
+      /^\/api\/smm\/comments\/([a-zA-Z0-9_.:-]{3,140})\/like$/.exec(pathname);
+    if (method === 'POST' && smmCommentLikeMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const commentId = decodeURIComponent(smmCommentLikeMatch[1]);
+      const db = await refreshDbFromD1();
+      const comment = (db.smmComments ?? []).find(
+        (c) => c.id === commentId && c.userId === auth.user.id
+      );
+      if (!comment) {
+        return jsonResponse({ error: 'Comment not found.' }, 404);
+      }
+      const account = (db.smmAccounts ?? []).find(
+        (a) => a.id === comment.accountId && a.userId === auth.user.id
+      );
+      if (!account || !account.enabled) {
+        return jsonResponse({ error: 'Connected account is missing or paused.' }, 400);
+      }
+      const result = await likeOfficialComment({ account, comment });
+      if (!result.ok) {
+        return jsonResponse({ error: result.error || 'Unable to like comment.' }, 400);
+      }
+      let updated: SmmCommentRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.smmComments ?? []).find(
+          (c) => c.id === commentId && c.userId === auth.user.id
+        );
+        if (!target) return;
+        target.isLiked = true;
+        const { userId: _uid, ...rest } = target;
+        updated = rest;
+      });
+      return jsonResponse({ ok: true, comment: updated });
+    }
+
+    const smmCommentHideMatch =
+      /^\/api\/smm\/comments\/([a-zA-Z0-9_.:-]{3,140})\/hide$/.exec(pathname);
+    if (method === 'POST' && smmCommentHideMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const commentId = decodeURIComponent(smmCommentHideMatch[1]);
+      const body = await readJsonBody(request);
+      const hidden = Boolean(body.hidden);
+      const db = await refreshDbFromD1();
+      const comment = (db.smmComments ?? []).find(
+        (c) => c.id === commentId && c.userId === auth.user.id
+      );
+      if (!comment) {
+        return jsonResponse({ error: 'Comment not found.' }, 404);
+      }
+      const account = (db.smmAccounts ?? []).find(
+        (a) => a.id === comment.accountId && a.userId === auth.user.id
+      );
+      if (!account || !account.enabled) {
+        return jsonResponse({ error: 'Connected account is missing or paused.' }, 400);
+      }
+      const result = await setOfficialCommentHidden({ account, comment, hidden });
+      if (!result.ok) {
+        return jsonResponse({ error: result.error || 'Unable to update comment visibility.' }, 400);
+      }
+      let updated: SmmCommentRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.smmComments ?? []).find(
+          (c) => c.id === commentId && c.userId === auth.user.id
+        );
+        if (!target) return;
+        target.isHidden = hidden;
+        const { userId: _uid, ...rest } = target;
+        updated = rest;
+      });
+      return jsonResponse({ ok: true, comment: updated });
+    }
+
+    const smmCommentItemMatch =
+      /^\/api\/smm\/comments\/([a-zA-Z0-9_.:-]{3,140})$/.exec(pathname);
+    if (method === 'PATCH' && smmCommentItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const commentId = decodeURIComponent(smmCommentItemMatch[1]);
+      const body = await readJsonBody(request);
+      let updated: SmmCommentRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.smmComments ?? []).find(
+          (c) => c.id === commentId && c.userId === auth.user.id
+        );
+        if (!target) return;
+        if (body.assignedTo === null) {
+          target.assignedTo = null;
+        } else if (typeof body.assignedTo === 'string') {
+          target.assignedTo = body.assignedTo.trim().slice(0, 80) || null;
+        }
+        if (typeof body.addNote === 'string' && body.addNote.trim()) {
+          target.internalNotes ??= [];
+          target.internalNotes.unshift({
+            id: `cnote_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            text: body.addNote.trim().slice(0, 600),
+            author: auth.user.displayName || auth.user.email,
+            createdAt: new Date().toISOString(),
+          });
+          if (target.internalNotes.length > 50) {
+            target.internalNotes = target.internalNotes.slice(0, 50);
+          }
+        }
+        if (typeof body.removeNoteId === 'string' && body.removeNoteId) {
+          target.internalNotes = (target.internalNotes ?? []).filter(
+            (n) => n.id !== body.removeNoteId
+          );
+        }
+        const { userId: _uid, ...rest } = target;
+        updated = rest;
+      });
+      if (!updated) {
+        return jsonResponse({ error: 'Comment not found.' }, 404);
+      }
+      return jsonResponse({ comment: updated });
+    }
+
+    if (method === 'DELETE' && smmCommentItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const commentId = decodeURIComponent(smmCommentItemMatch[1]);
+      const db = await refreshDbFromD1();
+      const comment = (db.smmComments ?? []).find(
+        (c) => c.id === commentId && c.userId === auth.user.id
+      );
+      if (!comment) {
+        return jsonResponse({ error: 'Comment not found.' }, 404);
+      }
+      const account = (db.smmAccounts ?? []).find(
+        (a) => a.id === comment.accountId && a.userId === auth.user.id
+      );
+      if (!account || !account.enabled) {
+        return jsonResponse({ error: 'Connected account is missing or paused.' }, 400);
+      }
+      const result = await deleteOfficialComment({ account, comment });
+      if (!result.ok) {
+        return jsonResponse({ error: result.error || 'Unable to delete comment.' }, 400);
+      }
+      await saveDb((draft) => {
+        draft.smmComments = (draft.smmComments ?? []).filter(
+          (c) => !(c.id === commentId && c.userId === auth.user.id)
+        );
+      });
       return jsonResponse({ ok: true });
     }
 

@@ -359,7 +359,8 @@ function loadPersistedSmmTab(): SmmTabId {
       rawTab === 'dashboard' ||
       rawTab === 'accounts' ||
       rawTab === 'inbox' ||
-      rawTab === 'custom-posts'
+      rawTab === 'custom-posts' ||
+      rawTab === 'comments'
     ) {
       return rawTab;
     }
