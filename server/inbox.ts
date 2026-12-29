@@ -8,7 +8,7 @@ import {
   type InboxSupportedPlatform,
 } from '../src/types.ts';
 import { decryptCredentials, maskSecret } from './crypto.ts';
-import { getEnv } from './env.ts';
+import { resolveIntegrationKey } from './integrationKeys.ts';
 import { validatePublicHttpsUrl } from './publishers.ts';
 import type {
   DatabaseSchema,
@@ -38,7 +38,7 @@ export function verifyMetaWebhookSignature(rawBody: string, signatureHeader: str
   ok: boolean;
   checked: boolean;
 } {
-  const appSecret = getEnv('META_APP_SECRET')?.trim();
+  const appSecret = resolveIntegrationKey('META_APP_SECRET');
   if (!appSecret) {
     return { ok: true, checked: false };
   }

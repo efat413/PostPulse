@@ -114,6 +114,13 @@ CREATE TABLE IF NOT EXISTS user_gemini_keys (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS admin_integration_keys (
+  key_name TEXT PRIMARY KEY,
+  encrypted_value_json TEXT NOT NULL,
+  masked_hint TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS password_resets (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,

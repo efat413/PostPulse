@@ -110,6 +110,16 @@ import {
 import { isPasswordResetEmailConfigured, sendMemberPasswordResetEmail } from './email.ts';
 import { getEnv } from './env.ts';
 import {
+  deleteIntegrationKey,
+  ensureIntegrationKeysLoaded,
+  isValidIntegrationKeyName,
+  listIntegrationKeysMetaAsync,
+  resolveIntegrationKey,
+  resolveIntegrationKeyAsync,
+  sanitizeIntegrationKeyValue,
+  saveIntegrationKey,
+} from './integrationKeys.ts';
+import {
   clearGeminiKeyCooldown,
   getConfiguredGeminiKeys,
   pingConfiguredGeminiKeys,
@@ -3684,7 +3694,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       // 3. Pexels Stock Photo API Key Ping (Optional)
-      const pexelsKey = getEnv('PEXELS_API_KEY')?.trim();
+      const pexelsKey = await resolveIntegrationKeyAsync('PEXELS_API_KEY');
       if (pexelsKey) {
         const started = Date.now();
         try {
@@ -3731,7 +3741,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       // 4. Pixabay Stock Photo API Key Ping (Optional)
-      const pixabayKey = getEnv('PIXABAY_API_KEY')?.trim();
+      const pixabayKey = await resolveIntegrationKeyAsync('PIXABAY_API_KEY');
       if (pixabayKey) {
         const started = Date.now();
         try {
@@ -3785,6 +3795,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       if ('response' in admin) return admin.response;
 
       const db = await refreshDbFromD1();
+      await ensureIntegrationKeysLoaded();
       const geminiSlots = getConfiguredGeminiKeys().length;
       const pendingUsers = db.users.filter((u) => u.approvalStatus === 'pending').length;
 
@@ -3807,8 +3818,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           envStatus: {
             geminiApiKey: geminiSlots > 0,
             geminiKeySlots: geminiSlots,
-            pixabayApiKeyConfigured: Boolean(getEnv('PIXABAY_API_KEY')?.trim()),
-            pexelsApiKeyConfigured: Boolean(getEnv('PEXELS_API_KEY')?.trim()),
+            pixabayApiKeyConfigured: Boolean(resolveIntegrationKey('PIXABAY_API_KEY')),
+            pexelsApiKeyConfigured: Boolean(resolveIntegrationKey('PEXELS_API_KEY')),
             googleOAuthConfigured: getBloggerOAuthConfig().configured,
             emailResetConfigured: isPasswordResetEmailConfigured(),
             encryptionKeyMode: getEnv('ENCRYPTION_KEY')?.trim() ? 'env' : 'ephemeral-memory',
@@ -4070,6 +4081,67 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       });
     }
 
+    // --- Admin Integration Keys & Webhooks (AES-256-GCM encrypted in D1) ---
+    if (method === 'GET' && pathname === '/api/admin/integration-keys') {
+      const admin = requireAdminFromRequest(request);
+      if ('response' in admin) return admin.response;
+      try {
+        const result = await listIntegrationKeysMetaAsync();
+        return jsonResponse(result);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to load integration keys.' },
+          500
+        );
+      }
+    }
+
+    if (method === 'PUT' && pathname === '/api/admin/integration-keys') {
+      const admin = requireAdminFromRequest(request);
+      if ('response' in admin) return admin.response;
+      const body = (await request.json().catch(() => null)) as {
+        keyName?: unknown;
+        value?: unknown;
+      } | null;
+      const rawKeyName = typeof body?.keyName === 'string' ? body.keyName.trim() : '';
+      if (!isValidIntegrationKeyName(rawKeyName)) {
+        return jsonResponse({ error: 'Invalid integration key name.' }, 400);
+      }
+      const validated = sanitizeIntegrationKeyValue(rawKeyName, body?.value);
+      if (!validated.ok) {
+        return jsonResponse({ error: validated.error }, 400);
+      }
+      try {
+        const result = await saveIntegrationKey(rawKeyName, validated.value);
+        return jsonResponse(result);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to save integration key.' },
+          500
+        );
+      }
+    }
+
+    if (method === 'DELETE' && pathname.startsWith('/api/admin/integration-keys/')) {
+      const admin = requireAdminFromRequest(request);
+      if ('response' in admin) return admin.response;
+      const rawKeyName = decodeURIComponent(
+        pathname.slice('/api/admin/integration-keys/'.length)
+      ).trim();
+      if (!isValidIntegrationKeyName(rawKeyName)) {
+        return jsonResponse({ error: 'Invalid integration key name.' }, 400);
+      }
+      try {
+        const result = await deleteIntegrationKey(rawKeyName);
+        return jsonResponse(result);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to delete integration key.' },
+          500
+        );
+      }
+    }
+
     // --- Unified Messaging Inbox: Public Webhooks (Verified) ---
     if (method === 'GET' && pathname === '/api/webhooks/meta') {
       const mode = url.searchParams.get('hub.mode');
@@ -4078,7 +4150,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       if (mode !== 'subscribe' || !verifyToken) {
         return new Response('Forbidden', { status: 403 });
       }
-      const envVerify = getEnv('META_WEBHOOK_VERIFY_TOKEN')?.trim() || '';
+      const envVerify = await resolveIntegrationKeyAsync('META_WEBHOOK_VERIFY_TOKEN');
       let matched = Boolean(envVerify) && matchesHashConstantTime(verifyToken, hashVerifyToken(envVerify));
       if (!matched) {
         const db = await refreshDbFromD1();
@@ -4099,6 +4171,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
     }
 
     if (method === 'POST' && pathname === '/api/webhooks/meta') {
+      await ensureIntegrationKeysLoaded();
       const rawBody = await request.text();
       const sigCheck = verifyMetaWebhookSignature(
         rawBody,
@@ -4267,6 +4340,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           c.lastDirection === 'inbound'
       ).length;
 
+      await ensureIntegrationKeysLoaded();
       const overview: InboxOverview = {
         channels,
         conversations,
@@ -4277,8 +4351,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         unrepliedCount,
         metaWebhookUrl: `${origin}/api/webhooks/meta`,
         telegramWebhookBaseUrl: `${origin}/api/webhooks/telegram/`,
-        metaAppSecretConfigured: Boolean(getEnv('META_APP_SECRET')?.trim()),
-        metaVerifyTokenEnvConfigured: Boolean(getEnv('META_WEBHOOK_VERIFY_TOKEN')?.trim()),
+        metaAppSecretConfigured: Boolean(resolveIntegrationKey('META_APP_SECRET')),
+        metaVerifyTokenEnvConfigured: Boolean(resolveIntegrationKey('META_WEBHOOK_VERIFY_TOKEN')),
       };
       return jsonResponse(overview);
     }
@@ -8042,6 +8116,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             .filter((a) => a.userId === access.workspaceOwnerId)
             .slice(0, 200)
         : [];
+      await ensureIntegrationKeysLoaded();
       return jsonResponse({
         overview: {
           database: dbStatus,
@@ -8050,9 +8125,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             googleOAuthConfigured: Boolean(
               getEnv('GOOGLE_CLIENT_ID') && getEnv('GOOGLE_CLIENT_SECRET')
             ),
-            metaAppSecretConfigured: Boolean(getEnv('META_APP_SECRET')),
-            metaVerifyTokenConfigured: Boolean(getEnv('META_WEBHOOK_VERIFY_TOKEN')),
-            resendConfigured: Boolean(getEnv('RESEND_API_KEY')),
+            metaAppSecretConfigured: Boolean(resolveIntegrationKey('META_APP_SECRET')),
+            metaVerifyTokenConfigured: Boolean(resolveIntegrationKey('META_WEBHOOK_VERIFY_TOKEN')),
+            resendConfigured: Boolean(resolveIntegrationKey('RESEND_API_KEY')),
             cronSecretConfigured: Boolean(getEnv('CRON_SECRET')),
             encryptionKeyEnv: Boolean(getEnv('ENCRYPTION_KEY')),
             sessionSecretEnv: Boolean(getEnv('SESSION_SECRET')),

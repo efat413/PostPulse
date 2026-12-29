@@ -481,6 +481,12 @@ const SCHEMA_STATEMENTS: string[] = [
     masked_hint TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS admin_integration_keys (
+    key_name TEXT PRIMARY KEY,
+    encrypted_value_json TEXT NOT NULL,
+    masked_hint TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS password_resets (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -825,7 +831,7 @@ export async function ensureD1Schema(): Promise<void> {
       {
         sql: `SELECT name FROM sqlite_master
          WHERE type = 'table'
-           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'saved_replies', 'custom_posts', 'smm_accounts', 'smm_comments', 'media_folders', 'media_items', 'crm_customers', 'crm_orders', 'team_staff', 'team_tasks', 'automation_workflows', 'automation_runs', 'notifications', 'notification_preferences', 'campaigns', 'workspace_settings', 'audit_logs', 'webhook_events')`,
+           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'admin_integration_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'saved_replies', 'custom_posts', 'smm_accounts', 'smm_comments', 'media_folders', 'media_items', 'crm_customers', 'crm_orders', 'team_staff', 'team_tasks', 'automation_workflows', 'automation_runs', 'notifications', 'notification_preferences', 'campaigns', 'workspace_settings', 'audit_logs', 'webhook_events')`,
         params: [],
       },
       { sql: 'PRAGMA table_info(schedules)', params: [] },
@@ -835,7 +841,7 @@ export async function ensureD1Schema(): Promise<void> {
       { sql: 'PRAGMA table_info(custom_posts)', params: [] },
       { sql: 'PRAGMA table_info(saved_replies)', params: [] },
     ]);
-    if (existingTables.results.length >= 30) {
+    if (existingTables.results.length >= 31) {
       tablesAlreadyExist = true;
     }
     const readCols = (res: { results: Record<string, unknown>[] }) =>

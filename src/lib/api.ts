@@ -16,6 +16,8 @@ import type {
   CustomPostRecord,
   CustomPostRecurrence,
   FreeImageCandidate,
+  IntegrationKeyMeta,
+  IntegrationKeyName,
   MediaFileType,
   MediaFolderRecord,
   MediaItemRecord,
@@ -504,6 +506,31 @@ export const api = {
       token: adminToken,
       body: JSON.stringify({ scope }),
     });
+  },
+  getIntegrationKeys(adminToken: string) {
+    return requestJson<{ keys: IntegrationKeyMeta[]; d1Backed: boolean }>(
+      '/api/admin/integration-keys',
+      { token: adminToken }
+    );
+  },
+  saveIntegrationKey(adminToken: string, keyName: IntegrationKeyName, value: string) {
+    return requestJson<{ keys: IntegrationKeyMeta[]; d1Backed: boolean }>(
+      '/api/admin/integration-keys',
+      {
+        method: 'PUT',
+        token: adminToken,
+        body: JSON.stringify({ keyName, value }),
+      }
+    );
+  },
+  deleteIntegrationKey(adminToken: string, keyName: IntegrationKeyName) {
+    return requestJson<{ keys: IntegrationKeyMeta[]; d1Backed: boolean }>(
+      `/api/admin/integration-keys/${encodeURIComponent(keyName)}`,
+      {
+        method: 'DELETE',
+        token: adminToken,
+      }
+    );
   },
   deleteAdminPost(adminToken: string, postId: string, options?: { deleteRemote?: boolean }) {
     const qs = options?.deleteRemote ? '?remote=1' : '';

@@ -1,5 +1,6 @@
 import type { FreeImageCandidate } from '../src/types.ts';
-import { getEnv, isCloudflareWorkerRuntime } from './env.ts';
+import { isCloudflareWorkerRuntime } from './env.ts';
+import { resolveIntegrationKeyAsync } from './integrationKeys.ts';
 import { validatePublicHttpsUrl } from './publishers.ts';
 
 const USER_AGENT = 'PostPulse/1.0 (https://postpulse.online)';
@@ -34,7 +35,7 @@ async function fetchJsonWithTimeout<T>(
 }
 
 async function searchPexelsImages(query: string, limit: number): Promise<FreeImageCandidate[]> {
-  const apiKey = getEnv('PEXELS_API_KEY')?.trim();
+  const apiKey = await resolveIntegrationKeyAsync('PEXELS_API_KEY');
   if (!apiKey) return [];
 
   const url = `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${Math.min(
@@ -70,7 +71,7 @@ async function searchPexelsImages(query: string, limit: number): Promise<FreeIma
 }
 
 async function searchPixabayImages(query: string, limit: number): Promise<FreeImageCandidate[]> {
-  const apiKey = getEnv('PIXABAY_API_KEY')?.trim();
+  const apiKey = await resolveIntegrationKeyAsync('PIXABAY_API_KEY');
   if (!apiKey) return [];
 
   const url = `https://pixabay.com/api/?key=${encodeURIComponent(
@@ -278,8 +279,8 @@ export async function findBestFreeImageForTopic(params: {
 
   if (cleanQueries.length === 0) return null;
 
-  const hasPexels = Boolean(getEnv('PEXELS_API_KEY')?.trim());
-  const hasPixabay = Boolean(getEnv('PIXABAY_API_KEY')?.trim());
+  const hasPexels = Boolean(await resolveIntegrationKeyAsync('PEXELS_API_KEY'));
+  const hasPixabay = Boolean(await resolveIntegrationKeyAsync('PIXABAY_API_KEY'));
 
   if (isCloudflareWorkerRuntime()) {
     const primaryQ = cleanQueries[0];

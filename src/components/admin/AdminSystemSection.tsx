@@ -18,6 +18,7 @@ import {
   type SystemKeyPingItem,
 } from '../../types';
 import { PingLatencyChart } from './AdminCharts';
+import { AdminIntegrationKeysCard } from './AdminIntegrationKeysCard';
 
 export type SystemSubView = 'database' | 'runtime' | 'routes';
 type TableName = 'posts' | 'users' | 'connections' | 'schedules' | 'logs';
@@ -802,6 +803,8 @@ export function AdminSystemSection({
               </div>
             )}
           </div>
+
+          <AdminIntegrationKeysCard adminToken={adminToken} onUpdated={onRefreshOverview} />
 
           {/* Cloudflare D1 Database Status Card */}
           <div className="md:col-span-2 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-3 min-w-0">

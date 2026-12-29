@@ -1,7 +1,7 @@
-import { getEnv } from './env.ts';
+import { resolveIntegrationKey, resolveIntegrationKeyAsync } from './integrationKeys.ts';
 
 export function isPasswordResetEmailConfigured(): boolean {
-  return Boolean(getEnv('RESEND_API_KEY')?.trim());
+  return Boolean(resolveIntegrationKey('RESEND_API_KEY'));
 }
 
 function escapeHtml(text: string): string {
@@ -20,13 +20,13 @@ export async function sendMemberPasswordResetEmail(params: {
   code: string;
   resetUrl: string;
 }): Promise<void> {
-  const apiKey = getEnv('RESEND_API_KEY')?.trim();
+  const apiKey = await resolveIntegrationKeyAsync('RESEND_API_KEY');
   if (!apiKey) {
     throw new Error('Password reset email service is not configured.');
   }
 
   const cleanAppName = params.appName.replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim() || 'PostPulse';
-  const rawFrom = getEnv('RESEND_FROM_EMAIL')?.replace(/[\r\n]/g, '').trim() ?? '';
+  const rawFrom = (await resolveIntegrationKeyAsync('RESEND_FROM_EMAIL')).replace(/[\r\n]/g, '').trim();
   const unquotedFrom =
     rawFrom.startsWith('"') && rawFrom.endsWith('"') && !rawFrom.includes('<')
       ? rawFrom.slice(1, -1).trim()

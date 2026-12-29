@@ -264,6 +264,27 @@ export interface SystemKeyPingItem {
   checkedAt: string;
 }
 
+export type IntegrationKeyName =
+  | 'META_APP_SECRET'
+  | 'META_WEBHOOK_VERIFY_TOKEN'
+  | 'PIXABAY_API_KEY'
+  | 'PEXELS_API_KEY'
+  | 'RESEND_API_KEY'
+  | 'RESEND_FROM_EMAIL';
+
+export interface IntegrationKeyMeta {
+  keyName: IntegrationKeyName;
+  label: string;
+  description: string;
+  placeholder: string;
+  isEmail: boolean;
+  configured: boolean;
+  source: 'database' | 'env' | 'unset';
+  maskedHint: string | null;
+  decryptionAvailable: boolean;
+  updatedAt: string | null;
+}
+
 export interface UserGeminiKeyStatus {
   hasKey: boolean;
   apiKey: string | null;
