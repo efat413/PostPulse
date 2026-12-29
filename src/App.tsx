@@ -72,25 +72,27 @@ type SectionId =
 const BLOG_NAV_ITEMS: {
   id: Exclude<SectionId, 'smm' | 'admin' | 'architecture'>;
   label: string;
+  group: 'Create & Automate' | 'Setup & Logs';
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'studio', label: 'Research & Studio', icon: Sparkles },
-  { id: 'schedules', label: 'Automation Rules', icon: CalendarClock },
-  { id: 'history', label: 'Post History', icon: History },
-  { id: 'connections', label: 'Connections', icon: Link2 },
-  { id: 'logs', label: 'Activity Logs', icon: Activity },
+  { id: 'studio', label: 'Research & Studio', group: 'Create & Automate', icon: Sparkles },
+  { id: 'schedules', label: 'Automation Rules', group: 'Create & Automate', icon: CalendarClock },
+  { id: 'history', label: 'Post History', group: 'Create & Automate', icon: History },
+  { id: 'connections', label: 'Connections', group: 'Setup & Logs', icon: Link2 },
+  { id: 'logs', label: 'Activity Logs', group: 'Setup & Logs', icon: Activity },
 ];
 
 const ADMIN_SECTION_TABS: {
   id: AdminSectionTab;
   label: string;
+  group: 'Operations' | 'Content' | 'System';
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'overview', label: 'Overview', icon: LayoutGrid },
-  { id: 'members', label: 'Members', icon: Users },
-  { id: 'cms', label: 'Site & Niches', icon: SlidersHorizontal },
-  { id: 'system', label: 'Data & System', icon: Database },
-  { id: 'deploy', label: 'Deployment', icon: CloudUpload },
+  { id: 'overview', label: 'Overview', group: 'Operations', icon: LayoutGrid },
+  { id: 'members', label: 'Members', group: 'Operations', icon: Users },
+  { id: 'cms', label: 'Site & Niches', group: 'Content', icon: SlidersHorizontal },
+  { id: 'system', label: 'Data & System', group: 'System', icon: Database },
+  { id: 'deploy', label: 'Deployment', group: 'System', icon: CloudUpload },
 ];
 
 const ADMIN_NAV_ITEMS: {
@@ -1357,156 +1359,178 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="p-4 space-y-1">
+            <nav className="p-4 space-y-5">
               {activePlatform === 'admin' && isAdminSession && (
                 <>
-                  <div className="px-3 pb-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    Admin Menu
-                  </div>
-                  {ADMIN_SECTION_TABS.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = section === 'admin' && adminTab === item.id;
-                    const count =
-                      item.id === 'members' && adminMeta
-                        ? String(adminMeta.totalUsers)
-                        : item.id === 'system' && adminMeta
-                          ? String(adminMeta.postsCount)
-                          : undefined;
-                    const hasPendingAlert =
-                      item.id === 'members' && Boolean(adminMeta && adminMeta.pendingUsers > 0);
+                  {(['Operations', 'Content', 'System'] as const).map((groupName) => {
+                    const groupItems = ADMIN_SECTION_TABS.filter((t) => t.group === groupName);
                     return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setPlatform('admin');
-                          setSection('admin');
-                          setAdminTab(item.id);
-                          setMobileMenuOpen(false);
-                        }}
-                        className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
-                          isActive
-                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="flex-1 text-left truncate">{item.label}</span>
-                        {count !== undefined && (
-                          <span
-                            className={`font-mono tabular-nums text-[11px] shrink-0 ${
-                              isActive
-                                ? 'text-white/80'
-                                : hasPendingAlert
-                                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                                  : 'text-slate-400'
+                      <div key={groupName} className="space-y-1">
+                        <div className="px-3 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {groupName}
+                        </div>
+                        {groupItems.map((item) => {
+                          const Icon = item.icon;
+                          const isActive = section === 'admin' && adminTab === item.id;
+                          const count =
+                            item.id === 'members' && adminMeta
+                              ? String(adminMeta.totalUsers)
+                              : item.id === 'system' && adminMeta
+                                ? String(adminMeta.postsCount)
+                                : undefined;
+                          const hasPendingAlert =
+                            item.id === 'members' && Boolean(adminMeta && adminMeta.pendingUsers > 0);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setPlatform('admin');
+                                setSection('admin');
+                                setAdminTab(item.id);
+                                setMobileMenuOpen(false);
+                              }}
+                              className={`w-full px-3 py-2 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                                isActive
+                                  ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <Icon className="w-4 h-4 shrink-0" />
+                              <span className="flex-1 text-left truncate">{item.label}</span>
+                              {count !== undefined && (
+                                <span
+                                  className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                                    isActive
+                                      ? 'text-white/80'
+                                      : hasPendingAlert
+                                        ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                        : 'text-slate-400'
+                                  }`}
+                                >
+                                  {count}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                        {groupName === 'System' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlatform('admin');
+                              setSection('architecture');
+                              setMobileMenuOpen(false);
+                            }}
+                            className={`w-full px-3 py-2 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                              section === 'architecture'
+                                ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
                             }`}
                           >
-                            {count}
-                          </span>
+                            <BookOpen className="w-4 h-4 shrink-0" />
+                            <span className="flex-1 text-left truncate">Architecture</span>
+                          </button>
                         )}
-                      </button>
+                      </div>
                     );
                   })}
-
-                  <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPlatform('admin');
-                        setSection('architecture');
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
-                        section === 'architecture'
-                          ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <BookOpen className="w-4 h-4 shrink-0" />
-                      <span className="flex-1 text-left truncate">Architecture</span>
-                    </button>
-                  </div>
                 </>
               )}
 
               {activePlatform === 'smm' && (
                 <>
-                  <div className="px-3 pb-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    SMM Menu
-                  </div>
-                  {SMM_TABS.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = section === 'smm' && smmTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setPlatform('smm');
-                          setSection('smm');
-                          setSmmTab(item.id);
-                          setMobileMenuOpen(false);
-                        }}
-                        className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
-                          isActive
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="flex-1 text-left truncate">{item.label}</span>
-                        {item.id === 'inbox' && inboxUnreadCount > 0 && (
-                          <span
-                            className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums shrink-0 ${
-                              isActive ? 'bg-white text-blue-600' : 'bg-blue-600 text-white'
-                            }`}
-                          >
-                            {inboxUnreadCount}
-                          </span>
-                        )}
-                        {item.id === 'notifications' && notificationUnreadCount > 0 && (
-                          <span
-                            className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums shrink-0 ${
-                              isActive ? 'bg-white text-blue-600' : 'bg-rose-600 text-white'
-                            }`}
-                          >
-                            {notificationUnreadCount}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                  {(['Overview', 'Publishing', 'Engagement', 'Growth & AI', 'Workspace'] as const).map(
+                    (groupName) => {
+                      const groupItems = SMM_TABS.filter((t) => t.group === groupName);
+                      return (
+                        <div key={groupName} className="space-y-1">
+                          <div className="px-3 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {groupName}
+                          </div>
+                          {groupItems.map((item) => {
+                            const Icon = item.icon;
+                            const isActive = section === 'smm' && smmTab === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  setPlatform('smm');
+                                  setSection('smm');
+                                  setSmmTab(item.id);
+                                  setMobileMenuOpen(false);
+                                }}
+                                className={`w-full px-3 py-2 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                                  isActive
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <Icon className="w-4 h-4 shrink-0" />
+                                <span className="flex-1 text-left truncate">{item.label}</span>
+                                {item.id === 'inbox' && inboxUnreadCount > 0 && (
+                                  <span
+                                    className={`font-mono tabular-nums text-[11px] font-semibold shrink-0 ${
+                                      isActive ? 'text-white/90' : 'text-blue-600 dark:text-blue-400'
+                                    }`}
+                                  >
+                                    {inboxUnreadCount}
+                                  </span>
+                                )}
+                                {item.id === 'notifications' && notificationUnreadCount > 0 && (
+                                  <span
+                                    className={`font-mono tabular-nums text-[11px] font-semibold shrink-0 ${
+                                      isActive ? 'text-white/90' : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {notificationUnreadCount}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    }
+                  )}
                 </>
               )}
 
               {activePlatform === 'blog' && (
                 <>
-                  <div className="px-3 pb-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    Auto-Post Menu
-                  </div>
-                  {BLOG_NAV_ITEMS.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = section === item.id;
+                  {(['Create & Automate', 'Setup & Logs'] as const).map((groupName) => {
+                    const groupItems = BLOG_NAV_ITEMS.filter((t) => t.group === groupName);
                     return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setPlatform('blog');
-                          setLastBlogSection(item.id);
-                          setSection(item.id);
-                          setMobileMenuOpen(false);
-                        }}
-                        className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
-                          isActive
-                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="flex-1 text-left truncate">{item.label}</span>
-                      </button>
+                      <div key={groupName} className="space-y-1">
+                        <div className="px-3 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {groupName}
+                        </div>
+                        {groupItems.map((item) => {
+                          const Icon = item.icon;
+                          const isActive = section === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setPlatform('blog');
+                                setLastBlogSection(item.id);
+                                setSection(item.id);
+                                setMobileMenuOpen(false);
+                              }}
+                              className={`w-full px-3 py-2 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                                isActive
+                                  ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <Icon className="w-4 h-4 shrink-0" />
+                              <span className="flex-1 text-left truncate">{item.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     );
                   })}
                 </>

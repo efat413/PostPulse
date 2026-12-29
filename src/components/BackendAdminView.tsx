@@ -513,85 +513,165 @@ export function BackendAdminView({
 
   return (
     <div className="space-y-6 min-w-0">
-      {/* Executive Admin Command Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-            <span>Admin Console</span>
-            <span aria-hidden="true">/</span>
-            <span className="font-medium text-slate-900 dark:text-slate-100">
+      {/* Admin Command Header: compact single-row toolbar when unified sidebar is active */}
+      {hideSidebar ? (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 tracking-tight truncate">
               {activeNavItem.label}
-            </span>
+            </h2>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
+                {overview.adminEmail}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {overview.runtime.database?.connected ? 'D1 Connected' : 'D1 Fallback'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {overview.runtime.geminiKeySlotsConfigured} AI key(s)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={`font-mono tabular-nums ${
+                  overview.counts.pendingUsers > 0
+                    ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                    : ''
+                }`}
+              >
+                {overview.counts.pendingUsers} pending
+              </span>
+            </div>
           </div>
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
-            Platform Administration
-          </h2>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
-              {overview.adminEmail}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {overview.runtime.database?.connected ? 'D1 Connected' : 'D1 Unconfigured'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              {overview.runtime.geminiKeySlotsConfigured} AI key slot(s)
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              {overview.counts.pendingUsers} pending
-            </span>
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onOpenWorkspace && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenWorkspace && (
+              <button
+                type="button"
+                disabled={launchingWorkspace}
+                onClick={handleLaunchWorkspace}
+                className="px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <LayoutDashboard className="w-3.5 h-3.5" />
+                <span>
+                  {launchingWorkspace ? 'Opening...' : 'Publishing Studio'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              disabled={launchingWorkspace}
-              onClick={handleLaunchWorkspace}
-              className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              disabled={busy}
+              onClick={() => loadOverview(adminToken)}
+              className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              <LayoutDashboard className="w-3.5 h-3.5" />
-              <span>
-                {launchingWorkspace ? 'Opening...' : 'Publishing Studio'}
-              </span>
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
             </button>
-          )}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => loadOverview(adminToken)}
-            className="px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAdminToken(null);
-              setOverview(null);
-              setUserActionNotice(null);
-              setCmsNotice(null);
-              setCmsError(null);
-              setPingItems(null);
-              setPingCheckedAt(null);
-              setPingError(null);
-              try {
-                window.localStorage.removeItem('postpulse_admin_tab_v1');
-                window.localStorage.removeItem('postpulse_admin_subview_v1');
-              } catch {
-                // Ignore storage errors
-              }
-            }}
-            className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            Lock
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminToken(null);
+                setOverview(null);
+                setUserActionNotice(null);
+                setCmsNotice(null);
+                setCmsError(null);
+                setPingItems(null);
+                setPingCheckedAt(null);
+                setPingError(null);
+                try {
+                  window.localStorage.removeItem('postpulse_admin_tab_v1');
+                  window.localStorage.removeItem('postpulse_admin_subview_v1');
+                } catch {
+                  // Ignore storage errors
+                }
+              }}
+              className="px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              Lock
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+              <span>Admin Console</span>
+              <span aria-hidden="true">/</span>
+              <span className="font-medium text-slate-900 dark:text-slate-100">
+                {activeNavItem.label}
+              </span>
+            </div>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+              Platform Administration
+            </h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
+                {overview.adminEmail}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {overview.runtime.database?.connected ? 'D1 Connected' : 'D1 Unconfigured'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {overview.runtime.geminiKeySlotsConfigured} AI key slot(s)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {overview.counts.pendingUsers} pending
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenWorkspace && (
+              <button
+                type="button"
+                disabled={launchingWorkspace}
+                onClick={handleLaunchWorkspace}
+                className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <LayoutDashboard className="w-3.5 h-3.5" />
+                <span>
+                  {launchingWorkspace ? 'Opening...' : 'Publishing Studio'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => loadOverview(adminToken)}
+              className="px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminToken(null);
+                setOverview(null);
+                setUserActionNotice(null);
+                setCmsNotice(null);
+                setCmsError(null);
+                setPingItems(null);
+                setPingCheckedAt(null);
+                setPingError(null);
+                try {
+                  window.localStorage.removeItem('postpulse_admin_tab_v1');
+                  window.localStorage.removeItem('postpulse_admin_subview_v1');
+                } catch {
+                  // Ignore storage errors
+                }
+              }}
+              className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              Lock
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">

@@ -69,106 +69,125 @@ interface SmmPlatformViewProps {
   onGoToConnections: () => void;
 }
 
+export type SmmTabGroup = 'Overview' | 'Publishing' | 'Engagement' | 'Growth & AI' | 'Workspace';
+
 export const SMM_TABS: {
   id: SmmTabId;
   label: string;
   description: string;
+  group: SmmTabGroup;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
   {
     id: 'dashboard',
     label: 'Social Dashboard',
     description: 'Real-time overview across accounts, messages, comments & posts',
+    group: 'Overview',
     icon: LayoutDashboard,
   },
   {
     id: 'accounts',
     label: 'Social Accounts',
     description: 'Official API account management, health & token alerts',
+    group: 'Overview',
     icon: Users,
   },
   {
     id: 'custom-posts',
     label: 'Custom Posts',
     description: 'Manual captions, images/videos & targeted Page publishing',
+    group: 'Publishing',
     icon: PenSquare,
   },
   {
     id: 'calendar',
     label: 'Content Calendar',
     description: 'Monthly, weekly & daily scheduler, queue & Cloudflare Cron',
+    group: 'Publishing',
     icon: CalendarDays,
   },
   {
     id: 'media',
     label: 'Media Library',
     description: 'Metadata-only asset library with external HTTPS URLs, folders & usage tracking',
+    group: 'Publishing',
     icon: Images,
   },
   {
     id: 'inbox',
     label: 'Unified Inbox',
     description: 'All connected social media messages in one place',
+    group: 'Engagement',
     icon: Inbox,
   },
   {
     id: 'comments',
     label: 'Comments',
     description: 'Manage Facebook, Instagram, YouTube & TikTok comments via Official API',
+    group: 'Engagement',
     icon: MessageSquareText,
   },
   {
     id: 'crm',
     label: 'Social CRM',
     description: 'Customer profiles, order tracking, notes, follow-ups & conversation history',
+    group: 'Engagement',
     icon: Contact2,
   },
   {
     id: 'quick-replies',
     label: 'Quick Replies',
     description: 'Manual reply templates with categories, favorites & variables',
+    group: 'Engagement',
     icon: MessageSquareReply,
-  },
-  {
-    id: 'team',
-    label: 'Team & Staff',
-    description: 'RBAC staff assignments, post approvals, tasks & performance',
-    icon: UsersRound,
   },
   {
     id: 'analytics',
     label: 'Analytics & Reports',
     description: 'Verified real metrics, trends & CSV / Excel / PDF exports',
+    group: 'Growth & AI',
     icon: BarChart3,
   },
   {
     id: 'ai-assistant',
     label: 'AI Assistant',
     description: 'Draft captions, hashtags, reply suggestions & analysis (review required)',
+    group: 'Growth & AI',
     icon: Sparkles,
-  },
-  {
-    id: 'workflows',
-    label: 'Workflows',
-    description: 'Safe alert routing, reminders, assignments & automation history',
-    icon: Workflow,
-  },
-  {
-    id: 'notifications',
-    label: 'Notifications',
-    description: 'Deduplicated operational alerts & notification preferences',
-    icon: Bell,
   },
   {
     id: 'campaigns',
     label: 'Campaigns & UTM',
     description: 'Organic campaigns, assigned posts, hashtags & UTM tracking links',
+    group: 'Growth & AI',
     icon: Megaphone,
+  },
+  {
+    id: 'workflows',
+    label: 'Workflows',
+    description: 'Safe alert routing, reminders, assignments & automation history',
+    group: 'Growth & AI',
+    icon: Workflow,
+  },
+  {
+    id: 'team',
+    label: 'Team & Staff',
+    description: 'RBAC staff assignments, post approvals, tasks & performance',
+    group: 'Workspace',
+    icon: UsersRound,
+  },
+  {
+    id: 'notifications',
+    label: 'Notifications',
+    description: 'Deduplicated operational alerts & notification preferences',
+    group: 'Workspace',
+    icon: Bell,
   },
   {
     id: 'settings',
     label: 'Security & Settings',
     description: 'D1/API status, audit logs, backup export, timezone, language & theme',
+    group: 'Workspace',
     icon: ShieldCheck,
   },
 ];
