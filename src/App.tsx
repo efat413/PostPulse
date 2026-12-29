@@ -1167,7 +1167,7 @@ export default function App() {
 
   return (
     <ToastProvider>
-    <div className="min-h-screen bg-[#F6F8FB] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-hidden">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#F6F8FB] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-clip">
       {/* Unified Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-4 lg:gap-8">
@@ -1326,7 +1326,7 @@ export default function App() {
       </header>
 
       {/* Body: Contextual Left Sidebar + Main Content Area */}
-      <div className="flex-1 min-h-0 flex relative">
+      <div className="flex-1 min-h-0 flex relative lg:overflow-hidden">
         {/* Mobile Sidebar Backdrop */}
         {mobileMenuOpen && (
           <div
@@ -1337,11 +1337,11 @@ export default function App() {
 
         {/* Contextual Left Sidebar */}
         <aside
-          className={`fixed inset-y-0 left-0 z-40 w-64 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between overflow-y-auto transition-transform duration-200 lg:sticky lg:top-16 lg:h-[calc(100vh-4rem)] lg:translate-x-0 shrink-0 ${
+          className={`fixed inset-y-0 left-0 z-40 w-64 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transition-transform duration-200 lg:static lg:h-full lg:translate-x-0 shrink-0 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          <div>
+          <div className="flex-1 min-h-0 overflow-y-auto pb-4">
             <div className="lg:hidden h-14 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <BrandLogo iconUrl={siteConfig.siteIconDataUrl} className="w-7 h-7" />
@@ -1603,7 +1603,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 mt-4">
+          <div className="shrink-0 p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 bg-white dark:bg-slate-900">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-9 h-9 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0 font-mono">
                 {initials}
@@ -1639,8 +1639,9 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Main Content Area */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-5">
+        {/* Main Content Area (independent scroll pane on desktop) */}
+        <div className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto overflow-x-clip">
+          <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-5">
           {/* Breadcrumb & Context Notice */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -1783,7 +1784,8 @@ export default function App() {
               onOpenWorkspace={handleOpenAdminWorkspace}
             />
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       <AccountModal

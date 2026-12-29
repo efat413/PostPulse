@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Bookmark,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  ShoppingBag,
   StickyNote,
   ThumbsUp,
   Trash2,
@@ -22,14 +24,47 @@ import { api, formatShortTime } from '../lib/api';
 import {
   SMM_COMMENT_CAPABILITIES,
   SMM_PLATFORM_META,
+  type CrmPlatform,
   type SmmCommentRecord,
   type SmmPlatformId,
 } from '../types';
 import { SMM_PLATFORM_BADGE_STYLE, SmmPlatformGlyph } from './SmmPlatformBadge';
+import { QuickOrderModal, type QuickOrderTarget } from './QuickOrderModal';
+
+const CRM_PLATFORMS = new Set<CrmPlatform>([
+  'facebook',
+  'instagram',
+  'whatsapp',
+  'telegram',
+  'youtube',
+  'tiktok',
+  'linkedin',
+  'x',
+  'website',
+]);
+
+function toCrmPlatform(platform: SmmPlatformId): CrmPlatform {
+  return CRM_PLATFORMS.has(platform as CrmPlatform) ? (platform as CrmPlatform) : 'website';
+}
 
 const COMMENT_PLATFORMS: SmmPlatformId[] = ['facebook', 'instagram', 'youtube', 'tiktok'];
+const COMMENT_BOOKMARK_MARKER = '[bookmarked]';
 
-type CommentStatusFilter = 'all' | 'unreplied' | 'replied' | 'hidden' | 'spam' | 'negative';
+function getCommentBookmarkNoteId(comment: SmmCommentRecord): string | null {
+  const note = (comment.internalNotes ?? []).find(
+    (n) => n.text.trim().toLowerCase() === COMMENT_BOOKMARK_MARKER
+  );
+  return note ? note.id : null;
+}
+
+type CommentStatusFilter =
+  | 'all'
+  | 'bookmarked'
+  | 'unreplied'
+  | 'replied'
+  | 'hidden'
+  | 'spam'
+  | 'negative';
 type CommentDateFilter = 'all' | '12h' | '24h' | '7d' | 'custom';
 
 interface SmmCommentsViewProps {
@@ -53,6 +88,7 @@ export function SmmCommentsView({ token }: SmmCommentsViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [quickOrderTarget, setQuickOrderTarget] = useState<QuickOrderTarget | null>(null);
 
   // Filters
   const [platformFilter, setPlatformFilter] = useState<'all' | SmmPlatformId>('all');
@@ -136,6 +172,7 @@ export function SmmCommentsView({ token }: SmmCommentsViewProps) {
     const filtered = comments.filter((c) => {
       if (platformFilter !== 'all' && c.platform !== platformFilter) return false;
       if (postFilter !== 'all' && c.postExternalId !== postFilter) return false;
+      if (statusFilter === 'bookmarked' && !getCommentBookmarkNoteId(c)) return false;
       if (statusFilter === 'unreplied' && c.replied) return false;
       if (statusFilter === 'replied' && !c.replied) return false;
       if (statusFilter === 'hidden' && !c.isHidden) return false;
@@ -297,6 +334,32 @@ export function SmmCommentsView({ token }: SmmCommentsViewProps) {
     }
   }
 
+  async function handleToggleBookmark(comment: SmmCommentRecord) {
+    if (busyId) return;
+    const existingBookmarkId = getCommentBookmarkNoteId(comment);
+    setBusyId(comment.id);
+    setError(null);
+    try {
+      const res = await api.updateSmmComment(
+        token,
+        comment.id,
+        existingBookmarkId
+          ? { removeNoteId: existingBookmarkId }
+          : { addNote: COMMENT_BOOKMARK_MARKER }
+      );
+      replaceComment(res.comment);
+      setNotice(
+        existingBookmarkId
+          ? 'Bookmark removed from comment.'
+          : 'Comment bookmarked for quick follow-up.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update bookmark.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const totalCount = comments.length;
   const unrepliedCount = comments.filter((c) => !c.replied).length;
   const spamCount = comments.filter((c) => c.isSpam).length;
@@ -390,12 +453,35 @@ export function SmmCommentsView({ token }: SmmCommentsViewProps) {
             aria-label="Filter comments by status"
           >
             <option value="all">All Status</option>
+            <option value="bookmarked">Bookmarked</option>
             <option value="unreplied">Unreplied</option>
             <option value="replied">Replied</option>
             <option value="hidden">Hidden / Held</option>
             <option value="spam">Flagged Spam</option>
             <option value="negative">Negative Comments</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() =>
+              setStatusFilter((prev) => (prev === 'bookmarked' ? 'all' : 'bookmarked'))
+            }
+            className={`px-2.5 py-1 text-xs font-medium rounded-lg border inline-flex items-center gap-1 whitespace-nowrap ${
+              statusFilter === 'bookmarked'
+                ? 'bg-amber-500 text-white border-amber-500'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-200'
+            }`}
+          >
+            <Bookmark
+              className={`w-3.5 h-3.5 ${statusFilter === 'bookmarked' ? 'fill-current' : ''}`}
+            />
+            <span>
+              Bookmarked{' '}
+              <span className="font-mono tabular-nums">
+                ({comments.filter((c) => Boolean(getCommentBookmarkNoteId(c))).length})
+              </span>
+            </span>
+          </button>
 
           <select
             value={sortOrder}
@@ -683,6 +769,44 @@ export function SmmCommentsView({ token }: SmmCommentsViewProps) {
 
                     <button
                       type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleToggleBookmark(c)}
+                      title={
+                        getCommentBookmarkNoteId(c)
+                          ? 'Remove bookmark'
+                          : 'Bookmark comment for follow-up'
+                      }
+                      className={`px-2.5 py-1 text-xs font-medium rounded-lg border inline-flex items-center gap-1 disabled:opacity-40 ${
+                        getCommentBookmarkNoteId(c)
+                          ? 'bg-amber-50 border-amber-300 text-amber-800'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Bookmark
+                        className={`w-3.5 h-3.5 ${getCommentBookmarkNoteId(c) ? 'fill-current' : ''}`}
+                      />
+                      <span>{getCommentBookmarkNoteId(c) ? 'Bookmarked' : 'Bookmark'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setQuickOrderTarget({
+                          name: c.authorName,
+                          platform: toCrmPlatform(c.platform),
+                          sourceText: c.text,
+                          sourceLabel: 'Comments',
+                        })
+                      }
+                      title="Save this comment as an order in Social CRM"
+                      className="px-2.5 py-1 text-xs font-medium rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 inline-flex items-center gap-1"
+                    >
+                      <ShoppingBag className="w-3.5 h-3.5" />
+                      <span>Save as Order</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
                         setNotesOpenId((prev) => (prev === c.id ? null : c.id));
                         setNoteDraft('');
@@ -839,6 +963,18 @@ export function SmmCommentsView({ token }: SmmCommentsViewProps) {
       <p className="text-[11px] text-slate-500">
         Spam detection and negative-comment badges use transparent rule/keyword checks only. Actions unsupported by each platform&apos;s Official API are visibly disabled.
       </p>
+
+      <QuickOrderModal
+        open={quickOrderTarget !== null}
+        token={token}
+        target={quickOrderTarget}
+        onClose={() => setQuickOrderTarget(null)}
+        onOrderSaved={({ order, customerName }) => {
+          setNotice(
+            `Order ${order.orderCode} saved for ${customerName} in Social CRM.`
+          );
+        }}
+      />
     </div>
   );
 }

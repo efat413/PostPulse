@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Bell,
   BellOff,
+  Bookmark,
   Check,
   CheckCircle2,
   Clock,
@@ -23,6 +24,7 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  ShoppingBag,
   Smile,
   Sparkles,
   StickyNote,
@@ -54,6 +56,18 @@ import {
   type MessagingChannelSummary,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
+import { QuickOrderModal, type QuickOrderTarget } from './QuickOrderModal';
+
+const BOOKMARK_TAG = 'bookmarked';
+const ORDER_TAG = 'order';
+
+function isConversationBookmarked(conv: InboxConversation): boolean {
+  return (conv.tags ?? []).some((t) => t.toLowerCase() === BOOKMARK_TAG);
+}
+
+function isConversationOrdered(conv: InboxConversation): boolean {
+  return (conv.tags ?? []).some((t) => t.toLowerCase() === ORDER_TAG);
+}
 
 function InboxPlatformBadge({
   platform,
@@ -114,6 +128,8 @@ const QUICK_EMOJIS = ['😊', '👍', '🙏', '✅', '❤️', '🎉', '🔥', '
 type InboxTab = 'messages' | 'channels';
 type StatusFilter =
   | 'all'
+  | 'bookmarked'
+  | 'has-order'
   | 'unread'
   | 'read'
   | 'unreplied'
@@ -308,6 +324,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
   const [messages, setMessages] = useState<InboxMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [convActionBusy, setConvActionBusy] = useState(false);
+  const [quickOrderTarget, setQuickOrderTarget] = useState<QuickOrderTarget | null>(null);
 
   // Composer state
   const [replyText, setReplyText] = useState('');
@@ -511,6 +528,8 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     const qDigits = searchQuery.replace(/\D/g, '');
     const filtered = list.filter((c) => {
       if (platformFilter !== 'all' && c.platform !== platformFilter) return false;
+      if (statusFilter === 'bookmarked' && !isConversationBookmarked(c)) return false;
+      if (statusFilter === 'has-order' && !isConversationOrdered(c)) return false;
       if (statusFilter === 'unread' && (c.unreadCount || 0) === 0) return false;
       if (statusFilter === 'read' && (c.unreadCount || 0) > 0) return false;
       if (statusFilter === 'unreplied' && c.lastDirection !== 'inbound') return false;
@@ -649,6 +668,42 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     if (!activeConversation) return;
     const next = (activeConversation.tags ?? []).filter((t) => t !== tag);
     await handleUpdateConv({ tags: next });
+  }
+
+  async function handleToggleBookmark(conv: InboxConversation) {
+    if (convActionBusy) return;
+    const currentlyBookmarked = isConversationBookmarked(conv);
+    const currentTags = conv.tags ?? [];
+    const nextTags = currentlyBookmarked
+      ? currentTags.filter((t) => t.toLowerCase() !== BOOKMARK_TAG)
+      : Array.from(new Set([...currentTags, BOOKMARK_TAG])).slice(0, 12);
+    setConvActionBusy(true);
+    setError(null);
+    try {
+      await api.updateInboxConversation(token, conv.id, { tags: nextTags });
+      await loadOverview(true);
+      setNotice(
+        currentlyBookmarked
+          ? 'Bookmark removed from conversation.'
+          : 'Conversation bookmarked for quick follow-up.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update bookmark.');
+    } finally {
+      setConvActionBusy(false);
+    }
+  }
+
+  async function handleMarkOrderedTag(conversationId: string) {
+    const conv = (overview?.conversations ?? []).find((c) => c.id === conversationId);
+    if (!conv || isConversationOrdered(conv)) return;
+    const nextTags = Array.from(new Set([...(conv.tags ?? []), ORDER_TAG])).slice(0, 12);
+    try {
+      await api.updateInboxConversation(token, conversationId, { tags: nextTags });
+      await loadOverview(true);
+    } catch {
+      // Order is already saved in CRM; ignore tag refresh error
+    }
   }
 
   async function handleAddNote(e: React.FormEvent) {
@@ -1169,6 +1224,8 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                 aria-label="Filter by message status"
               >
                 <option value="all">All Status</option>
+                <option value="bookmarked">Bookmarked</option>
+                <option value="has-order">Ordered</option>
                 <option value="unread">Unread</option>
                 <option value="read">Read</option>
                 <option value="unreplied">Unreplied</option>
@@ -1177,6 +1234,48 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                 <option value="resolved">Resolved</option>
                 <option value="archived">Archived</option>
               </select>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setStatusFilter((prev) => (prev === 'bookmarked' ? 'all' : 'bookmarked'))
+                }
+                className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1 whitespace-nowrap ${
+                  statusFilter === 'bookmarked'
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-200'
+                }`}
+              >
+                <Bookmark
+                  className={`w-3.5 h-3.5 ${statusFilter === 'bookmarked' ? 'fill-current' : ''}`}
+                />
+                <span>
+                  Bookmarked
+                  <span className="ml-1 font-mono tabular-nums">
+                    ({(overview?.conversations ?? []).filter(isConversationBookmarked).length})
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setStatusFilter((prev) => (prev === 'has-order' ? 'all' : 'has-order'))
+                }
+                className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1 whitespace-nowrap ${
+                  statusFilter === 'has-order'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200'
+                }`}
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>
+                  Orders
+                  <span className="ml-1 font-mono tabular-nums">
+                    ({(overview?.conversations ?? []).filter(isConversationOrdered).length})
+                  </span>
+                </span>
+              </button>
 
               <select
                 value={sortOrder}
@@ -1379,6 +1478,18 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                                 {conv.status}
                               </span>
                             )}
+                            {isConversationBookmarked(conv) && (
+                              <span className="px-1.5 py-0.5 text-[10px] leading-none font-medium rounded bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-0.5">
+                                <Bookmark className="w-2.5 h-2.5 fill-current" />
+                                Bookmarked
+                              </span>
+                            )}
+                            {isConversationOrdered(conv) && (
+                              <span className="px-1.5 py-0.5 text-[10px] leading-none font-medium rounded bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-0.5">
+                                <ShoppingBag className="w-2.5 h-2.5" />
+                                Order
+                              </span>
+                            )}
                             {conv.priority && conv.priority !== 'normal' && (
                               <span
                                 className={`px-1.5 py-0.5 text-[10px] leading-none font-medium rounded capitalize ${PRIORITY_STYLE[conv.priority]}`}
@@ -1492,6 +1603,58 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                         ) : (
                           <Mail className="w-3.5 h-3.5" />
                         )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={convActionBusy}
+                        onClick={() => void handleToggleBookmark(activeConversation)}
+                        title={
+                          isConversationBookmarked(activeConversation)
+                            ? 'Remove bookmark'
+                            : 'Bookmark conversation for follow-up'
+                        }
+                        aria-label={
+                          isConversationBookmarked(activeConversation)
+                            ? 'Remove bookmark'
+                            : 'Bookmark conversation'
+                        }
+                        className={`px-2 py-1 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1 whitespace-nowrap ${
+                          isConversationBookmarked(activeConversation)
+                            ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        <Bookmark
+                          className={`w-3.5 h-3.5 ${
+                            isConversationBookmarked(activeConversation) ? 'fill-current' : ''
+                          }`}
+                        />
+                        <span className="hidden md:inline">
+                          {isConversationBookmarked(activeConversation) ? 'Bookmarked' : 'Bookmark'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const latestInbound = [...messages]
+                            .reverse()
+                            .find((m) => m.direction === 'inbound')?.text;
+                          setQuickOrderTarget({
+                            name: activeConversation.senderName,
+                            platform: activeConversation.platform,
+                            handle: activeConversation.senderHandle || activeConversation.externalUserId,
+                            conversationId: activeConversation.id,
+                            sourceText: latestInbound || activeConversation.lastMessageText,
+                            sourceLabel: 'Inbox',
+                          });
+                        }}
+                        title="Save this customer message as an order in Social CRM"
+                        className="px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg border border-emerald-200 inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <ShoppingBag className="w-3.5 h-3.5" />
+                        <span className="hidden md:inline">Save as Order</span>
                       </button>
 
                       <button
@@ -2420,6 +2583,22 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
           </form>
         </div>
       )}
+
+      <QuickOrderModal
+        open={quickOrderTarget !== null}
+        token={token}
+        target={quickOrderTarget}
+        onClose={() => setQuickOrderTarget(null)}
+        onOrderSaved={({ order, customerName }) => {
+          const convId = quickOrderTarget?.conversationId;
+          setNotice(
+            `Order ${order.orderCode} saved for ${customerName} in Social CRM.`
+          );
+          if (convId) {
+            void handleMarkOrderedTag(convId);
+          }
+        }}
+      />
     </div>
   );
 }
