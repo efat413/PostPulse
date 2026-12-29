@@ -48,7 +48,32 @@ import type {
   UserApprovalStatus,
   UserGeminiKeyPingResult,
   UserGeminiKeyStatus,
+  AnalyticsRange,
+  AnalyticsReport,
+  AutomationRunRecord,
+  AutomationWorkflowRecord,
+  CampaignPerformanceSummary,
+  CampaignRecord,
+  CampaignStatus,
+  CampaignTrackingLink,
+  NotificationPreferences,
+  NotificationRecord,
+  ReplyTemplateCategory,
+  SavedFilterPreset,
+  SecurityOverviewSnapshot,
+  SmmAiResponse,
+  SmmAiTaskType,
+  StaffPermissionKey,
+  StaffPerformanceItem,
+  StaffRole,
+  TeamStaffRecord,
+  TeamTaskRecord,
+  TeamTaskStatus,
+  TeamTaskType,
   UserProfile,
+  WorkflowActionType,
+  WorkflowTriggerType,
+  WorkspaceSettingsRecord,
 } from '../types';
 
 export class ApiError extends Error {
@@ -586,9 +611,20 @@ export const api = {
       }
     );
   },
+  getSavedReplies(token: string) {
+    return requestJson<{ savedReplies: SavedReplyRecord[] }>('/api/inbox/saved-replies', {
+      token,
+    });
+  },
   createSavedReply(
     token: string,
-    payload: { title: string; text: string; shortcut?: string }
+    payload: {
+      title: string;
+      text: string;
+      shortcut?: string;
+      category?: ReplyTemplateCategory;
+      isFavorite?: boolean;
+    }
   ) {
     return requestJson<{ savedReply: SavedReplyRecord }>('/api/inbox/saved-replies', {
       method: 'POST',
@@ -596,8 +632,28 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  updateSavedReply(
+    token: string,
+    id: string,
+    payload: {
+      title?: string;
+      text?: string;
+      shortcut?: string | null;
+      category?: ReplyTemplateCategory;
+      isFavorite?: boolean;
+    }
+  ) {
+    return requestJson<{ savedReply: SavedReplyRecord }>(
+      `/api/inbox/saved-replies/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
+  },
   deleteSavedReply(token: string, id: string) {
-    return requestJson<{ ok: boolean }>(`/api/inbox/saved-replies/${id}`, {
+    return requestJson<{ ok: boolean }>(`/api/inbox/saved-replies/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       token,
     });
@@ -1100,6 +1156,370 @@ export const api = {
       method: 'DELETE',
       token,
     });
+  },
+
+  // --- PART 10: Team & Staff Management ---
+  lookupSmmUsers(token: string, q = '') {
+    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    return requestJson<{
+      users: Array<{
+        id: string;
+        email: string;
+        displayName: string;
+        role: string;
+        approvalStatus: UserApprovalStatus;
+      }>;
+    }>(`/api/smm/users-lookup${qs}`, { token });
+  },
+  getSmmStaff(token: string) {
+    return requestJson<{
+      staff: TeamStaffRecord[];
+      currentAccess: {
+        workspaceOwnerId: string;
+        actorRole: string;
+        isOwnerOrAdmin: boolean;
+        permissions: StaffPermissionKey[];
+      };
+    }>('/api/smm/staff', { token });
+  },
+  addSmmStaff(
+    token: string,
+    payload: {
+      email?: string;
+      userId?: string;
+      staffRole: StaffRole;
+      title?: string;
+      permissions?: StaffPermissionKey[];
+      assignedPlatforms?: SmmPlatformId[];
+    }
+  ) {
+    return requestJson<{ staff: TeamStaffRecord }>('/api/smm/staff', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSmmStaff(
+    token: string,
+    id: string,
+    payload: {
+      staffRole?: StaffRole;
+      title?: string | null;
+      permissions?: StaffPermissionKey[];
+      assignedPlatforms?: SmmPlatformId[];
+      active?: boolean;
+    }
+  ) {
+    return requestJson<{ staff: TeamStaffRecord }>(`/api/smm/staff/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  removeSmmStaff(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/smm/staff/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  getSmmStaffPerformance(token: string) {
+    return requestJson<{ performance: StaffPerformanceItem[] }>('/api/smm/staff-performance', {
+      token,
+    });
+  },
+  getSmmTasks(token: string) {
+    return requestJson<{ tasks: TeamTaskRecord[] }>('/api/smm/tasks', { token });
+  },
+  createSmmTask(
+    token: string,
+    payload: {
+      title: string;
+      description?: string;
+      taskType?: TeamTaskType;
+      targetType?: string;
+      targetId?: string;
+      assignedToUserId?: string | null;
+      assignedToName?: string | null;
+      priority?: InboxPriority;
+      dueAt?: string | null;
+    }
+  ) {
+    return requestJson<{ task: TeamTaskRecord }>('/api/smm/tasks', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSmmTask(
+    token: string,
+    id: string,
+    payload: {
+      status?: TeamTaskStatus;
+      priority?: InboxPriority;
+      assignedToUserId?: string | null;
+      assignedToName?: string | null;
+      approvalStatus?: 'pending' | 'approved' | 'rejected';
+      noteText?: string;
+    }
+  ) {
+    return requestJson<{ task: TeamTaskRecord }>(`/api/smm/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteSmmTask(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/smm/tasks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+
+  // --- PART 11: Analytics & Reports ---
+  getSmmAnalytics(token: string, range: AnalyticsRange, from?: string, to?: string) {
+    const params = new URLSearchParams({ range });
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    return requestJson<{ report: AnalyticsReport }>(`/api/smm/analytics?${params.toString()}`, {
+      token,
+    });
+  },
+
+  // --- PART 12: AI Assistant ---
+  runSmmAiAssist(
+    token: string,
+    payload: {
+      task: SmmAiTaskType;
+      prompt: string;
+      platform?: string;
+      tone?: string;
+      targetLanguage?: string;
+      context?: string;
+    }
+  ) {
+    return requestJson<{ result: SmmAiResponse }>('/api/smm/ai/assist', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // --- PART 13: Automation & Workflow ---
+  getSmmWorkflows(token: string) {
+    return requestJson<{ workflows: AutomationWorkflowRecord[]; runs: AutomationRunRecord[] }>(
+      '/api/smm/workflows',
+      { token }
+    );
+  },
+  createSmmWorkflow(
+    token: string,
+    payload: {
+      name: string;
+      description?: string;
+      triggerType: WorkflowTriggerType;
+      conditions?: AutomationWorkflowRecord['conditions'];
+      actionType: WorkflowActionType;
+      actionConfig?: AutomationWorkflowRecord['actionConfig'];
+      enabled?: boolean;
+    }
+  ) {
+    return requestJson<{ workflow: AutomationWorkflowRecord }>('/api/smm/workflows', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSmmWorkflow(
+    token: string,
+    id: string,
+    payload: Partial<{
+      name: string;
+      description: string | null;
+      enabled: boolean;
+      conditions: AutomationWorkflowRecord['conditions'];
+      actionConfig: AutomationWorkflowRecord['actionConfig'];
+    }>
+  ) {
+    return requestJson<{ workflow: AutomationWorkflowRecord }>(
+      `/api/smm/workflows/${encodeURIComponent(id)}`,
+      { method: 'PATCH', token, body: JSON.stringify(payload) }
+    );
+  },
+  deleteSmmWorkflow(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/smm/workflows/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  evaluateSmmWorkflows(token: string) {
+    return requestJson<{
+      ok: boolean;
+      checkedUsers: number;
+      notificationsCreated: number;
+      workflowsTriggered: number;
+    }>('/api/smm/workflows/evaluate', { method: 'POST', token });
+  },
+
+  // --- PART 14: Notification Center ---
+  getSmmNotifications(token: string) {
+    return requestJson<{ notifications: NotificationRecord[]; unreadCount: number }>(
+      '/api/smm/notifications',
+      { token }
+    );
+  },
+  markNotificationRead(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/smm/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'PATCH',
+      token,
+    });
+  },
+  markAllNotificationsRead(token: string) {
+    return requestJson<{ ok: boolean }>('/api/smm/notifications/read-all', {
+      method: 'POST',
+      token,
+    });
+  },
+  getNotificationPreferences(token: string) {
+    return requestJson<{ preferences: NotificationPreferences }>(
+      '/api/smm/notification-preferences',
+      { token }
+    );
+  },
+  updateNotificationPreferences(token: string, prefs: NotificationPreferences) {
+    return requestJson<{ preferences: NotificationPreferences }>(
+      '/api/smm/notification-preferences',
+      { method: 'PUT', token, body: JSON.stringify(prefs) }
+    );
+  },
+
+  // --- PART 15: Campaigns & Marketing ---
+  getSmmCampaigns(token: string) {
+    return requestJson<{
+      campaigns: CampaignRecord[];
+      performance: CampaignPerformanceSummary[];
+    }>('/api/smm/campaigns', { token });
+  },
+  createSmmCampaign(
+    token: string,
+    payload: {
+      name: string;
+      description?: string;
+      status?: CampaignStatus;
+      startDate?: string | null;
+      endDate?: string | null;
+      platforms?: SmmPlatformId[];
+      postIds?: string[];
+      hashtags?: string[];
+      notes?: string;
+    }
+  ) {
+    return requestJson<{ campaign: CampaignRecord }>('/api/smm/campaigns', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSmmCampaign(
+    token: string,
+    id: string,
+    payload: Partial<{
+      name: string;
+      description: string | null;
+      status: CampaignStatus;
+      startDate: string | null;
+      endDate: string | null;
+      platforms: SmmPlatformId[];
+      postIds: string[];
+      hashtags: string[];
+      notes: string;
+    }>
+  ) {
+    return requestJson<{ campaign: CampaignRecord }>(
+      `/api/smm/campaigns/${encodeURIComponent(id)}`,
+      { method: 'PATCH', token, body: JSON.stringify(payload) }
+    );
+  },
+  deleteSmmCampaign(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/smm/campaigns/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  addCampaignTrackingLink(
+    token: string,
+    campaignId: string,
+    payload: {
+      label: string;
+      baseUrl: string;
+      utmSource: string;
+      utmMedium: string;
+      utmCampaign: string;
+      utmContent?: string;
+      utmTerm?: string;
+    }
+  ) {
+    return requestJson<{ campaign: CampaignRecord; link: CampaignTrackingLink }>(
+      `/api/smm/campaigns/${encodeURIComponent(campaignId)}/links`,
+      { method: 'POST', token, body: JSON.stringify(payload) }
+    );
+  },
+  recordCampaignEvent(
+    token: string,
+    campaignId: string,
+    payload: { linkId?: string; conversion?: boolean }
+  ) {
+    return requestJson<{ campaign: CampaignRecord }>(
+      `/api/smm/campaigns/${encodeURIComponent(campaignId)}/track-click`,
+      { method: 'POST', token, body: JSON.stringify(payload) }
+    );
+  },
+
+  // --- PART 16: Security & System Settings ---
+  getSecurityOverview(token: string) {
+    return requestJson<{ overview: SecurityOverviewSnapshot }>('/api/smm/settings/overview', {
+      token,
+    });
+  },
+  updateWorkspaceSettings(
+    token: string,
+    payload: Partial<{
+      timezone: string;
+      language: 'en' | 'bn';
+      theme: 'light' | 'dark';
+      dataRetentionDays: number;
+      savedFilters: SavedFilterPreset[];
+    }>
+  ) {
+    return requestJson<{ settings: WorkspaceSettingsRecord }>('/api/smm/settings', {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  retryFailedCustomPost(token: string, postId: string) {
+    return requestJson<{ ok: boolean; post: CustomPostRecord | null }>(
+      `/api/smm/settings/retry-post/${encodeURIComponent(postId)}`,
+      { method: 'POST', token }
+    );
+  },
+  async downloadWorkspaceBackup(token: string): Promise<void> {
+    const res = await fetch('/api/smm/settings/backup', {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(data.error || 'Backup export failed.', res.status);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `postpulse-smm-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 };
 

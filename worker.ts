@@ -8,6 +8,7 @@ import { setCloudflareWorkerRuntime } from './server/env.ts';
 import { handleAppRequest, loadSiteConfigLive } from './server/router.ts';
 import { runDueSchedules } from './server/scheduler.ts';
 import { injectSeoIntoHtml, resolveSiteOriginFromRequest } from './server/seo.ts';
+import { runWorkflowReminderSweep } from './server/smmExtended.ts';
 import { createDefaultSiteConfig } from './server/store.ts';
 
 interface AssetsFetcher {
@@ -129,6 +130,9 @@ export default {
         }),
         runDueCustomPosts().catch((err) => {
           console.error('Cloudflare Worker cron runDueCustomPosts failed:', err);
+        }),
+        runWorkflowReminderSweep().catch((err) => {
+          console.error('Cloudflare Worker cron runWorkflowReminderSweep failed:', err);
         }),
       ])
     );

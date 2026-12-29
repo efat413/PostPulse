@@ -678,6 +678,135 @@ const SCHEMA_STATEMENTS: string[] = [
     updated_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_crm_orders_user_cust ON crm_orders (user_id, customer_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS team_staff (
+    id TEXT PRIMARY KEY,
+    workspace_owner_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    staff_role TEXT NOT NULL DEFAULT 'agent',
+    title TEXT,
+    permissions_json TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    assigned_platforms_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_team_staff_owner_user ON team_staff (workspace_owner_id, user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_team_staff_owner ON team_staff (workspace_owner_id, active)`,
+  `CREATE TABLE IF NOT EXISTS team_tasks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    task_type TEXT NOT NULL DEFAULT 'general',
+    target_type TEXT,
+    target_id TEXT,
+    assigned_to_user_id TEXT,
+    assigned_to_name TEXT,
+    priority TEXT NOT NULL DEFAULT 'normal',
+    status TEXT NOT NULL DEFAULT 'open',
+    due_at TEXT,
+    approval_status TEXT,
+    notes_json TEXT NOT NULL,
+    created_by_user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_team_tasks_user_status ON team_tasks (user_id, status, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS automation_workflows (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT,
+    trigger_type TEXT NOT NULL,
+    conditions_json TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    action_config_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    run_count INTEGER NOT NULL DEFAULT 0,
+    last_triggered_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_automation_workflows_user ON automation_workflows (user_id, enabled)`,
+  `CREATE TABLE IF NOT EXISTS automation_runs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    workflow_name TEXT NOT NULL,
+    trigger_type TEXT NOT NULL,
+    event_ref_id TEXT,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_automation_runs_user_time ON automation_runs (user_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    target_tab TEXT,
+    target_id TEXT,
+    dedupe_key TEXT,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications (user_id, is_read, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS notification_preferences (
+    user_id TEXT PRIMARY KEY,
+    prefs_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS campaigns (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT,
+    status TEXT NOT NULL DEFAULT 'draft',
+    start_date TEXT,
+    end_date TEXT,
+    platforms_json TEXT NOT NULL,
+    post_ids_json TEXT NOT NULL,
+    hashtags_json TEXT NOT NULL,
+    tracking_links_json TEXT NOT NULL,
+    clicks_count INTEGER NOT NULL DEFAULT 0,
+    conversions_count INTEGER NOT NULL DEFAULT 0,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_campaigns_user_status ON campaigns (user_id, status, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS workspace_settings (
+    user_id TEXT PRIMARY KEY,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    language TEXT NOT NULL DEFAULT 'en',
+    theme TEXT NOT NULL DEFAULT 'light',
+    data_retention_days INTEGER NOT NULL DEFAULT 365,
+    saved_filters_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    actor_user_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT,
+    details TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_logs_user_time ON audit_logs (user_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS webhook_events (
+    id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    event_key TEXT UNIQUE NOT NULL,
+    received_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_webhook_events_time ON webhook_events (received_at DESC)`,
 ];
 
 export async function ensureD1Schema(): Promise<void> {
@@ -689,11 +818,11 @@ export async function ensureD1Schema(): Promise<void> {
   let tablesAlreadyExist = false;
   let colNames: Set<string> | null = null;
   try {
-    const [existingTables, scheduleCols, convCols, msgCols, commentCols, customPostCols] = await d1QueryMulti([
+    const [existingTables, scheduleCols, convCols, msgCols, commentCols, customPostCols, savedReplyCols] = await d1QueryMulti([
       {
         sql: `SELECT name FROM sqlite_master
          WHERE type = 'table'
-           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'saved_replies', 'custom_posts', 'smm_accounts', 'smm_comments', 'media_folders', 'media_items', 'crm_customers', 'crm_orders')`,
+           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'saved_replies', 'custom_posts', 'smm_accounts', 'smm_comments', 'media_folders', 'media_items', 'crm_customers', 'crm_orders', 'team_staff', 'team_tasks', 'automation_workflows', 'automation_runs', 'notifications', 'notification_preferences', 'campaigns', 'workspace_settings', 'audit_logs', 'webhook_events')`,
         params: [],
       },
       { sql: 'PRAGMA table_info(schedules)', params: [] },
@@ -701,8 +830,9 @@ export async function ensureD1Schema(): Promise<void> {
       { sql: 'PRAGMA table_info(inbox_messages)', params: [] },
       { sql: 'PRAGMA table_info(smm_comments)', params: [] },
       { sql: 'PRAGMA table_info(custom_posts)', params: [] },
+      { sql: 'PRAGMA table_info(saved_replies)', params: [] },
     ]);
-    if (existingTables.results.length >= 20) {
+    if (existingTables.results.length >= 30) {
       tablesAlreadyExist = true;
     }
     const readCols = (res: { results: Record<string, unknown>[] }) =>
@@ -726,6 +856,18 @@ export async function ensureD1Schema(): Promise<void> {
     }
     if (customPostCols.results.length > 0 && !readCols(customPostCols).has('meta_json')) {
       extraAlters.push({ sql: 'ALTER TABLE custom_posts ADD COLUMN meta_json TEXT', params: [] });
+    }
+    if (savedReplyCols.results.length > 0) {
+      const srCols = readCols(savedReplyCols);
+      if (!srCols.has('category')) {
+        extraAlters.push({ sql: "ALTER TABLE saved_replies ADD COLUMN category TEXT NOT NULL DEFAULT 'custom'", params: [] });
+      }
+      if (!srCols.has('is_favorite')) {
+        extraAlters.push({ sql: 'ALTER TABLE saved_replies ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0', params: [] });
+      }
+      if (!srCols.has('variables_json')) {
+        extraAlters.push({ sql: "ALTER TABLE saved_replies ADD COLUMN variables_json TEXT NOT NULL DEFAULT '[]'", params: [] });
+      }
     }
     if (extraAlters.length > 0) {
       await d1Batch(extraAlters).catch(() => {});

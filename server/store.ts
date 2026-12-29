@@ -1,7 +1,13 @@
 import {
   PREDEFINED_NICHES,
   type ActivityLog,
+  type AuditLogRecord,
+  type AutomationRunRecord,
   type AutomationSchedule,
+  type AutomationWorkflowRecord,
+  type CampaignRecord,
+  type CampaignStatus,
+  type CampaignTrackingLink,
   type CrmCustomerCategory,
   type CrmCustomerRecord,
   type CrmNote,
@@ -20,8 +26,14 @@ import {
   type MediaFolderRecord,
   type MediaItemRecord,
   type MediaUrlStatus,
+  type NotificationCategory,
+  type NotificationPreferences,
+  type NotificationRecord,
+  type NotificationSeverity,
   type PlatformId,
   type PostRecord,
+  type ReplyTemplateCategory,
+  type SavedFilterPreset,
   type SavedReplyRecord,
   type SiteConfig,
   type SmmAccountHealthStatus,
@@ -32,7 +44,15 @@ import {
   type SmmPermissionStatus,
   type SmmPlatformId,
   type SmmTokenStatus,
+  type StaffPermissionKey,
+  type StaffRole,
+  type TeamTaskRecord,
+  type TeamTaskStatus,
+  type TeamTaskType,
   type UserApprovalStatus,
+  type WorkflowActionType,
+  type WorkflowTriggerType,
+  type WorkspaceSettingsRecord,
 } from '../src/types.ts';
 import type { EncryptedPayload } from './crypto.ts';
 import { isCloudflareWorkerRuntime } from './env.ts';
@@ -151,6 +171,32 @@ export interface StoredSavedReply extends SavedReplyRecord {
   userId: string;
 }
 
+export interface StoredTeamStaff {
+  id: string;
+  workspaceOwnerId: string;
+  userId: string;
+  staffRole: StaffRole;
+  title: string | null;
+  permissions: StaffPermissionKey[];
+  active: boolean;
+  assignedPlatforms: SmmPlatformId[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredNotificationPreferenceRow {
+  userId: string;
+  prefs: NotificationPreferences;
+  updatedAt: string;
+}
+
+export interface StoredWebhookEvent {
+  id: string;
+  platform: string;
+  eventKey: string;
+  receivedAt: string;
+}
+
 export interface DatabaseSchema {
   users: StoredUser[];
   connections: StoredConnection[];
@@ -170,6 +216,16 @@ export interface DatabaseSchema {
   mediaItems: MediaItemRecord[];
   crmCustomers: CrmCustomerRecord[];
   crmOrders: CrmOrderRecord[];
+  teamStaff: StoredTeamStaff[];
+  teamTasks: TeamTaskRecord[];
+  automationWorkflows: AutomationWorkflowRecord[];
+  automationRuns: AutomationRunRecord[];
+  notifications: NotificationRecord[];
+  notificationPreferences: StoredNotificationPreferenceRow[];
+  campaigns: CampaignRecord[];
+  workspaceSettings: WorkspaceSettingsRecord[];
+  auditLogs: AuditLogRecord[];
+  webhookEvents: StoredWebhookEvent[];
   adminCredential: AdminCredential | null;
   siteConfig: SiteConfig;
 }
@@ -362,6 +418,16 @@ function getMemoryDb(): DatabaseSchema {
       mediaItems: [],
       crmCustomers: [],
       crmOrders: [],
+      teamStaff: [],
+      teamTasks: [],
+      automationWorkflows: [],
+      automationRuns: [],
+      notifications: [],
+      notificationPreferences: [],
+      campaigns: [],
+      workspaceSettings: [],
+      auditLogs: [],
+      webhookEvents: [],
       adminCredential: null,
       siteConfig: createDefaultSiteConfig(),
     };
@@ -567,6 +633,16 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     mediaItemsRes,
     crmCustomersRes,
     crmOrdersRes,
+    teamStaffRes,
+    teamTasksRes,
+    automationWorkflowsRes,
+    automationRunsRes,
+    notificationsRes,
+    notificationPrefsRes,
+    campaignsRes,
+    workspaceSettingsRes,
+    auditLogsRes,
+    webhookEventsRes,
   ] = (await d1QueryMulti([
     {
       sql: 'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC',
@@ -617,7 +693,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       params: [],
     },
     {
-      sql: 'SELECT id, user_id, title, text, shortcut, created_at, updated_at FROM saved_replies ORDER BY updated_at DESC LIMIT 200',
+      sql: 'SELECT id, user_id, title, text, shortcut, category, is_favorite, variables_json, created_at, updated_at FROM saved_replies ORDER BY updated_at DESC LIMIT 200',
       params: [],
     },
     {
@@ -648,6 +724,46 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       sql: 'SELECT id, user_id, customer_id, conversation_id, order_code, items_summary, product_url, amount, currency, status, created_at, updated_at FROM crm_orders ORDER BY created_at DESC LIMIT 1000',
       params: [],
     },
+    {
+      sql: 'SELECT id, workspace_owner_id, user_id, staff_role, title, permissions_json, active, assigned_platforms_json, created_at, updated_at FROM team_staff ORDER BY created_at DESC LIMIT 200',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, title, description, task_type, target_type, target_id, assigned_to_user_id, assigned_to_name, priority, status, due_at, approval_status, notes_json, created_by_user_id, created_at, updated_at FROM team_tasks ORDER BY created_at DESC LIMIT 500',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, name, description, trigger_type, conditions_json, action_type, action_config_json, enabled, run_count, last_triggered_at, created_at, updated_at FROM automation_workflows ORDER BY created_at DESC LIMIT 200',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, workflow_id, workflow_name, trigger_type, event_ref_id, status, summary, created_at FROM automation_runs ORDER BY created_at DESC LIMIT 500',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, category, severity, title, message, target_tab, target_id, dedupe_key, is_read, created_at FROM notifications ORDER BY created_at DESC LIMIT 500',
+      params: [],
+    },
+    {
+      sql: 'SELECT user_id, prefs_json, updated_at FROM notification_preferences',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, name, description, status, start_date, end_date, platforms_json, post_ids_json, hashtags_json, tracking_links_json, clicks_count, conversions_count, notes, created_at, updated_at FROM campaigns ORDER BY created_at DESC LIMIT 300',
+      params: [],
+    },
+    {
+      sql: 'SELECT user_id, timezone, language, theme, data_retention_days, saved_filters_json, updated_at FROM workspace_settings',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, actor_user_id, actor_name, actor_role, action, resource_type, resource_id, details, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 1000',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, platform, event_key, received_at FROM webhook_events ORDER BY received_at DESC LIMIT 500',
+      params: [],
+    },
   ])) as unknown as [
     { results: Array<{ id: string; email: string; display_name: string; password_hash: string | null; role: string; approval_status: string; is_guest: number; created_at: string }> },
     { results: Array<{ id: string; email: string; password_hash: string; claimed_at: string }> },
@@ -661,7 +777,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; verify_token_hash: string | null; enabled: number; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; channel_id: string; platform: string; external_user_id: string; sender_name: string; sender_handle: string | null; status: string; unread_count: number; last_message_text: string; last_message_at: string; meta_json: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; conversation_id: string; channel_id: string; platform: string; direction: string; external_message_id: string | null; text: string; delivery_status: string; error_message: string | null; meta_json: string | null; created_at: string }> },
-    { results: Array<{ id: string; user_id: string; title: string; text: string; shortcut: string | null; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; title: string; text: string; shortcut: string | null; category: string | null; is_favorite: number | null; variables_json: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; title: string | null; caption: string; platform_captions_json: string | null; media_type: string; media_url: string | null; link_url: string | null; target_connection_ids_json: string; status: string; scheduled_at: string | null; timezone: string | null; published_at: string | null; results_json: string; meta_json: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; enabled: number; is_active: number; health_status: string; token_status: string; token_expires_at: string | null; permission_status: string; permissions_json: string; profile_json: string; metrics_json: string; settings_json: string; last_synced_at: string | null; last_error: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; account_id: string; platform: string; post_external_id: string; post_title: string | null; external_comment_id: string; author_name: string; text: string; replied: number; reply_count: number; meta_json: string | null; commented_at: string; synced_at: string }> },
@@ -669,6 +785,16 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     { results: Array<{ id: string; user_id: string; folder_id: string | null; name: string; url: string; file_type: string; mime_type: string | null; size_bytes: number | null; width: number | null; height: number | null; duration_seconds: number | null; fingerprint: string | null; is_favorite: number; is_product_image: number; product_link_url: string | null; sku: string | null; url_status: string; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; name: string; avatar_url: string | null; platform: string; external_user_id: string | null; handle: string | null; phone: string | null; email: string | null; category: string; tags_json: string; notes_json: string; website_customer_id: string | null; website_customer_url: string | null; follow_up_at: string | null; follow_up_note: string | null; first_contact_at: string; last_contact_at: string; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; customer_id: string; conversation_id: string | null; order_code: string; items_summary: string; product_url: string | null; amount: number; currency: string; status: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; workspace_owner_id: string; user_id: string; staff_role: string; title: string | null; permissions_json: string; active: number; assigned_platforms_json: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; title: string; description: string | null; task_type: string; target_type: string | null; target_id: string | null; assigned_to_user_id: string | null; assigned_to_name: string | null; priority: string; status: string; due_at: string | null; approval_status: string | null; notes_json: string; created_by_user_id: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; name: string; description: string | null; trigger_type: string; conditions_json: string; action_type: string; action_config_json: string; enabled: number; run_count: number; last_triggered_at: string | null; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; workflow_id: string; workflow_name: string; trigger_type: string; event_ref_id: string | null; status: string; summary: string; created_at: string }> },
+    { results: Array<{ id: string; user_id: string; category: string; severity: string; title: string; message: string; target_tab: string | null; target_id: string | null; dedupe_key: string | null; is_read: number; created_at: string }> },
+    { results: Array<{ user_id: string; prefs_json: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; name: string; description: string | null; status: string; start_date: string | null; end_date: string | null; platforms_json: string; post_ids_json: string; hashtags_json: string; tracking_links_json: string; clicks_count: number; conversions_count: number; notes: string | null; created_at: string; updated_at: string }> },
+    { results: Array<{ user_id: string; timezone: string; language: string; theme: string; data_retention_days: number; saved_filters_json: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; actor_user_id: string; actor_name: string; actor_role: string; action: string; resource_type: string; resource_id: string | null; details: string; created_at: string }> },
+    { results: Array<{ id: string; platform: string; event_key: string; received_at: string }> },
   ];
 
   const users: StoredUser[] = usersRes.results.map((r) => ({
@@ -906,6 +1032,9 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     title: r.title,
     text: r.text,
     shortcut: r.shortcut ?? undefined,
+    category: (r.category as ReplyTemplateCategory) || 'custom',
+    isFavorite: Boolean(r.is_favorite),
+    variables: safeParseJson<string[]>(r.variables_json, []),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }));
@@ -1138,6 +1267,159 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     updatedAt: r.updated_at,
   }));
 
+  const teamStaff: StoredTeamStaff[] = teamStaffRes.results.map((r) => ({
+    id: r.id,
+    workspaceOwnerId: r.workspace_owner_id,
+    userId: r.user_id,
+    staffRole:
+      r.staff_role === 'manager' ||
+      r.staff_role === 'editor' ||
+      r.staff_role === 'analyst'
+        ? r.staff_role
+        : 'agent',
+    title: r.title ?? null,
+    permissions: safeParseJson<StaffPermissionKey[]>(r.permissions_json, []),
+    active: Boolean(r.active),
+    assignedPlatforms: safeParseJson<SmmPlatformId[]>(r.assigned_platforms_json, []),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const teamTasks: TeamTaskRecord[] = teamTasksRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    title: r.title,
+    description: r.description ?? null,
+    taskType: (r.task_type as TeamTaskType) || 'general',
+    targetType: r.target_type ?? null,
+    targetId: r.target_id ?? null,
+    assignedToUserId: r.assigned_to_user_id ?? null,
+    assignedToName: r.assigned_to_name ?? null,
+    priority: (r.priority as InboxPriority) || 'normal',
+    status: (r.status as TeamTaskStatus) || 'open',
+    dueAt: r.due_at ?? null,
+    approvalStatus:
+      r.approval_status === 'pending' ||
+      r.approval_status === 'approved' ||
+      r.approval_status === 'rejected'
+        ? r.approval_status
+        : null,
+    notes: safeParseJson<InboxInternalNote[]>(r.notes_json, []),
+    createdByUserId: r.created_by_user_id,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const automationWorkflows: AutomationWorkflowRecord[] = automationWorkflowsRes.results.map(
+    (r) => ({
+      id: r.id,
+      userId: r.user_id,
+      name: r.name,
+      description: r.description ?? null,
+      triggerType: r.trigger_type as WorkflowTriggerType,
+      conditions: safeParseJson<AutomationWorkflowRecord['conditions']>(r.conditions_json, {}),
+      actionType: r.action_type as WorkflowActionType,
+      actionConfig: safeParseJson<AutomationWorkflowRecord['actionConfig']>(
+        r.action_config_json,
+        {}
+      ),
+      enabled: Boolean(r.enabled),
+      runCount: Number(r.run_count) || 0,
+      lastTriggeredAt: r.last_triggered_at ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    })
+  );
+
+  const automationRuns: AutomationRunRecord[] = automationRunsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    workflowId: r.workflow_id,
+    workflowName: r.workflow_name,
+    triggerType: r.trigger_type as WorkflowTriggerType,
+    eventRefId: r.event_ref_id ?? null,
+    status:
+      r.status === 'skipped' || r.status === 'failed' ? r.status : 'triggered',
+    summary: r.summary,
+    createdAt: r.created_at,
+  }));
+
+  const notifications: NotificationRecord[] = notificationsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    category: r.category as NotificationCategory,
+    severity:
+      r.severity === 'warning' || r.severity === 'critical' || r.severity === 'success'
+        ? r.severity
+        : 'info',
+    title: r.title,
+    message: r.message,
+    targetTab: r.target_tab ?? null,
+    targetId: r.target_id ?? null,
+    dedupeKey: r.dedupe_key ?? null,
+    isRead: Boolean(r.is_read),
+    createdAt: r.created_at,
+  }));
+
+  const notificationPreferences: StoredNotificationPreferenceRow[] =
+    notificationPrefsRes.results.map((r) => ({
+      userId: r.user_id,
+      prefs: {
+        ...createDefaultNotificationPreferences(),
+        ...safeParseJson<Partial<NotificationPreferences>>(r.prefs_json, {}),
+      },
+      updatedAt: r.updated_at,
+    }));
+
+  const campaigns: CampaignRecord[] = campaignsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    name: r.name,
+    description: r.description ?? null,
+    status: (r.status as CampaignStatus) || 'draft',
+    startDate: r.start_date ?? null,
+    endDate: r.end_date ?? null,
+    platforms: safeParseJson<SmmPlatformId[]>(r.platforms_json, []),
+    postIds: safeParseJson<string[]>(r.post_ids_json, []),
+    hashtags: safeParseJson<string[]>(r.hashtags_json, []),
+    trackingLinks: safeParseJson<CampaignTrackingLink[]>(r.tracking_links_json, []),
+    clicksCount: Number(r.clicks_count) || 0,
+    conversionsCount: Number(r.conversions_count) || 0,
+    notes: r.notes ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const workspaceSettings: WorkspaceSettingsRecord[] = workspaceSettingsRes.results.map((r) => ({
+    userId: r.user_id,
+    timezone: r.timezone || 'UTC',
+    language: r.language === 'bn' ? 'bn' : 'en',
+    theme: r.theme === 'dark' ? 'dark' : 'light',
+    dataRetentionDays: Number(r.data_retention_days) || 365,
+    savedFilters: safeParseJson<SavedFilterPreset[]>(r.saved_filters_json, []),
+    updatedAt: r.updated_at,
+  }));
+
+  const auditLogs: AuditLogRecord[] = auditLogsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    actorUserId: r.actor_user_id,
+    actorName: r.actor_name,
+    actorRole: r.actor_role,
+    action: r.action,
+    resourceType: r.resource_type,
+    resourceId: r.resource_id ?? null,
+    details: r.details,
+    createdAt: r.created_at,
+  }));
+
+  const webhookEvents: StoredWebhookEvent[] = webhookEventsRes.results.map((r) => ({
+    id: r.id,
+    platform: r.platform,
+    eventKey: r.event_key,
+    receivedAt: r.received_at,
+  }));
+
   const hydrated: DatabaseSchema = {
     users,
     connections,
@@ -1157,6 +1439,16 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     mediaItems,
     crmCustomers,
     crmOrders,
+    teamStaff,
+    teamTasks,
+    automationWorkflows,
+    automationRuns,
+    notifications,
+    notificationPreferences,
+    campaigns,
+    workspaceSettings,
+    auditLogs,
+    webhookEvents,
     adminCredential,
     siteConfig,
   };
@@ -1254,6 +1546,22 @@ function buildRowMaps(db: DatabaseSchema) {
     mediaItems: new Map((db.mediaItems ?? []).map((m) => [m.id, JSON.stringify(m)])),
     crmCustomers: new Map((db.crmCustomers ?? []).map((c) => [c.id, JSON.stringify(c)])),
     crmOrders: new Map((db.crmOrders ?? []).map((o) => [o.id, JSON.stringify(o)])),
+    teamStaff: new Map((db.teamStaff ?? []).map((s) => [s.id, JSON.stringify(s)])),
+    teamTasks: new Map((db.teamTasks ?? []).map((t) => [t.id, JSON.stringify(t)])),
+    automationWorkflows: new Map(
+      (db.automationWorkflows ?? []).map((w) => [w.id, JSON.stringify(w)])
+    ),
+    automationRuns: new Map((db.automationRuns ?? []).map((r) => [r.id, JSON.stringify(r)])),
+    notifications: new Map((db.notifications ?? []).map((n) => [n.id, JSON.stringify(n)])),
+    notificationPreferences: new Map(
+      (db.notificationPreferences ?? []).map((p) => [p.userId, JSON.stringify(p)])
+    ),
+    campaigns: new Map((db.campaigns ?? []).map((c) => [c.id, JSON.stringify(c)])),
+    workspaceSettings: new Map(
+      (db.workspaceSettings ?? []).map((w) => [w.userId, JSON.stringify(w)])
+    ),
+    auditLogs: new Map((db.auditLogs ?? []).map((a) => [a.id, JSON.stringify(a)])),
+    webhookEvents: new Map((db.webhookEvents ?? []).map((e) => [e.id, JSON.stringify(e)])),
     adminCredential: db.adminCredential ? JSON.stringify(db.adminCredential) : null,
     siteConfig: JSON.stringify(db.siteConfig),
   };
@@ -1650,9 +1958,20 @@ async function persistDiffToD1(
   for (const r of db.savedReplies ?? []) {
     if (before.savedReplies.get(r.id) !== JSON.stringify(r)) {
       statements.push({
-        sql: `INSERT OR REPLACE INTO saved_replies (id, user_id, title, text, shortcut, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        params: [r.id, r.userId, r.title, r.text, r.shortcut ?? null, r.createdAt, r.updatedAt],
+        sql: `INSERT OR REPLACE INTO saved_replies (id, user_id, title, text, shortcut, category, is_favorite, variables_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          r.id,
+          r.userId,
+          r.title,
+          r.text,
+          r.shortcut ?? null,
+          r.category ?? 'custom',
+          r.isFavorite ? 1 : 0,
+          JSON.stringify(r.variables ?? []),
+          r.createdAt,
+          r.updatedAt,
+        ],
       });
     }
   }
@@ -1925,6 +2244,298 @@ async function persistDiffToD1(
     }
   }
 
+  // Team staff diff
+  const afterTeamStaff = new Map((db.teamStaff ?? []).map((s) => [s.id, s]));
+  const deletedStaffIds: string[] = [];
+  for (const [id] of before.teamStaff) {
+    if (!afterTeamStaff.has(id)) deletedStaffIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'team_staff', 'id', deletedStaffIds);
+  for (const s of db.teamStaff ?? []) {
+    if (before.teamStaff.get(s.id) !== JSON.stringify(s)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO team_staff (id, workspace_owner_id, user_id, staff_role, title, permissions_json, active, assigned_platforms_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          s.id,
+          s.workspaceOwnerId,
+          s.userId,
+          s.staffRole,
+          s.title ?? null,
+          JSON.stringify(s.permissions ?? []),
+          s.active ? 1 : 0,
+          JSON.stringify(s.assignedPlatforms ?? []),
+          s.createdAt,
+          s.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // Team tasks diff
+  const afterTeamTasks = new Map((db.teamTasks ?? []).map((t) => [t.id, t]));
+  const deletedTaskIds: string[] = [];
+  for (const [id] of before.teamTasks) {
+    if (!afterTeamTasks.has(id)) deletedTaskIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'team_tasks', 'id', deletedTaskIds);
+  for (const t of db.teamTasks ?? []) {
+    if (before.teamTasks.get(t.id) !== JSON.stringify(t)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO team_tasks (id, user_id, title, description, task_type, target_type, target_id, assigned_to_user_id, assigned_to_name, priority, status, due_at, approval_status, notes_json, created_by_user_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          t.id,
+          t.userId,
+          t.title,
+          t.description ?? null,
+          t.taskType,
+          t.targetType ?? null,
+          t.targetId ?? null,
+          t.assignedToUserId ?? null,
+          t.assignedToName ?? null,
+          t.priority,
+          t.status,
+          t.dueAt ?? null,
+          t.approvalStatus ?? null,
+          JSON.stringify(t.notes ?? []),
+          t.createdByUserId,
+          t.createdAt,
+          t.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // Automation workflows diff
+  const afterWorkflows = new Map((db.automationWorkflows ?? []).map((w) => [w.id, w]));
+  const deletedWorkflowIds: string[] = [];
+  for (const [id] of before.automationWorkflows) {
+    if (!afterWorkflows.has(id)) deletedWorkflowIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'automation_workflows', 'id', deletedWorkflowIds);
+  for (const w of db.automationWorkflows ?? []) {
+    if (before.automationWorkflows.get(w.id) !== JSON.stringify(w)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO automation_workflows (id, user_id, name, description, trigger_type, conditions_json, action_type, action_config_json, enabled, run_count, last_triggered_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          w.id,
+          w.userId,
+          w.name,
+          w.description ?? null,
+          w.triggerType,
+          JSON.stringify(w.conditions ?? {}),
+          w.actionType,
+          JSON.stringify(w.actionConfig ?? {}),
+          w.enabled ? 1 : 0,
+          w.runCount ?? 0,
+          w.lastTriggeredAt ?? null,
+          w.createdAt,
+          w.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // Automation runs diff
+  const afterRuns = new Map((db.automationRuns ?? []).map((r) => [r.id, r]));
+  const deletedRunIds: string[] = [];
+  for (const [id] of before.automationRuns) {
+    if (!afterRuns.has(id)) deletedRunIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'automation_runs', 'id', deletedRunIds);
+  const changedRuns = (db.automationRuns ?? []).filter(
+    (r) => before.automationRuns.get(r.id) !== JSON.stringify(r)
+  );
+  for (let i = 0; i < changedRuns.length; i += 9) {
+    const chunk = changedRuns.slice(i, i + 9);
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const params: Array<string | number | null> = [];
+    for (const r of chunk) {
+      params.push(
+        r.id,
+        r.userId,
+        r.workflowId,
+        r.workflowName,
+        r.triggerType,
+        r.eventRefId ?? null,
+        r.status,
+        r.summary,
+        r.createdAt
+      );
+    }
+    statements.push({
+      sql: `INSERT OR REPLACE INTO automation_runs (id, user_id, workflow_id, workflow_name, trigger_type, event_ref_id, status, summary, created_at)
+       VALUES ${valuesSql}`,
+      params,
+    });
+  }
+
+  // Notifications diff
+  const afterNotifications = new Map((db.notifications ?? []).map((n) => [n.id, n]));
+  const deletedNotificationIds: string[] = [];
+  for (const [id] of before.notifications) {
+    if (!afterNotifications.has(id)) deletedNotificationIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'notifications', 'id', deletedNotificationIds);
+  const changedNotifications = (db.notifications ?? []).filter(
+    (n) => before.notifications.get(n.id) !== JSON.stringify(n)
+  );
+  for (let i = 0; i < changedNotifications.length; i += 8) {
+    const chunk = changedNotifications.slice(i, i + 8);
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const params: Array<string | number | null> = [];
+    for (const n of chunk) {
+      params.push(
+        n.id,
+        n.userId,
+        n.category,
+        n.severity,
+        n.title,
+        n.message,
+        n.targetTab ?? null,
+        n.targetId ?? null,
+        n.dedupeKey ?? null,
+        n.isRead ? 1 : 0,
+        n.createdAt
+      );
+    }
+    statements.push({
+      sql: `INSERT OR REPLACE INTO notifications (id, user_id, category, severity, title, message, target_tab, target_id, dedupe_key, is_read, created_at)
+       VALUES ${valuesSql}`,
+      params,
+    });
+  }
+
+  // Notification preferences diff
+  const afterPrefs = new Map((db.notificationPreferences ?? []).map((p) => [p.userId, p]));
+  const deletedPrefIds: string[] = [];
+  for (const [userId] of before.notificationPreferences) {
+    if (!afterPrefs.has(userId)) deletedPrefIds.push(userId);
+  }
+  pushBulkDeleteStatements(statements, 'notification_preferences', 'user_id', deletedPrefIds);
+  for (const p of db.notificationPreferences ?? []) {
+    if (before.notificationPreferences.get(p.userId) !== JSON.stringify(p)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO notification_preferences (user_id, prefs_json, updated_at)
+         VALUES (?, ?, ?)`,
+        params: [p.userId, JSON.stringify(p.prefs), p.updatedAt],
+      });
+    }
+  }
+
+  // Campaigns diff
+  const afterCampaigns = new Map((db.campaigns ?? []).map((c) => [c.id, c]));
+  const deletedCampaignIds: string[] = [];
+  for (const [id] of before.campaigns) {
+    if (!afterCampaigns.has(id)) deletedCampaignIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'campaigns', 'id', deletedCampaignIds);
+  for (const c of db.campaigns ?? []) {
+    if (before.campaigns.get(c.id) !== JSON.stringify(c)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO campaigns (id, user_id, name, description, status, start_date, end_date, platforms_json, post_ids_json, hashtags_json, tracking_links_json, clicks_count, conversions_count, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          c.id,
+          c.userId,
+          c.name,
+          c.description ?? null,
+          c.status,
+          c.startDate ?? null,
+          c.endDate ?? null,
+          JSON.stringify(c.platforms ?? []),
+          JSON.stringify(c.postIds ?? []),
+          JSON.stringify(c.hashtags ?? []),
+          JSON.stringify(c.trackingLinks ?? []),
+          c.clicksCount ?? 0,
+          c.conversionsCount ?? 0,
+          c.notes ?? null,
+          c.createdAt,
+          c.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // Workspace settings diff
+  const afterSettings = new Map((db.workspaceSettings ?? []).map((w) => [w.userId, w]));
+  const deletedSettingsIds: string[] = [];
+  for (const [userId] of before.workspaceSettings) {
+    if (!afterSettings.has(userId)) deletedSettingsIds.push(userId);
+  }
+  pushBulkDeleteStatements(statements, 'workspace_settings', 'user_id', deletedSettingsIds);
+  for (const w of db.workspaceSettings ?? []) {
+    if (before.workspaceSettings.get(w.userId) !== JSON.stringify(w)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO workspace_settings (user_id, timezone, language, theme, data_retention_days, saved_filters_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          w.userId,
+          w.timezone,
+          w.language,
+          w.theme,
+          w.dataRetentionDays,
+          JSON.stringify(w.savedFilters ?? []),
+          w.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // Audit logs diff (append-only for staff; keep bounded window in D1)
+  const afterAudit = new Map((db.auditLogs ?? []).map((a) => [a.id, a]));
+  const deletedAuditIds: string[] = [];
+  for (const [id] of before.auditLogs) {
+    if (!afterAudit.has(id)) deletedAuditIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'audit_logs', 'id', deletedAuditIds);
+  const changedAudit = (db.auditLogs ?? []).filter(
+    (a) => before.auditLogs.get(a.id) !== JSON.stringify(a)
+  );
+  for (let i = 0; i < changedAudit.length; i += 8) {
+    const chunk = changedAudit.slice(i, i + 8);
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const params: Array<string | number | null> = [];
+    for (const a of chunk) {
+      params.push(
+        a.id,
+        a.userId,
+        a.actorUserId,
+        a.actorName,
+        a.actorRole,
+        a.action,
+        a.resourceType,
+        a.resourceId ?? null,
+        a.details,
+        a.createdAt
+      );
+    }
+    statements.push({
+      sql: `INSERT OR REPLACE INTO audit_logs (id, user_id, actor_user_id, actor_name, actor_role, action, resource_type, resource_id, details, created_at)
+       VALUES ${valuesSql}`,
+      params,
+    });
+  }
+
+  // Webhook events diff
+  const afterWebhooks = new Map((db.webhookEvents ?? []).map((e) => [e.id, e]));
+  const deletedWebhookIds: string[] = [];
+  for (const [id] of before.webhookEvents) {
+    if (!afterWebhooks.has(id)) deletedWebhookIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'webhook_events', 'id', deletedWebhookIds);
+  for (const e of db.webhookEvents ?? []) {
+    if (before.webhookEvents.get(e.id) !== JSON.stringify(e)) {
+      statements.push({
+        sql: `INSERT OR IGNORE INTO webhook_events (id, platform, event_key, received_at)
+         VALUES (?, ?, ?, ?)`,
+        params: [e.id, e.platform, e.eventKey, e.receivedAt],
+      });
+    }
+  }
+
   // Site config diff
   const afterConfig = JSON.stringify(db.siteConfig);
   if (afterConfig !== before.siteConfig) {
@@ -2041,3 +2652,101 @@ export function appendLog(
   }
   return log;
 }
+
+export function createDefaultNotificationPreferences(): NotificationPreferences {
+  return {
+    new_message: true,
+    new_comment: true,
+    unreplied_message: true,
+    unreplied_comment: true,
+    failed_post: true,
+    published_post: false,
+    token_expiry: true,
+    account_disconnected: true,
+    staff_assignment: true,
+    high_priority: true,
+    complaint: true,
+    workflow: true,
+  };
+}
+
+export function createDefaultWorkspaceSettings(userId: string): WorkspaceSettingsRecord {
+  return {
+    userId,
+    timezone: 'UTC',
+    language: 'en',
+    theme: 'light',
+    dataRetentionDays: 365,
+    savedFilters: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getNotificationPreferencesForUser(
+  db: DatabaseSchema,
+  userId: string
+): NotificationPreferences {
+  const row = (db.notificationPreferences ?? []).find((p) => p.userId === userId);
+  if (!row) return createDefaultNotificationPreferences();
+  return {
+    ...createDefaultNotificationPreferences(),
+    ...row.prefs,
+  };
+}
+
+export function getWorkspaceSettingsForUser(
+  db: DatabaseSchema,
+  userId: string
+): WorkspaceSettingsRecord {
+  const row = (db.workspaceSettings ?? []).find((w) => w.userId === userId);
+  if (!row) return createDefaultWorkspaceSettings(userId);
+  return row;
+}
+
+export function appendAuditLog(
+  db: DatabaseSchema,
+  entry: Omit<AuditLogRecord, 'id' | 'createdAt'>
+): AuditLogRecord {
+  const record: AuditLogRecord = {
+    ...entry,
+    id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    createdAt: new Date().toISOString(),
+  };
+  if (!db.auditLogs) db.auditLogs = [];
+  db.auditLogs.unshift(record);
+  if (db.auditLogs.length > 1000) {
+    db.auditLogs = db.auditLogs.slice(0, 1000);
+  }
+  return record;
+}
+
+export function appendNotification(
+  db: DatabaseSchema,
+  entry: Omit<NotificationRecord, 'id' | 'isRead' | 'createdAt'>
+): NotificationRecord | null {
+  if (!db.notifications) db.notifications = [];
+  const prefs = getNotificationPreferencesForUser(db, entry.userId);
+  if (prefs[entry.category] === false) {
+    return null;
+  }
+  if (entry.dedupeKey) {
+    const existing = db.notifications.find(
+      (n) => n.userId === entry.userId && n.dedupeKey === entry.dedupeKey
+    );
+    if (existing) {
+      return null;
+    }
+  }
+  const notification: NotificationRecord = {
+    ...entry,
+    id: `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    isRead: false,
+    createdAt: new Date().toISOString(),
+  };
+  db.notifications.unshift(notification);
+  if (db.notifications.length > 500) {
+    db.notifications = db.notifications.slice(0, 500);
+  }
+  return notification;
+}
+

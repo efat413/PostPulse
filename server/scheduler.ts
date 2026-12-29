@@ -24,6 +24,7 @@ import {
   normalizeTopicForDedupe,
   type ExtractedSourceContext,
 } from './sourceFetch.ts';
+import { runWorkflowReminderSweep } from './smmExtended.ts';
 import { appendLog, refreshDbFromD1, saveDb } from './store.ts';
 
 const FINISHED_PROGRESS_TTL_MS = 90_000;
@@ -595,6 +596,9 @@ export function startSchedulerCron(): void {
     });
     void runDueCustomPosts().catch((err) => {
       console.error('Custom posts cron tick failed:', err);
+    });
+    void runWorkflowReminderSweep().catch((err) => {
+      console.error('Workflow reminder cron tick failed:', err);
     });
   }, 60_000);
   timer.unref();

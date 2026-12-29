@@ -561,11 +561,25 @@ export interface InboxInternalNote {
   createdAt: string;
 }
 
+export type ReplyTemplateCategory =
+  | 'price_inquiry'
+  | 'delivery_charge'
+  | 'order_confirmation'
+  | 'payment'
+  | 'tracking'
+  | 'product_info'
+  | 'return_policy'
+  | 'complaint'
+  | 'custom';
+
 export interface SavedReplyRecord {
   id: string;
   title: string;
   text: string;
   shortcut?: string;
+  category?: ReplyTemplateCategory;
+  isFavorite?: boolean;
+  variables?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -1338,4 +1352,468 @@ export interface CrmCustomerDetail {
     commentedAt: string;
   }>;
 }
+
+// --- PART 09: Quick Replies & Template Metadata ---
+export const REPLY_TEMPLATE_CATEGORIES: Array<{
+  id: ReplyTemplateCategory;
+  label: string;
+  description: string;
+}> = [
+  { id: 'price_inquiry', label: 'Price Inquiry', description: 'Verified product price replies' },
+  { id: 'delivery_charge', label: 'Delivery Charge', description: 'Shipping & delivery fee details' },
+  { id: 'order_confirmation', label: 'Order Confirmation', description: 'Confirm received orders manually' },
+  { id: 'payment', label: 'Payment', description: 'Payment methods & instructions' },
+  { id: 'tracking', label: 'Tracking', description: 'Order dispatch & courier tracking' },
+  { id: 'product_info', label: 'Product Info', description: 'Stock, specs & sizing info' },
+  { id: 'return_policy', label: 'Return Policy', description: 'Exchange & refund rules' },
+  { id: 'complaint', label: 'Complaint', description: 'Apology & escalation templates' },
+  { id: 'custom', label: 'Custom Reply', description: 'General reusable replies' },
+];
+
+export const TEMPLATE_VARIABLE_HINTS = [
+  '{{customer_name}}',
+  '{{product_name}}',
+  '{{price}}',
+  '{{delivery_charge}}',
+  '{{order_id}}',
+  '{{tracking_id}}',
+  '{{payment_method}}',
+  '{{store_name}}',
+  '{{support_phone}}',
+] as const;
+
+// --- PART 10: Team & Staff Management (reuses existing Auth & RBAC) ---
+export type StaffRole = 'manager' | 'editor' | 'agent' | 'analyst';
+
+export type StaffPermissionKey =
+  | 'manage_posts'
+  | 'approve_posts'
+  | 'reply_inbox'
+  | 'manage_comments'
+  | 'manage_crm'
+  | 'manage_templates'
+  | 'view_analytics'
+  | 'use_ai_assistant'
+  | 'manage_campaigns'
+  | 'manage_workflows'
+  | 'view_audit_logs';
+
+export const STAFF_PERMISSION_LABELS: Record<StaffPermissionKey, string> = {
+  manage_posts: 'Create & Edit Posts',
+  approve_posts: 'Approve Posts',
+  reply_inbox: 'Reply in Team Inbox',
+  manage_comments: 'Moderate Comments',
+  manage_crm: 'Manage CRM & Orders',
+  manage_templates: 'Manage Quick Replies',
+  view_analytics: 'View Analytics & Reports',
+  use_ai_assistant: 'Use AI Assistant (Drafts Only)',
+  manage_campaigns: 'Manage Campaigns',
+  manage_workflows: 'Manage Workflows',
+  view_audit_logs: 'View Audit Logs (Read-Only)',
+};
+
+export const DEFAULT_ROLE_PERMISSIONS: Record<StaffRole, StaffPermissionKey[]> = {
+  manager: [
+    'manage_posts',
+    'approve_posts',
+    'reply_inbox',
+    'manage_comments',
+    'manage_crm',
+    'manage_templates',
+    'view_analytics',
+    'use_ai_assistant',
+    'manage_campaigns',
+    'manage_workflows',
+    'view_audit_logs',
+  ],
+  editor: [
+    'manage_posts',
+    'manage_templates',
+    'view_analytics',
+    'use_ai_assistant',
+    'manage_campaigns',
+  ],
+  agent: [
+    'reply_inbox',
+    'manage_comments',
+    'manage_crm',
+    'manage_templates',
+    'use_ai_assistant',
+  ],
+  analyst: ['view_analytics', 'view_audit_logs'],
+};
+
+export interface TeamStaffRecord {
+  id: string;
+  workspaceOwnerId: string;
+  userId: string;
+  email: string;
+  displayName: string;
+  staffRole: StaffRole;
+  title: string | null;
+  permissions: StaffPermissionKey[];
+  active: boolean;
+  assignedPlatforms: SmmPlatformId[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffPerformanceItem {
+  staffId: string;
+  userId: string;
+  displayName: string;
+  staffRole: StaffRole;
+  assignedConversations: number;
+  resolvedConversations: number;
+  assignedComments: number;
+  repliedComments: number;
+  openTasks: number;
+  completedTasks: number;
+  avgResponseMinutes: number | null;
+}
+
+export type TeamTaskType = 'conversation' | 'comment' | 'post_approval' | 'follow_up' | 'general';
+export type TeamTaskStatus = 'open' | 'in_progress' | 'done' | 'cancelled';
+
+export interface TeamTaskRecord {
+  id: string;
+  userId: string;
+  title: string;
+  description: string | null;
+  taskType: TeamTaskType;
+  targetType: string | null;
+  targetId: string | null;
+  assignedToUserId: string | null;
+  assignedToName: string | null;
+  priority: InboxPriority;
+  status: TeamTaskStatus;
+  dueAt: string | null;
+  approvalStatus: 'pending' | 'approved' | 'rejected' | null;
+  notes: InboxInternalNote[];
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// --- PART 11: Analytics & Reports (Verified Real Metrics Only) ---
+export type AnalyticsRange = 'daily' | 'weekly' | 'monthly' | 'custom';
+
+export interface AnalyticsPostSummary {
+  id: string;
+  title: string;
+  status: CustomPostStatus;
+  publishedAt: string | null;
+  targetCount: number;
+  successCount: number;
+  failedCount: number;
+  platforms: PlatformId[];
+  engagementAvailable: boolean;
+}
+
+export interface AnalyticsReport {
+  range: AnalyticsRange;
+  fromIso: string;
+  toIso: string;
+  generatedAt: string;
+  socialMetrics: {
+    followers: number | null;
+    reach: number | null;
+    impressions: number | null;
+    likes: number | null;
+    comments: number | null;
+    shares: number | null;
+    videoViews: number | null;
+    profileVisits: number | null;
+    engagementRate: number | null;
+    note: string;
+  };
+  messagingMetrics: {
+    totalMessages: number;
+    inboundMessages: number;
+    outboundMessages: number;
+    totalConversations: number;
+    unrepliedConversations: number;
+    resolvedConversations: number;
+    avgResponseMinutes: number | null;
+    avgResolutionMinutes: number | null;
+  };
+  publishingMetrics: {
+    totalPosts: number;
+    publishedPosts: number;
+    scheduledPosts: number;
+    failedPosts: number;
+    successRatePercent: number | null;
+  };
+  crmMetrics: {
+    totalCustomers: number;
+    newCustomersInRange: number;
+    ordersInRange: number;
+    confirmedOrderRevenue: number;
+    currency: string;
+  };
+  platformComparison: Array<{
+    platform: SmmPlatformId;
+    connectedAccounts: number;
+    followers: number | null;
+    reach: number | null;
+    impressions: number | null;
+    engagement: number | null;
+    messages: number;
+    unrepliedMessages: number;
+    comments: number | null;
+    publishedPosts: number;
+    failedPosts: number;
+  }>;
+  topPosts: AnalyticsPostSummary[];
+  lowPosts: AnalyticsPostSummary[];
+  staffPerformance: StaffPerformanceItem[];
+  dailySeries: Array<{
+    date: string;
+    messages: number;
+    comments: number;
+    postsPublished: number;
+    postsFailed: number;
+    orders: number;
+  }>;
+}
+
+// --- PART 12: AI Assistant (Drafts Only — Human Approval Required) ---
+export type SmmAiTaskType =
+  | 'caption'
+  | 'hashtags'
+  | 'post_ideas'
+  | 'reply_suggestions'
+  | 'comment_analysis'
+  | 'sentiment'
+  | 'translate'
+  | 'intent'
+  | 'calendar_suggestions'
+  | 'product_info'
+  | 'spam_detection'
+  | 'performance_insights';
+
+export interface SmmAiResponse {
+  task: SmmAiTaskType;
+  summary: string;
+  items: string[];
+  metadata: Record<string, string | number | boolean | null>;
+  disclaimer: string;
+  generatedAt: string;
+}
+
+// --- PART 13: Automation & Workflow ---
+export type WorkflowTriggerType =
+  | 'new_message'
+  | 'new_comment'
+  | 'unreplied_message'
+  | 'unreplied_comment'
+  | 'failed_post'
+  | 'token_expiring'
+  | 'customer_followup_due'
+  | 'keyword_detected'
+  | 'negative_comment'
+  | 'order_inquiry';
+
+export type WorkflowActionType =
+  | 'notify_only'
+  | 'assign_staff'
+  | 'tag_customer'
+  | 'create_task'
+  | 'high_priority_alert';
+
+export interface AutomationWorkflowRecord {
+  id: string;
+  userId: string;
+  name: string;
+  description: string | null;
+  triggerType: WorkflowTriggerType;
+  conditions: {
+    keywords?: string[];
+    platforms?: string[];
+    thresholdMinutes?: number;
+    priority?: InboxPriority;
+  };
+  actionType: WorkflowActionType;
+  actionConfig: {
+    assignToUserId?: string | null;
+    assignToName?: string | null;
+    tag?: string | null;
+    notifySeverity?: NotificationSeverity;
+    taskTitleTemplate?: string | null;
+  };
+  enabled: boolean;
+  runCount: number;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationRunRecord {
+  id: string;
+  userId: string;
+  workflowId: string;
+  workflowName: string;
+  triggerType: WorkflowTriggerType;
+  eventRefId: string | null;
+  status: 'triggered' | 'skipped' | 'failed';
+  summary: string;
+  createdAt: string;
+}
+
+// --- PART 14: Notification Center ---
+export type NotificationCategory =
+  | 'new_message'
+  | 'new_comment'
+  | 'unreplied_message'
+  | 'unreplied_comment'
+  | 'failed_post'
+  | 'published_post'
+  | 'token_expiry'
+  | 'account_disconnected'
+  | 'staff_assignment'
+  | 'high_priority'
+  | 'complaint'
+  | 'workflow';
+
+export type NotificationSeverity = 'info' | 'warning' | 'critical' | 'success';
+
+export interface NotificationRecord {
+  id: string;
+  userId: string;
+  category: NotificationCategory;
+  severity: NotificationSeverity;
+  title: string;
+  message: string;
+  targetTab: string | null;
+  targetId: string | null;
+  dedupeKey: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface NotificationPreferences {
+  new_message: boolean;
+  new_comment: boolean;
+  unreplied_message: boolean;
+  unreplied_comment: boolean;
+  failed_post: boolean;
+  published_post: boolean;
+  token_expiry: boolean;
+  account_disconnected: boolean;
+  staff_assignment: boolean;
+  high_priority: boolean;
+  complaint: boolean;
+  workflow: boolean;
+}
+
+// --- PART 15: Campaign & Marketing ---
+export type CampaignStatus = 'draft' | 'active' | 'paused' | 'completed' | 'archived';
+
+export interface CampaignTrackingLink {
+  id: string;
+  label: string;
+  baseUrl: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent?: string;
+  utmTerm?: string;
+  fullUrl: string;
+  clicks: number;
+  createdAt: string;
+}
+
+export interface CampaignRecord {
+  id: string;
+  userId: string;
+  name: string;
+  description: string | null;
+  status: CampaignStatus;
+  startDate: string | null;
+  endDate: string | null;
+  platforms: SmmPlatformId[];
+  postIds: string[];
+  hashtags: string[];
+  trackingLinks: CampaignTrackingLink[];
+  clicksCount: number;
+  conversionsCount: number;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CampaignPerformanceSummary {
+  campaignId: string;
+  assignedPosts: number;
+  publishedPosts: number;
+  scheduledPosts: number;
+  failedPosts: number;
+  clicks: number;
+  conversions: number;
+  reach: number | null;
+  engagement: number | null;
+  metricsNote: string;
+}
+
+// --- PART 16: Security & System Settings ---
+export interface SavedFilterPreset {
+  id: string;
+  scope: string;
+  name: string;
+  query: Record<string, string>;
+  createdAt: string;
+}
+
+export interface WorkspaceSettingsRecord {
+  userId: string;
+  timezone: string;
+  language: 'en' | 'bn';
+  theme: 'light' | 'dark';
+  dataRetentionDays: number;
+  savedFilters: SavedFilterPreset[];
+  updatedAt: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  userId: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  details: string;
+  createdAt: string;
+}
+
+export interface SecurityOverviewSnapshot {
+  database: {
+    mode: 'cloudflare-d1' | 'unconfigured';
+    connected: boolean;
+    transport: 'binding' | 'http-api' | 'none';
+    databaseName: string | null;
+    databaseIdHint: string | null;
+    lastSyncedAt: string | null;
+    lastError: string | null;
+  };
+  apiConfig: {
+    geminiConfigured: boolean;
+    googleOAuthConfigured: boolean;
+    metaAppSecretConfigured: boolean;
+    metaVerifyTokenConfigured: boolean;
+    resendConfigured: boolean;
+    cronSecretConfigured: boolean;
+    encryptionKeyEnv: boolean;
+    sessionSecretEnv: boolean;
+  };
+  rateLimitEventsCount: number;
+  failedPostsCount: number;
+  errorLogsCount: number;
+  webhookEventsCount: number;
+  retryablePostIds: string[];
+  settings: WorkspaceSettingsRecord;
+  auditLogs: AuditLogRecord[];
+}
+
 

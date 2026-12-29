@@ -28,14 +28,31 @@ import {
   type PostRecord,
   type PostStatus,
   type RemoteDeletePlatformResult,
+  type AnalyticsRange,
+  type AutomationWorkflowRecord,
+  type CampaignRecord,
+  type CampaignStatus,
+  type CampaignTrackingLink,
+  type NotificationPreferences,
+  type ReplyTemplateCategory,
+  type SavedFilterPreset,
   type SavedReplyRecord,
   type SiteConfig,
+  type SmmAiTaskType,
   type SmmCommentRecord,
   type SmmDashboardRange,
+  type SmmPlatformId,
   type SmmSocialAccountSummary,
+  type StaffPermissionKey,
+  type StaffRole,
   type SystemKeyPingItem,
+  type TeamTaskRecord,
+  type TeamTaskStatus,
+  type TeamTaskType,
   type UserApprovalStatus,
   type UserProfile,
+  type WorkflowActionType,
+  type WorkflowTriggerType,
 } from '../src/types.ts';
 import {
   authenticateAdminHeader,
@@ -132,6 +149,19 @@ import {
   replyToOfficialComment,
   setOfficialCommentHidden,
 } from './smmComments.ts';
+import { SMM_AI_TASKS, runSmmAiAssist } from './smmAi.ts';
+import {
+  ALL_STAFF_PERMISSIONS,
+  buildAnalyticsReport,
+  buildCampaignPerformance,
+  buildSafeUtmUrl,
+  buildStaffPerformance,
+  buildWorkspaceBackupSnapshot,
+  hasPermission,
+  mapTeamStaffRecords,
+  resolveWorkspaceAccess,
+  runWorkflowReminderSweep,
+} from './smmExtended.ts';
 import type { StoredSmmAccount } from './store.ts';
 import {
   buildBlogLinkedSocialContent,
@@ -161,9 +191,14 @@ import {
 } from './seo.ts';
 import { fetchSourceFromUrl, type ExtractedSourceContext } from './sourceFetch.ts';
 import {
+  appendAuditLog,
   appendLog,
+  appendNotification,
+  createDefaultNotificationPreferences,
   createDefaultSiteConfig,
   getDatabaseStatus,
+  getNotificationPreferencesForUser,
+  getWorkspaceSettingsForUser,
   refreshDbFromD1,
   saveDb,
   type StoredPasswordReset,
@@ -4713,21 +4748,52 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       return jsonResponse({ ok: true, conversationId: createdConvId }, 201);
     }
 
-    // --- Saved Replies (Quick Templates) ---
+    // --- Saved Replies (Part 09: Quick Replies & Templates) ---
+    const VALID_REPLY_CATEGORIES: ReplyTemplateCategory[] = [
+      'price_inquiry',
+      'delivery_charge',
+      'order_confirmation',
+      'payment',
+      'tracking',
+      'product_info',
+      'return_policy',
+      'complaint',
+      'custom',
+    ];
+    const extractTemplateVars = (text: string): string[] => {
+      const matches = text.match(/\{\{[a-z0-9_]+\}\}/gi) ?? [];
+      return Array.from(new Set(matches.map((m) => m.toLowerCase())));
+    };
+
     if (method === 'GET' && pathname === '/api/inbox/saved-replies') {
       const auth = await requireUserFromRequest(request);
       if ('response' in auth) return auth.response;
       const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
       const savedReplies: SavedReplyRecord[] = (db.savedReplies ?? [])
-        .filter((r) => r.userId === auth.user.id)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .map(({ userId: _uid, ...rest }) => rest);
+        .filter((r) => r.userId === access.workspaceOwnerId)
+        .sort((a, b) => {
+          const favDiff = Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite));
+          if (favDiff !== 0) return favDiff;
+          return b.updatedAt.localeCompare(a.updatedAt);
+        })
+        .map(({ userId: _uid, ...rest }) => ({
+          ...rest,
+          category: rest.category ?? 'custom',
+          isFavorite: Boolean(rest.isFavorite),
+          variables: rest.variables ?? extractTemplateVars(rest.text),
+        }));
       return jsonResponse({ savedReplies });
     }
 
     if (method === 'POST' && pathname === '/api/inbox/saved-replies') {
       const auth = await requireUserFromRequest(request);
       if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_templates')) {
+        return jsonResponse({ error: 'You do not have permission to create templates.' }, 403);
+      }
       const body = await readJsonBody(request);
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : '';
       const text = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
@@ -4735,6 +4801,14 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         typeof body.shortcut === 'string' && body.shortcut.trim()
           ? body.shortcut.trim().slice(0, 32)
           : undefined;
+      const categoryRaw = typeof body.category === 'string' ? body.category.trim() : 'custom';
+      const category: ReplyTemplateCategory = VALID_REPLY_CATEGORIES.includes(
+        categoryRaw as ReplyTemplateCategory
+      )
+        ? (categoryRaw as ReplyTemplateCategory)
+        : 'custom';
+      const isFavorite = Boolean(body.isFavorite);
+      const variables = extractTemplateVars(text);
       if (!title || !text) {
         return jsonResponse({ error: 'Title and reply text are required.' }, 400);
       }
@@ -4744,34 +4818,135 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         draft.savedReplies ??= [];
         draft.savedReplies.unshift({
           id,
-          userId: auth.user.id,
+          userId: access.workspaceOwnerId,
           title,
           text,
           shortcut,
+          category,
+          isFavorite,
+          variables,
           createdAt: nowIso,
           updatedAt: nowIso,
         });
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'template.created',
+          resourceType: 'saved_reply',
+          resourceId: id,
+          details: `Created template "${title}" (${category}).`,
+        });
       });
       return jsonResponse(
-        { savedReply: { id, title, text, shortcut, createdAt: nowIso, updatedAt: nowIso } },
+        {
+          savedReply: {
+            id,
+            title,
+            text,
+            shortcut,
+            category,
+            isFavorite,
+            variables,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        },
         201
       );
     }
 
-    const savedReplyDeleteMatch = /^\/api\/inbox\/saved-replies\/([a-zA-Z0-9_-]{3,80})$/.exec(
+    const savedReplyItemMatch = /^\/api\/inbox\/saved-replies\/([a-zA-Z0-9_-]{3,80})$/.exec(
       pathname
     );
-    if (method === 'DELETE' && savedReplyDeleteMatch) {
+    if (method === 'PATCH' && savedReplyItemMatch) {
       const auth = await requireUserFromRequest(request);
       if ('response' in auth) return auth.response;
-      const replyId = savedReplyDeleteMatch[1];
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_templates')) {
+        return jsonResponse({ error: 'You do not have permission to edit templates.' }, 403);
+      }
+      const replyId = savedReplyItemMatch[1];
+      const body = await readJsonBody(request);
+      let updated: SavedReplyRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.savedReplies ?? []).find(
+          (r) => r.id === replyId && r.userId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        if (typeof body.title === 'string' && body.title.trim()) {
+          target.title = body.title.trim().slice(0, 80);
+        }
+        if (typeof body.text === 'string' && body.text.trim()) {
+          target.text = body.text.trim().slice(0, 2000);
+          target.variables = extractTemplateVars(target.text);
+        }
+        if (body.shortcut !== undefined) {
+          target.shortcut =
+            typeof body.shortcut === 'string' && body.shortcut.trim()
+              ? body.shortcut.trim().slice(0, 32)
+              : undefined;
+        }
+        if (
+          typeof body.category === 'string' &&
+          VALID_REPLY_CATEGORIES.includes(body.category as ReplyTemplateCategory)
+        ) {
+          target.category = body.category as ReplyTemplateCategory;
+        }
+        if (typeof body.isFavorite === 'boolean') {
+          target.isFavorite = body.isFavorite;
+        }
+        target.updatedAt = new Date().toISOString();
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'template.updated',
+          resourceType: 'saved_reply',
+          resourceId: target.id,
+          details: `Updated template "${target.title}".`,
+        });
+        const { userId: _uid, ...rest } = target;
+        updated = rest;
+      });
+      if (!updated) {
+        return jsonResponse({ error: 'Saved reply not found.' }, 404);
+      }
+      return jsonResponse({ savedReply: updated });
+    }
+
+    if (method === 'DELETE' && savedReplyItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_templates')) {
+        return jsonResponse({ error: 'You do not have permission to delete templates.' }, 403);
+      }
+      const replyId = savedReplyItemMatch[1];
       let removed = false;
       await saveDb((draft) => {
-        const before = (draft.savedReplies ?? []).length;
-        draft.savedReplies = (draft.savedReplies ?? []).filter(
-          (r) => !(r.id === replyId && r.userId === auth.user.id)
+        const target = (draft.savedReplies ?? []).find(
+          (r) => r.id === replyId && r.userId === access.workspaceOwnerId
         );
-        removed = draft.savedReplies.length < before;
+        if (!target) return;
+        draft.savedReplies = (draft.savedReplies ?? []).filter(
+          (r) => !(r.id === replyId && r.userId === access.workspaceOwnerId)
+        );
+        removed = true;
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'template.deleted',
+          resourceType: 'saved_reply',
+          resourceId: replyId,
+          details: `Deleted template "${target.title}".`,
+        });
       });
       if (!removed) {
         return jsonResponse({ error: 'Saved reply not found.' }, 404);
@@ -6494,6 +6669,1246 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         );
       });
       return jsonResponse({ ok: true });
+    }
+
+    // --- PART 10: Team & Staff Management (reuses existing Auth & RBAC) ---
+    const VALID_STAFF_ROLES: StaffRole[] = ['manager', 'editor', 'agent', 'analyst'];
+    const VALID_TASK_TYPES: TeamTaskType[] = [
+      'conversation',
+      'comment',
+      'post_approval',
+      'follow_up',
+      'general',
+    ];
+    const VALID_TASK_STATUSES: TeamTaskStatus[] = ['open', 'in_progress', 'done', 'cancelled'];
+    const VALID_SMM_PLATFORMS: SmmPlatformId[] = [
+      'facebook',
+      'instagram',
+      'tiktok',
+      'youtube',
+      'whatsapp',
+      'linkedin',
+      'pinterest',
+      'x',
+    ];
+
+    if (method === 'GET' && pathname === '/api/smm/users-lookup') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      if (!access.isOwnerOrAdmin) {
+        return jsonResponse({ error: 'Only workspace owners or admins can list users.' }, 403);
+      }
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+      const users = db.users
+        .filter((u) => !u.isGuest && u.id !== access.workspaceOwnerId)
+        .filter((u) =>
+          q
+            ? u.email.toLowerCase().includes(q) || u.displayName.toLowerCase().includes(q)
+            : true
+        )
+        .slice(0, 30)
+        .map((u) => ({
+          id: u.id,
+          email: u.email,
+          displayName: u.displayName,
+          role: u.role,
+          approvalStatus: u.approvalStatus,
+        }));
+      return jsonResponse({ users });
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/staff') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      const staff = mapTeamStaffRecords(db, access.workspaceOwnerId);
+      return jsonResponse({
+        staff,
+        currentAccess: {
+          workspaceOwnerId: access.workspaceOwnerId,
+          actorRole: access.actorRole,
+          isOwnerOrAdmin: access.isOwnerOrAdmin,
+          permissions: Array.from(access.permissions),
+        },
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/staff') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!access.isOwnerOrAdmin) {
+        return jsonResponse({ error: 'Only workspace owners or admins can add staff.' }, 403);
+      }
+      const body = await readJsonBody(request);
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const targetUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
+      const targetUser = preDb.users.find(
+        (u) => !u.isGuest && ((targetUserId && u.id === targetUserId) || (email && u.email.toLowerCase() === email))
+      );
+      if (!targetUser) {
+        return jsonResponse(
+          {
+            error:
+              'User account not found. Ask the staff member to register using the existing login system first, then assign them here.',
+          },
+          404
+        );
+      }
+      if (targetUser.id === access.workspaceOwnerId) {
+        return jsonResponse({ error: 'The workspace owner already has full access.' }, 400);
+      }
+      const staffRoleRaw = typeof body.staffRole === 'string' ? body.staffRole : 'agent';
+      const staffRole: StaffRole = VALID_STAFF_ROLES.includes(staffRoleRaw as StaffRole)
+        ? (staffRoleRaw as StaffRole)
+        : 'agent';
+      const permissions: StaffPermissionKey[] = Array.isArray(body.permissions)
+        ? body.permissions.filter((p): p is StaffPermissionKey =>
+            ALL_STAFF_PERMISSIONS.includes(p as StaffPermissionKey)
+          )
+        : [];
+      const assignedPlatforms: SmmPlatformId[] = Array.isArray(body.assignedPlatforms)
+        ? body.assignedPlatforms.filter((p): p is SmmPlatformId =>
+            VALID_SMM_PLATFORMS.includes(p as SmmPlatformId)
+          )
+        : [];
+      const title =
+        typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim().slice(0, 80)
+          : null;
+      const nowIso = new Date().toISOString();
+      let staffId = '';
+      await saveDb((draft) => {
+        draft.teamStaff ??= [];
+        const existing = draft.teamStaff.find(
+          (s) => s.workspaceOwnerId === access.workspaceOwnerId && s.userId === targetUser.id
+        );
+        if (existing) {
+          existing.staffRole = staffRole;
+          existing.title = title;
+          if (permissions.length > 0) existing.permissions = permissions;
+          existing.assignedPlatforms = assignedPlatforms;
+          existing.active = true;
+          existing.updatedAt = nowIso;
+          staffId = existing.id;
+        } else {
+          staffId = `stf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          draft.teamStaff.unshift({
+            id: staffId,
+            workspaceOwnerId: access.workspaceOwnerId,
+            userId: targetUser.id,
+            staffRole,
+            title,
+            permissions,
+            active: true,
+            assignedPlatforms,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+        appendNotification(draft, {
+          userId: access.workspaceOwnerId,
+          category: 'staff_assignment',
+          severity: 'info',
+          title: 'Staff member updated',
+          message: `${targetUser.displayName} assigned as ${staffRole}.`,
+          targetTab: 'team',
+          targetId: staffId,
+          dedupeKey: `staff_add_${staffId}_${nowIso.slice(0, 16)}`,
+        });
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'staff.added',
+          resourceType: 'team_staff',
+          resourceId: staffId,
+          details: `Assigned ${targetUser.email} as ${staffRole}.`,
+        });
+      });
+      const updatedDb = await refreshDbFromD1();
+      const record = mapTeamStaffRecords(updatedDb, access.workspaceOwnerId).find(
+        (s) => s.id === staffId
+      );
+      return jsonResponse({ staff: record }, 201);
+    }
+
+    const smmStaffItemMatch = /^\/api\/smm\/staff\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && smmStaffItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!access.isOwnerOrAdmin) {
+        return jsonResponse({ error: 'Only workspace owners or admins can edit staff.' }, 403);
+      }
+      const staffId = smmStaffItemMatch[1];
+      const body = await readJsonBody(request);
+      let found = false;
+      await saveDb((draft) => {
+        const target = (draft.teamStaff ?? []).find(
+          (s) => s.id === staffId && s.workspaceOwnerId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        found = true;
+        if (
+          typeof body.staffRole === 'string' &&
+          VALID_STAFF_ROLES.includes(body.staffRole as StaffRole)
+        ) {
+          target.staffRole = body.staffRole as StaffRole;
+        }
+        if (body.title !== undefined) {
+          target.title =
+            typeof body.title === 'string' && body.title.trim()
+              ? body.title.trim().slice(0, 80)
+              : null;
+        }
+        if (Array.isArray(body.permissions)) {
+          target.permissions = body.permissions.filter((p): p is StaffPermissionKey =>
+            ALL_STAFF_PERMISSIONS.includes(p as StaffPermissionKey)
+          );
+        }
+        if (Array.isArray(body.assignedPlatforms)) {
+          target.assignedPlatforms = body.assignedPlatforms.filter((p): p is SmmPlatformId =>
+            VALID_SMM_PLATFORMS.includes(p as SmmPlatformId)
+          );
+        }
+        if (typeof body.active === 'boolean') {
+          target.active = body.active;
+        }
+        target.updatedAt = new Date().toISOString();
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'staff.updated',
+          resourceType: 'team_staff',
+          resourceId: target.id,
+          details: `Updated staff role (${target.staffRole}) and permissions.`,
+        });
+      });
+      if (!found) return jsonResponse({ error: 'Staff member not found.' }, 404);
+      const updatedDb = await refreshDbFromD1();
+      const record = mapTeamStaffRecords(updatedDb, access.workspaceOwnerId).find(
+        (s) => s.id === staffId
+      );
+      return jsonResponse({ staff: record });
+    }
+
+    if (method === 'DELETE' && smmStaffItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!access.isOwnerOrAdmin) {
+        return jsonResponse({ error: 'Only workspace owners or admins can remove staff.' }, 403);
+      }
+      const staffId = smmStaffItemMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const target = (draft.teamStaff ?? []).find(
+          (s) => s.id === staffId && s.workspaceOwnerId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        draft.teamStaff = (draft.teamStaff ?? []).filter((s) => s.id !== staffId);
+        removed = true;
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'staff.removed',
+          resourceType: 'team_staff',
+          resourceId: staffId,
+          details: `Removed staff assignment for user ${target.userId}.`,
+        });
+      });
+      if (!removed) return jsonResponse({ error: 'Staff member not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/staff-performance') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      return jsonResponse({
+        performance: buildStaffPerformance(db, access.workspaceOwnerId),
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/tasks') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      const tasks = (db.teamTasks ?? [])
+        .filter((t) => t.userId === access.workspaceOwnerId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return jsonResponse({ tasks });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/tasks') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      const body = await readJsonBody(request);
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 140) : '';
+      if (!title) return jsonResponse({ error: 'Task title is required.' }, 400);
+      const taskType: TeamTaskType = VALID_TASK_TYPES.includes(body.taskType as TeamTaskType)
+        ? (body.taskType as TeamTaskType)
+        : 'general';
+      const priority: InboxPriority =
+        body.priority === 'low' ||
+        body.priority === 'high' ||
+        body.priority === 'urgent'
+          ? body.priority
+          : 'normal';
+      const nowIso = new Date().toISOString();
+      const task: TeamTaskRecord = {
+        id: `tsk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        userId: access.workspaceOwnerId,
+        title,
+        description:
+          typeof body.description === 'string' && body.description.trim()
+            ? body.description.trim().slice(0, 1000)
+            : null,
+        taskType,
+        targetType: typeof body.targetType === 'string' ? body.targetType.slice(0, 40) : null,
+        targetId: typeof body.targetId === 'string' ? body.targetId.slice(0, 80) : null,
+        assignedToUserId:
+          typeof body.assignedToUserId === 'string' && body.assignedToUserId.trim()
+            ? body.assignedToUserId.trim()
+            : null,
+        assignedToName:
+          typeof body.assignedToName === 'string' && body.assignedToName.trim()
+            ? body.assignedToName.trim().slice(0, 80)
+            : null,
+        priority,
+        status: 'open',
+        dueAt: typeof body.dueAt === 'string' && body.dueAt.trim() ? body.dueAt.trim() : null,
+        approvalStatus: taskType === 'post_approval' ? 'pending' : null,
+        notes: [],
+        createdByUserId: access.actorUserId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await saveDb((draft) => {
+        draft.teamTasks ??= [];
+        draft.teamTasks.unshift(task);
+        if (task.assignedToName) {
+          appendNotification(draft, {
+            userId: access.workspaceOwnerId,
+            category: 'staff_assignment',
+            severity: task.priority === 'urgent' ? 'warning' : 'info',
+            title: `Task assigned to ${task.assignedToName}`,
+            message: task.title,
+            targetTab: 'team',
+            targetId: task.id,
+            dedupeKey: `task_assign_${task.id}`,
+          });
+        }
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'task.created',
+          resourceType: 'team_task',
+          resourceId: task.id,
+          details: `Created task "${task.title}".`,
+        });
+      });
+      return jsonResponse({ task }, 201);
+    }
+
+    const smmTaskItemMatch = /^\/api\/smm\/tasks\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && smmTaskItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      const taskId = smmTaskItemMatch[1];
+      const body = await readJsonBody(request);
+      if (
+        (body.approvalStatus === 'approved' || body.approvalStatus === 'rejected') &&
+        !hasPermission(access, 'approve_posts')
+      ) {
+        return jsonResponse({ error: 'You do not have permission to approve posts.' }, 403);
+      }
+      let updated: TeamTaskRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.teamTasks ?? []).find(
+          (t) => t.id === taskId && t.userId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        if (typeof body.status === 'string' && VALID_TASK_STATUSES.includes(body.status as TeamTaskStatus)) {
+          target.status = body.status as TeamTaskStatus;
+        }
+        if (
+          body.priority === 'low' ||
+          body.priority === 'normal' ||
+          body.priority === 'high' ||
+          body.priority === 'urgent'
+        ) {
+          target.priority = body.priority;
+        }
+        if (body.assignedToUserId !== undefined) {
+          target.assignedToUserId =
+            typeof body.assignedToUserId === 'string' && body.assignedToUserId.trim()
+              ? body.assignedToUserId.trim()
+              : null;
+        }
+        if (body.assignedToName !== undefined) {
+          target.assignedToName =
+            typeof body.assignedToName === 'string' && body.assignedToName.trim()
+              ? body.assignedToName.trim().slice(0, 80)
+              : null;
+        }
+        if (
+          body.approvalStatus === 'pending' ||
+          body.approvalStatus === 'approved' ||
+          body.approvalStatus === 'rejected'
+        ) {
+          target.approvalStatus = body.approvalStatus;
+          if (body.approvalStatus === 'approved') target.status = 'done';
+        }
+        if (typeof body.noteText === 'string' && body.noteText.trim()) {
+          target.notes = [
+            ...(target.notes ?? []),
+            {
+              id: `tn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              text: body.noteText.trim().slice(0, 800),
+              author: access.actorName,
+              createdAt: new Date().toISOString(),
+            },
+          ];
+        }
+        target.updatedAt = new Date().toISOString();
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'task.updated',
+          resourceType: 'team_task',
+          resourceId: target.id,
+          details: `Updated task "${target.title}" (status: ${target.status}${target.approvalStatus ? `, approval: ${target.approvalStatus}` : ''}).`,
+        });
+        updated = target;
+      });
+      if (!updated) return jsonResponse({ error: 'Task not found.' }, 404);
+      return jsonResponse({ task: updated });
+    }
+
+    if (method === 'DELETE' && smmTaskItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      const taskId = smmTaskItemMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.teamTasks ?? []).length;
+        draft.teamTasks = (draft.teamTasks ?? []).filter(
+          (t) => !(t.id === taskId && t.userId === access.workspaceOwnerId)
+        );
+        removed = draft.teamTasks.length < before;
+      });
+      if (!removed) return jsonResponse({ error: 'Task not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    // --- PART 11: Analytics & Reports (Real Data Only) ---
+    if (method === 'GET' && pathname === '/api/smm/analytics') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      if (!hasPermission(access, 'view_analytics')) {
+        return jsonResponse({ error: 'You do not have permission to view analytics.' }, 403);
+      }
+      const rangeRaw = url.searchParams.get('range') || 'weekly';
+      const range: AnalyticsRange =
+        rangeRaw === 'daily' ||
+        rangeRaw === 'weekly' ||
+        rangeRaw === 'monthly' ||
+        rangeRaw === 'custom'
+          ? rangeRaw
+          : 'weekly';
+      const report = buildAnalyticsReport(
+        db,
+        access.workspaceOwnerId,
+        range,
+        url.searchParams.get('from'),
+        url.searchParams.get('to')
+      );
+      return jsonResponse({ report });
+    }
+
+    // --- PART 12: AI Assistant (Drafts Only — gemini-helium via Interactions API) ---
+    if (method === 'POST' && pathname === '/api/smm/ai/assist') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      if (!hasPermission(access, 'use_ai_assistant')) {
+        return jsonResponse({ error: 'You do not have permission to use AI Assistant.' }, 403);
+      }
+      const body = await readJsonBody(request);
+      const task = typeof body.task === 'string' ? (body.task.trim() as SmmAiTaskType) : 'caption';
+      if (!SMM_AI_TASKS.includes(task)) {
+        return jsonResponse({ error: 'Invalid AI assistant task.' }, 400);
+      }
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      if (!prompt && task !== 'performance_insights') {
+        return jsonResponse({ error: 'Prompt or input text is required.' }, 400);
+      }
+      let realMetricsJson: string | undefined;
+      if (task === 'performance_insights') {
+        const report = buildAnalyticsReport(db, access.workspaceOwnerId, 'monthly');
+        realMetricsJson = JSON.stringify({
+          socialMetrics: report.socialMetrics,
+          messagingMetrics: report.messagingMetrics,
+          publishingMetrics: report.publishingMetrics,
+          crmMetrics: report.crmMetrics,
+        });
+      }
+      try {
+        const result = await runSmmAiAssist(db, access.workspaceOwnerId, {
+          task,
+          prompt: prompt || 'Summarize real workspace performance insights and next priorities.',
+          platform: typeof body.platform === 'string' ? body.platform.slice(0, 40) : undefined,
+          tone: typeof body.tone === 'string' ? body.tone.slice(0, 40) : undefined,
+          targetLanguage:
+            typeof body.targetLanguage === 'string' ? body.targetLanguage.slice(0, 40) : undefined,
+          context: typeof body.context === 'string' ? body.context.slice(0, 3000) : undefined,
+          realMetricsJson,
+        });
+        return jsonResponse({ result });
+      } catch (err) {
+        const statusCode =
+          typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'AI request failed.' },
+          statusCode
+        );
+      }
+    }
+
+    // --- PART 13: Automation & Workflow ---
+    const VALID_TRIGGERS: WorkflowTriggerType[] = [
+      'new_message',
+      'new_comment',
+      'unreplied_message',
+      'unreplied_comment',
+      'failed_post',
+      'token_expiring',
+      'customer_followup_due',
+      'keyword_detected',
+      'negative_comment',
+      'order_inquiry',
+    ];
+    const VALID_ACTIONS: WorkflowActionType[] = [
+      'notify_only',
+      'assign_staff',
+      'tag_customer',
+      'create_task',
+      'high_priority_alert',
+    ];
+
+    if (method === 'GET' && pathname === '/api/smm/workflows') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      const workflows = (db.automationWorkflows ?? []).filter(
+        (w) => w.userId === access.workspaceOwnerId
+      );
+      const runs = (db.automationRuns ?? [])
+        .filter((r) => r.userId === access.workspaceOwnerId)
+        .slice(0, 100);
+      return jsonResponse({ workflows, runs });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/workflows') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_workflows')) {
+        return jsonResponse({ error: 'You do not have permission to manage workflows.' }, 403);
+      }
+      const body = await readJsonBody(request);
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
+      const triggerType = body.triggerType as WorkflowTriggerType;
+      const actionType = body.actionType as WorkflowActionType;
+      if (!name || !VALID_TRIGGERS.includes(triggerType) || !VALID_ACTIONS.includes(actionType)) {
+        return jsonResponse({ error: 'Valid workflow name, trigger, and action are required.' }, 400);
+      }
+      const rawConditions =
+        body.conditions && typeof body.conditions === 'object'
+          ? (body.conditions as Record<string, unknown>)
+          : {};
+      const rawActionConfig =
+        body.actionConfig && typeof body.actionConfig === 'object'
+          ? (body.actionConfig as Record<string, unknown>)
+          : {};
+      const nowIso = new Date().toISOString();
+      const workflow: AutomationWorkflowRecord = {
+        id: `wf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        userId: access.workspaceOwnerId,
+        name,
+        description:
+          typeof body.description === 'string' && body.description.trim()
+            ? body.description.trim().slice(0, 300)
+            : null,
+        triggerType,
+        conditions: {
+          keywords: Array.isArray(rawConditions.keywords)
+            ? rawConditions.keywords.map((k: unknown) => String(k).trim()).filter(Boolean).slice(0, 20)
+            : [],
+          platforms: Array.isArray(rawConditions.platforms)
+            ? rawConditions.platforms.map((p: unknown) => String(p).trim()).filter(Boolean).slice(0, 10)
+            : [],
+          thresholdMinutes:
+            typeof rawConditions.thresholdMinutes === 'number'
+              ? Math.max(5, Math.min(10080, Math.round(rawConditions.thresholdMinutes)))
+              : undefined,
+        },
+        actionType,
+        actionConfig: {
+          assignToUserId:
+            typeof rawActionConfig.assignToUserId === 'string'
+              ? rawActionConfig.assignToUserId
+              : null,
+          assignToName:
+            typeof rawActionConfig.assignToName === 'string'
+              ? rawActionConfig.assignToName.slice(0, 80)
+              : null,
+          tag:
+            typeof rawActionConfig.tag === 'string'
+              ? rawActionConfig.tag.slice(0, 40)
+              : null,
+          notifySeverity:
+            rawActionConfig.notifySeverity === 'critical' ||
+            rawActionConfig.notifySeverity === 'warning' ||
+            rawActionConfig.notifySeverity === 'info'
+              ? rawActionConfig.notifySeverity
+              : 'warning',
+          taskTitleTemplate:
+            typeof rawActionConfig.taskTitleTemplate === 'string'
+              ? rawActionConfig.taskTitleTemplate.slice(0, 120)
+              : null,
+        },
+        enabled: body.enabled !== false,
+        runCount: 0,
+        lastTriggeredAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await saveDb((draft) => {
+        draft.automationWorkflows ??= [];
+        draft.automationWorkflows.unshift(workflow);
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'workflow.created',
+          resourceType: 'automation_workflow',
+          resourceId: workflow.id,
+          details: `Created workflow "${workflow.name}" (${triggerType} -> ${actionType}).`,
+        });
+      });
+      return jsonResponse({ workflow }, 201);
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/workflows/evaluate') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_workflows')) {
+        return jsonResponse({ error: 'You do not have permission to run workflows.' }, 403);
+      }
+      const outcome = await runWorkflowReminderSweep(access.workspaceOwnerId);
+      return jsonResponse({ ok: true, ...outcome });
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/workflows/runs') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      const runs = (db.automationRuns ?? [])
+        .filter((r) => r.userId === access.workspaceOwnerId)
+        .slice(0, 150);
+      return jsonResponse({ runs });
+    }
+
+    const smmWorkflowItemMatch = /^\/api\/smm\/workflows\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && smmWorkflowItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_workflows')) {
+        return jsonResponse({ error: 'You do not have permission to edit workflows.' }, 403);
+      }
+      const wfId = smmWorkflowItemMatch[1];
+      const body = await readJsonBody(request);
+      let updated: AutomationWorkflowRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.automationWorkflows ?? []).find(
+          (w) => w.id === wfId && w.userId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        if (typeof body.name === 'string' && body.name.trim()) {
+          target.name = body.name.trim().slice(0, 100);
+        }
+        if (body.description !== undefined) {
+          target.description =
+            typeof body.description === 'string' && body.description.trim()
+              ? body.description.trim().slice(0, 300)
+              : null;
+        }
+        if (typeof body.enabled === 'boolean') target.enabled = body.enabled;
+        if (body.conditions && typeof body.conditions === 'object') {
+          target.conditions = { ...target.conditions, ...body.conditions };
+        }
+        if (body.actionConfig && typeof body.actionConfig === 'object') {
+          target.actionConfig = { ...target.actionConfig, ...body.actionConfig };
+        }
+        target.updatedAt = new Date().toISOString();
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'workflow.updated',
+          resourceType: 'automation_workflow',
+          resourceId: target.id,
+          details: `Updated workflow "${target.name}" (enabled: ${target.enabled}).`,
+        });
+        updated = target;
+      });
+      if (!updated) return jsonResponse({ error: 'Workflow not found.' }, 404);
+      return jsonResponse({ workflow: updated });
+    }
+
+    if (method === 'DELETE' && smmWorkflowItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_workflows')) {
+        return jsonResponse({ error: 'You do not have permission to delete workflows.' }, 403);
+      }
+      const wfId = smmWorkflowItemMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.automationWorkflows ?? []).length;
+        draft.automationWorkflows = (draft.automationWorkflows ?? []).filter(
+          (w) => !(w.id === wfId && w.userId === access.workspaceOwnerId)
+        );
+        removed = draft.automationWorkflows.length < before;
+      });
+      if (!removed) return jsonResponse({ error: 'Workflow not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    // --- PART 14: Notification Center ---
+    if (method === 'GET' && pathname === '/api/smm/notifications') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      const list = (db.notifications ?? [])
+        .filter((n) => n.userId === access.workspaceOwnerId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 200);
+      const unreadCount = list.filter((n) => !n.isRead).length;
+      return jsonResponse({ notifications: list, unreadCount });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/notifications/read-all') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      await saveDb((draft) => {
+        for (const n of draft.notifications ?? []) {
+          if (n.userId === access.workspaceOwnerId) n.isRead = true;
+        }
+      });
+      return jsonResponse({ ok: true });
+    }
+
+    const notificationReadMatch = /^\/api\/smm\/notifications\/([a-zA-Z0-9_-]{3,80})\/read$/.exec(
+      pathname
+    );
+    if (method === 'PATCH' && notificationReadMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      const id = notificationReadMatch[1];
+      await saveDb((draft) => {
+        const target = (draft.notifications ?? []).find(
+          (n) => n.id === id && n.userId === access.workspaceOwnerId
+        );
+        if (target) target.isRead = true;
+      });
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/notification-preferences') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      return jsonResponse({
+        preferences: getNotificationPreferencesForUser(db, access.workspaceOwnerId),
+      });
+    }
+
+    if (method === 'PUT' && pathname === '/api/smm/notification-preferences') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      const body = await readJsonBody(request);
+      const defaults = createDefaultNotificationPreferences();
+      const nextPrefs: NotificationPreferences = { ...defaults };
+      for (const key of Object.keys(defaults) as Array<keyof NotificationPreferences>) {
+        if (typeof body[key] === 'boolean') nextPrefs[key] = body[key];
+      }
+      await saveDb((draft) => {
+        draft.notificationPreferences ??= [];
+        const existing = draft.notificationPreferences.find(
+          (p) => p.userId === access.workspaceOwnerId
+        );
+        const nowIso = new Date().toISOString();
+        if (existing) {
+          existing.prefs = nextPrefs;
+          existing.updatedAt = nowIso;
+        } else {
+          draft.notificationPreferences.push({
+            userId: access.workspaceOwnerId,
+            prefs: nextPrefs,
+            updatedAt: nowIso,
+          });
+        }
+      });
+      return jsonResponse({ preferences: nextPrefs });
+    }
+
+    // --- PART 15: Campaigns & Marketing ---
+    const VALID_CAMPAIGN_STATUSES: CampaignStatus[] = [
+      'draft',
+      'active',
+      'paused',
+      'completed',
+      'archived',
+    ];
+
+    if (method === 'GET' && pathname === '/api/smm/campaigns') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      const campaigns = (db.campaigns ?? []).filter((c) => c.userId === access.workspaceOwnerId);
+      const performance = campaigns.map((c) =>
+        buildCampaignPerformance(db, access.workspaceOwnerId, c)
+      );
+      return jsonResponse({ campaigns, performance });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/campaigns') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_campaigns')) {
+        return jsonResponse({ error: 'You do not have permission to create campaigns.' }, 403);
+      }
+      const body = await readJsonBody(request);
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
+      if (!name) return jsonResponse({ error: 'Campaign name is required.' }, 400);
+      const nowIso = new Date().toISOString();
+      const campaign: CampaignRecord = {
+        id: `cmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        userId: access.workspaceOwnerId,
+        name,
+        description:
+          typeof body.description === 'string' && body.description.trim()
+            ? body.description.trim().slice(0, 1000)
+            : null,
+        status: VALID_CAMPAIGN_STATUSES.includes(body.status as CampaignStatus)
+          ? (body.status as CampaignStatus)
+          : 'draft',
+        startDate: typeof body.startDate === 'string' && body.startDate.trim() ? body.startDate.trim() : null,
+        endDate: typeof body.endDate === 'string' && body.endDate.trim() ? body.endDate.trim() : null,
+        platforms: Array.isArray(body.platforms)
+          ? body.platforms.filter((p): p is SmmPlatformId =>
+              VALID_SMM_PLATFORMS.includes(p as SmmPlatformId)
+            )
+          : [],
+        postIds: Array.isArray(body.postIds)
+          ? body.postIds.map((id: unknown) => String(id).trim()).filter(Boolean).slice(0, 100)
+          : [],
+        hashtags: Array.isArray(body.hashtags)
+          ? body.hashtags
+              .map((h: unknown) => String(h).trim().replace(/^#+/, ''))
+              .filter(Boolean)
+              .map((h: string) => `#${h}`)
+              .slice(0, 40)
+          : [],
+        trackingLinks: [],
+        clicksCount: 0,
+        conversionsCount: 0,
+        notes: typeof body.notes === 'string' ? body.notes.trim().slice(0, 1000) : null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await saveDb((draft) => {
+        draft.campaigns ??= [];
+        draft.campaigns.unshift(campaign);
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'campaign.created',
+          resourceType: 'campaign',
+          resourceId: campaign.id,
+          details: `Created campaign "${campaign.name}".`,
+        });
+      });
+      return jsonResponse({ campaign }, 201);
+    }
+
+    const campaignLinkMatch = /^\/api\/smm\/campaigns\/([a-zA-Z0-9_-]{3,80})\/links$/.exec(
+      pathname
+    );
+    if (method === 'POST' && campaignLinkMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_campaigns')) {
+        return jsonResponse({ error: 'You do not have permission to edit campaigns.' }, 403);
+      }
+      const campaignId = campaignLinkMatch[1];
+      const body = await readJsonBody(request);
+      let fullUrl: string;
+      try {
+        fullUrl = buildSafeUtmUrl(String(body.baseUrl || ''), {
+          utmSource: String(body.utmSource || ''),
+          utmMedium: String(body.utmMedium || 'social'),
+          utmCampaign: String(body.utmCampaign || 'campaign'),
+          utmContent: typeof body.utmContent === 'string' ? body.utmContent : undefined,
+          utmTerm: typeof body.utmTerm === 'string' ? body.utmTerm : undefined,
+        });
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Invalid tracking URL.' },
+          400
+        );
+      }
+      const link: CampaignTrackingLink = {
+        id: `lnk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        label: String(body.label || body.utmSource || 'UTM Link').trim().slice(0, 80),
+        baseUrl: String(body.baseUrl || '').trim(),
+        utmSource: String(body.utmSource || '').trim().slice(0, 80),
+        utmMedium: String(body.utmMedium || 'social').trim().slice(0, 80),
+        utmCampaign: String(body.utmCampaign || 'campaign').trim().slice(0, 80),
+        utmContent: typeof body.utmContent === 'string' ? body.utmContent.trim().slice(0, 80) : undefined,
+        utmTerm: typeof body.utmTerm === 'string' ? body.utmTerm.trim().slice(0, 80) : undefined,
+        fullUrl,
+        clicks: 0,
+        createdAt: new Date().toISOString(),
+      };
+      let updated: CampaignRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.campaigns ?? []).find(
+          (c) => c.id === campaignId && c.userId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        target.trackingLinks = [...(target.trackingLinks ?? []), link];
+        target.updatedAt = new Date().toISOString();
+        updated = target;
+      });
+      if (!updated) return jsonResponse({ error: 'Campaign not found.' }, 404);
+      return jsonResponse({ campaign: updated, link }, 201);
+    }
+
+    const campaignClickMatch = /^\/api\/smm\/campaigns\/([a-zA-Z0-9_-]{3,80})\/track-click$/.exec(
+      pathname
+    );
+    if (method === 'POST' && campaignClickMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      const campaignId = campaignClickMatch[1];
+      const body = await readJsonBody(request);
+      const linkId = typeof body.linkId === 'string' ? body.linkId : '';
+      const conversion = Boolean(body.conversion);
+      let updated: CampaignRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.campaigns ?? []).find(
+          (c) => c.id === campaignId && c.userId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        if (conversion) {
+          target.conversionsCount = (target.conversionsCount || 0) + 1;
+        } else {
+          target.clicksCount = (target.clicksCount || 0) + 1;
+          const link = (target.trackingLinks ?? []).find((l) => l.id === linkId);
+          if (link) link.clicks = (link.clicks || 0) + 1;
+        }
+        target.updatedAt = new Date().toISOString();
+        updated = target;
+      });
+      if (!updated) return jsonResponse({ error: 'Campaign not found.' }, 404);
+      return jsonResponse({ campaign: updated });
+    }
+
+    const smmCampaignItemMatch = /^\/api\/smm\/campaigns\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && smmCampaignItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_campaigns')) {
+        return jsonResponse({ error: 'You do not have permission to edit campaigns.' }, 403);
+      }
+      const campaignId = smmCampaignItemMatch[1];
+      const body = await readJsonBody(request);
+      let updated: CampaignRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.campaigns ?? []).find(
+          (c) => c.id === campaignId && c.userId === access.workspaceOwnerId
+        );
+        if (!target) return;
+        if (typeof body.name === 'string' && body.name.trim()) {
+          target.name = body.name.trim().slice(0, 120);
+        }
+        if (body.description !== undefined) {
+          target.description =
+            typeof body.description === 'string' && body.description.trim()
+              ? body.description.trim().slice(0, 1000)
+              : null;
+        }
+        if (
+          typeof body.status === 'string' &&
+          VALID_CAMPAIGN_STATUSES.includes(body.status as CampaignStatus)
+        ) {
+          target.status = body.status as CampaignStatus;
+        }
+        if (body.startDate !== undefined) {
+          target.startDate =
+            typeof body.startDate === 'string' && body.startDate.trim()
+              ? body.startDate.trim()
+              : null;
+        }
+        if (body.endDate !== undefined) {
+          target.endDate =
+            typeof body.endDate === 'string' && body.endDate.trim()
+              ? body.endDate.trim()
+              : null;
+        }
+        if (Array.isArray(body.platforms)) {
+          target.platforms = body.platforms.filter((p): p is SmmPlatformId =>
+            VALID_SMM_PLATFORMS.includes(p as SmmPlatformId)
+          );
+        }
+        if (Array.isArray(body.postIds)) {
+          target.postIds = body.postIds.map((id: unknown) => String(id).trim()).filter(Boolean);
+        }
+        if (Array.isArray(body.hashtags)) {
+          target.hashtags = body.hashtags
+            .map((h: unknown) => String(h).trim().replace(/^#+/, ''))
+            .filter(Boolean)
+            .map((h: string) => `#${h}`);
+        }
+        if (typeof body.notes === 'string') target.notes = body.notes.trim().slice(0, 1000);
+        target.updatedAt = new Date().toISOString();
+        updated = target;
+      });
+      if (!updated) return jsonResponse({ error: 'Campaign not found.' }, 404);
+      return jsonResponse({ campaign: updated });
+    }
+
+    if (method === 'DELETE' && smmCampaignItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_campaigns')) {
+        return jsonResponse({ error: 'You do not have permission to delete campaigns.' }, 403);
+      }
+      const campaignId = smmCampaignItemMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.campaigns ?? []).length;
+        draft.campaigns = (draft.campaigns ?? []).filter(
+          (c) => !(c.id === campaignId && c.userId === access.workspaceOwnerId)
+        );
+        removed = draft.campaigns.length < before;
+      });
+      if (!removed) return jsonResponse({ error: 'Campaign not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    // --- PART 16: Security & System Settings ---
+    if (method === 'GET' && pathname === '/api/smm/settings/overview') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      const dbStatus = getDatabaseStatus();
+      const ownerLogs = db.logs.filter((l) => l.userId === access.workspaceOwnerId);
+      const failedPosts = (db.customPosts ?? []).filter(
+        (p) => p.userId === access.workspaceOwnerId && p.status === 'failed'
+      );
+      const canReadAudit = access.isOwnerOrAdmin || hasPermission(access, 'view_audit_logs');
+      const auditLogs = canReadAudit
+        ? (db.auditLogs ?? [])
+            .filter((a) => a.userId === access.workspaceOwnerId)
+            .slice(0, 200)
+        : [];
+      return jsonResponse({
+        overview: {
+          database: dbStatus,
+          apiConfig: {
+            geminiConfigured: getConfiguredGeminiKeys().length > 0,
+            googleOAuthConfigured: Boolean(
+              getEnv('GOOGLE_CLIENT_ID') && getEnv('GOOGLE_CLIENT_SECRET')
+            ),
+            metaAppSecretConfigured: Boolean(getEnv('META_APP_SECRET')),
+            metaVerifyTokenConfigured: Boolean(getEnv('META_WEBHOOK_VERIFY_TOKEN')),
+            resendConfigured: Boolean(getEnv('RESEND_API_KEY')),
+            cronSecretConfigured: Boolean(getEnv('CRON_SECRET')),
+            encryptionKeyEnv: Boolean(getEnv('ENCRYPTION_KEY')),
+            sessionSecretEnv: Boolean(getEnv('SESSION_SECRET')),
+          },
+          rateLimitEventsCount: ownerLogs.filter((l) => l.httpStatus === 429).length,
+          failedPostsCount: failedPosts.length,
+          errorLogsCount: ownerLogs.filter((l) => l.status === 'error').length,
+          webhookEventsCount: (db.webhookEvents ?? []).length,
+          retryablePostIds: failedPosts.slice(0, 25).map((p) => p.id),
+          settings: getWorkspaceSettingsForUser(db, access.workspaceOwnerId),
+          auditLogs,
+        },
+      });
+    }
+
+    if (method === 'PATCH' && pathname === '/api/smm/settings') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      const body = await readJsonBody(request);
+      const settings = getWorkspaceSettingsForUser(preDb, access.workspaceOwnerId);
+      const next = {
+        ...settings,
+        timezone:
+          typeof body.timezone === 'string' && isValidTimeZone(body.timezone)
+            ? body.timezone
+            : settings.timezone,
+        language: body.language === 'bn' || body.language === 'en' ? body.language : settings.language,
+        theme: body.theme === 'dark' || body.theme === 'light' ? body.theme : settings.theme,
+        dataRetentionDays:
+          typeof body.dataRetentionDays === 'number'
+            ? Math.max(30, Math.min(3650, Math.round(body.dataRetentionDays)))
+            : settings.dataRetentionDays,
+        savedFilters: Array.isArray(body.savedFilters)
+          ? (body.savedFilters as SavedFilterPreset[]).slice(0, 30)
+          : settings.savedFilters,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveDb((draft) => {
+        draft.workspaceSettings ??= [];
+        const idx = draft.workspaceSettings.findIndex(
+          (w) => w.userId === access.workspaceOwnerId
+        );
+        if (idx >= 0) draft.workspaceSettings[idx] = next;
+        else draft.workspaceSettings.push(next);
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'settings.updated',
+          resourceType: 'workspace_settings',
+          resourceId: access.workspaceOwnerId,
+          details: `Updated workspace settings (tz=${next.timezone}, lang=${next.language}, theme=${next.theme}, retention=${next.dataRetentionDays}d).`,
+        });
+      });
+      return jsonResponse({ settings: next });
+    }
+
+    const retryPostMatch = /^\/api\/smm\/settings\/retry-post\/([a-zA-Z0-9_-]{3,80})$/.exec(
+      pathname
+    );
+    if (method === 'POST' && retryPostMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const preDb = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(preDb, auth.user);
+      if (!hasPermission(access, 'manage_posts')) {
+        return jsonResponse({ error: 'You do not have permission to retry posts.' }, 403);
+      }
+      const postId = retryPostMatch[1];
+      const post = (preDb.customPosts ?? []).find(
+        (p) => p.id === postId && p.userId === access.workspaceOwnerId
+      );
+      if (!post) return jsonResponse({ error: 'Post not found.' }, 404);
+      const outcome = await dispatchCustomPost(post.id);
+      await saveDb((draft) => {
+        appendAuditLog(draft, {
+          userId: access.workspaceOwnerId,
+          actorUserId: access.actorUserId,
+          actorName: access.actorName,
+          actorRole: access.actorRole,
+          action: 'post.retried',
+          resourceType: 'custom_post',
+          resourceId: post.id,
+          details: `Retried failed post "${(post.title || post.caption).slice(0, 60)}".`,
+        });
+      });
+      return jsonResponse({ ok: true, post: outcome });
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/settings/backup') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      if (!access.isOwnerOrAdmin) {
+        return jsonResponse({ error: 'Only workspace owners or admins can export backups.' }, 403);
+      }
+      const snapshot = buildWorkspaceBackupSnapshot(db, access.workspaceOwnerId);
+      return new Response(JSON.stringify(snapshot, null, 2), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename="postpulse-smm-backup-${new Date().toISOString().slice(0, 10)}.json"`,
+          'Cache-Control': 'no-store',
+        },
+      });
     }
 
     return jsonResponse({ error: 'API endpoint not found.' }, 404);

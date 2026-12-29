@@ -335,3 +335,170 @@ CREATE TABLE IF NOT EXISTS crm_orders (
 
 CREATE INDEX IF NOT EXISTS idx_crm_orders_user_cust ON crm_orders (user_id, customer_id, created_at DESC);
 
+-- PART 09: Quick Reply Template extensions (safe metadata JSON column added via migration)
+-- category, is_favorite, variables_json stored cleanly in saved_replies via ALTER TABLE migration.
+
+-- PART 10: Team & Staff Management (reuses existing users table & auth — NO separate login system)
+CREATE TABLE IF NOT EXISTS team_staff (
+  id TEXT PRIMARY KEY,
+  workspace_owner_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  staff_role TEXT NOT NULL DEFAULT 'agent',
+  title TEXT,
+  permissions_json TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  assigned_platforms_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (workspace_owner_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_staff_owner_user ON team_staff (workspace_owner_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_team_staff_owner ON team_staff (workspace_owner_id, active);
+
+CREATE TABLE IF NOT EXISTS team_tasks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  task_type TEXT NOT NULL DEFAULT 'general',
+  target_type TEXT,
+  target_id TEXT,
+  assigned_to_user_id TEXT,
+  assigned_to_name TEXT,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  status TEXT NOT NULL DEFAULT 'open',
+  due_at TEXT,
+  approval_status TEXT,
+  notes_json TEXT NOT NULL,
+  created_by_user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_tasks_user_status ON team_tasks (user_id, status, created_at DESC);
+
+-- PART 13: Automation Workflows & Execution History
+CREATE TABLE IF NOT EXISTS automation_workflows (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT,
+  trigger_type TEXT NOT NULL,
+  conditions_json TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  action_config_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  last_triggered_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_workflows_user ON automation_workflows (user_id, enabled);
+
+CREATE TABLE IF NOT EXISTS automation_runs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  workflow_id TEXT NOT NULL,
+  workflow_name TEXT NOT NULL,
+  trigger_type TEXT NOT NULL,
+  event_ref_id TEXT,
+  status TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_runs_user_time ON automation_runs (user_id, created_at DESC);
+
+-- PART 14: Notification Center & Preferences
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'info',
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  target_tab TEXT,
+  target_id TEXT,
+  dedupe_key TEXT,
+  is_read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications (user_id, is_read, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_user_dedupe ON notifications (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  user_id TEXT PRIMARY KEY,
+  prefs_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- PART 15: Campaigns & Marketing (UTM Builder & Organic Tracking)
+CREATE TABLE IF NOT EXISTS campaigns (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  start_date TEXT,
+  end_date TEXT,
+  platforms_json TEXT NOT NULL,
+  post_ids_json TEXT NOT NULL,
+  hashtags_json TEXT NOT NULL,
+  tracking_links_json TEXT NOT NULL,
+  clicks_count INTEGER NOT NULL DEFAULT 0,
+  conversions_count INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_campaigns_user_status ON campaigns (user_id, status, created_at DESC);
+
+-- PART 16: Workspace Settings & Security Audit Logs (append-only for staff)
+CREATE TABLE IF NOT EXISTS workspace_settings (
+  user_id TEXT PRIMARY KEY,
+  timezone TEXT NOT NULL DEFAULT 'UTC',
+  language TEXT NOT NULL DEFAULT 'en',
+  theme TEXT NOT NULL DEFAULT 'light',
+  data_retention_days INTEGER NOT NULL DEFAULT 365,
+  saved_filters_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  actor_user_id TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  actor_role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  resource_type TEXT NOT NULL,
+  resource_id TEXT,
+  details TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user_time ON audit_logs (user_id, created_at DESC);
+
+-- PART 17: Webhook Duplicate Event Protection
+CREATE TABLE IF NOT EXISTS webhook_events (
+  id TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  event_key TEXT UNIQUE NOT NULL,
+  received_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_events_time ON webhook_events (received_at DESC);
+

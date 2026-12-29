@@ -1,17 +1,23 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Bell,
   BookOpen,
   CalendarClock,
+  Globe,
   History,
+  Keyboard,
   Layers,
   Link2,
   LogOut,
   Menu,
+  Moon,
   Newspaper,
   Play,
+  Search,
   Shield,
   Sparkles,
+  Sun,
   UserCog,
   X,
 } from 'lucide-react';
@@ -26,6 +32,12 @@ import { LandingView } from './components/LandingView';
 import { ResearchStudio } from './components/ResearchStudio';
 import { SchedulesView } from './components/SchedulesView';
 import { SMM_TABS, SmmPlatformView, type SmmTabId } from './components/SmmPlatformView';
+import {
+  CommandPaletteModal,
+  KeyboardShortcutsModal,
+  ToastProvider,
+  type CommandPaletteItem,
+} from './components/UiFeedback';
 import { api, ApiError } from './lib/api';
 import {
   ALL_PLATFORMS,
@@ -355,17 +367,26 @@ function loadPersistedSmmTab(): SmmTabId {
     if (rawSection === 'inbox') return 'inbox';
     if (rawSection === 'custom-posts') return 'custom-posts';
     const rawTab = window.localStorage.getItem(SMM_TAB_STORAGE_KEY);
-    if (
-      rawTab === 'dashboard' ||
-      rawTab === 'accounts' ||
-      rawTab === 'inbox' ||
-      rawTab === 'custom-posts' ||
-      rawTab === 'calendar' ||
-      rawTab === 'media' ||
-      rawTab === 'comments' ||
-      rawTab === 'crm'
-    ) {
-      return rawTab;
+    const validTabs: SmmTabId[] = [
+      'dashboard',
+      'accounts',
+      'inbox',
+      'custom-posts',
+      'calendar',
+      'media',
+      'comments',
+      'crm',
+      'quick-replies',
+      'team',
+      'analytics',
+      'ai-assistant',
+      'workflows',
+      'notifications',
+      'campaigns',
+      'settings',
+    ];
+    if (rawTab && validTabs.includes(rawTab as SmmTabId)) {
+      return rawTab as SmmTabId;
     }
     return 'dashboard';
   } catch {
@@ -416,10 +437,118 @@ export default function App() {
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [userGeminiKey, setUserGeminiKey] = useState<UserGeminiKeyStatus | null>(null);
   const [inboxUnreadCount, setInboxUnreadCount] = useState(0);
+  const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return window.localStorage.getItem('postpulse_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const [language, setLanguage] = useState<'en' | 'bn'>(() => {
+    try {
+      return window.localStorage.getItem('postpulse_lang') === 'bn' ? 'bn' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [activePost, setActivePost] = useState<PostRecord | null>(null);
   const [cronBusy, setCronBusy] = useState(false);
   const [cronNotice, setCronNotice] = useState<string | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem('postpulse_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('postpulse_lang', language);
+    } catch {
+      // ignore storage errors
+    }
+  }, [language]);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    api
+      .getSmmNotifications(token)
+      .then((res) => {
+        if (!cancelled) setNotificationUnreadCount(res.unreadCount);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [token, section, smmTab]);
+
+  useEffect(() => {
+    let gPrefix = false;
+    let gTimer: number | null = null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        return;
+      }
+      if (isTyping) return;
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === 'g') {
+        gPrefix = true;
+        if (gTimer) window.clearTimeout(gTimer);
+        gTimer = window.setTimeout(() => {
+          gPrefix = false;
+        }, 900);
+        return;
+      }
+      if (gPrefix) {
+        gPrefix = false;
+        if (k === 'd') {
+          setPlatform('smm');
+          setSection('smm');
+          setSmmTab('dashboard');
+        } else if (k === 'i') {
+          setPlatform('smm');
+          setSection('smm');
+          setSmmTab('inbox');
+        } else if (k === 'a') {
+          setPlatform('smm');
+          setSection('smm');
+          setSmmTab('analytics');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (gTimer) window.clearTimeout(gTimer);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -949,6 +1078,7 @@ export default function App() {
   };
 
   return (
+    <ToastProvider>
     <div className="min-h-screen bg-[#F6F8FB] text-slate-900 flex overflow-x-hidden">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
@@ -1087,6 +1217,15 @@ export default function App() {
                           }`}
                         >
                           {inboxUnreadCount}
+                        </span>
+                      )}
+                      {item.id === 'notifications' && notificationUnreadCount > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums ${
+                            isActive ? 'bg-white text-blue-600' : 'bg-rose-600 text-white'
+                          }`}
+                        >
+                          {notificationUnreadCount}
                         </span>
                       )}
                     </button>
@@ -1265,9 +1404,66 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+          <div className="no-print flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              title="Quick Search (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Search</span>
+              <kbd className="hidden md:inline rounded border border-slate-200 bg-white px-1 text-[10px]">
+                ⌘K
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPlatform('smm');
+                setSection('smm');
+                setSmmTab('notifications');
+              }}
+              className="relative rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+              title="Notifications"
+              aria-label="Open notifications"
+            >
+              <Bell className="w-4 h-4" />
+              {notificationUnreadCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                  {notificationUnreadCount > 99 ? '99+' : notificationUnreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setLanguage((prev) => (prev === 'en' ? 'bn' : 'en'))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+              title="Toggle language (EN / BN)"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>{language === 'en' ? 'EN' : 'বাংলা'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+              className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+              title="Toggle dark/light theme"
+              aria-label="Toggle theme"
+            >
+              {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              className="hidden md:inline-flex rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+              title="Keyboard Shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+            >
+              <Keyboard className="w-4 h-4" />
+            </button>
             {platform === 'blog' && cronNotice && (
-              <span className="hidden md:inline text-xs text-slate-600 max-w-xs truncate">{cronNotice}</span>
+              <span className="hidden xl:inline text-xs text-slate-600 max-w-xs truncate">{cronNotice}</span>
             )}
             {platform === 'blog' && section !== 'admin' && section !== 'architecture' && (
               <button
@@ -1277,7 +1473,7 @@ export default function App() {
                 className="px-3 sm:px-4 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>{cronBusy ? 'Checking...' : 'Check Due Cron'}</span>
+                <span className="hidden sm:inline">{cronBusy ? 'Checking...' : 'Check Due Cron'}</span>
               </button>
             )}
           </div>
@@ -1351,8 +1547,14 @@ export default function App() {
               connections={connections}
               activeTab={smmTab}
               inboxUnreadCount={inboxUnreadCount}
+              notificationUnreadCount={notificationUnreadCount}
+              theme={theme}
+              language={language}
               onTabChange={setSmmTab}
               onUnreadCountChange={setInboxUnreadCount}
+              onNotificationUnreadChange={setNotificationUnreadCount}
+              onThemeChange={setTheme}
+              onLanguageChange={setLanguage}
               onGoToConnections={() => {
                 setPlatform('blog');
                 setLastBlogSection('connections');
@@ -1415,6 +1617,54 @@ export default function App() {
         onClose={() => setAccountModalOpen(false)}
         onUserUpdated={handleAccountUpdated}
       />
+
+      <CommandPaletteModal
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        items={[
+          ...SMM_TABS.map<CommandPaletteItem>((t) => ({
+            id: `smm-${t.id}`,
+            label: t.label,
+            section: 'SMM Platform',
+            keywords: t.description,
+            onSelect: () => {
+              setPlatform('smm');
+              setSection('smm');
+              setSmmTab(t.id);
+            },
+          })),
+          ...BLOG_NAV_ITEMS.map<CommandPaletteItem>((b) => ({
+            id: `blog-${b.id}`,
+            label: b.label,
+            section: 'Blog & Auto-Post',
+            onSelect: () => {
+              setPlatform('blog');
+              setLastBlogSection(b.id);
+              setSection(b.id);
+            },
+          })),
+          {
+            id: 'action-theme',
+            label: theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode',
+            section: 'Preferences',
+            keywords: 'theme dark light mode',
+            onSelect: () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light')),
+          },
+          {
+            id: 'action-lang',
+            label: language === 'en' ? 'Switch Language to বাংলা' : 'Switch Language to English',
+            section: 'Preferences',
+            keywords: 'language bangla english',
+            onSelect: () => setLanguage((prev) => (prev === 'en' ? 'bn' : 'en')),
+          },
+        ]}
+      />
+
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
     </div>
+  </ToastProvider>
   );
 }
