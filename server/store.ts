@@ -2,6 +2,12 @@ import {
   PREDEFINED_NICHES,
   type ActivityLog,
   type AutomationSchedule,
+  type CrmCustomerCategory,
+  type CrmCustomerRecord,
+  type CrmNote,
+  type CrmOrderRecord,
+  type CrmOrderStatus,
+  type CrmPlatform,
   type CustomPostRecord,
   type InboxAttachment,
   type InboxConversation,
@@ -10,6 +16,10 @@ import {
   type InboxMessage,
   type InboxPriority,
   type InboxSupportedPlatform,
+  type MediaFileType,
+  type MediaFolderRecord,
+  type MediaItemRecord,
+  type MediaUrlStatus,
   type PlatformId,
   type PostRecord,
   type SavedReplyRecord,
@@ -156,6 +166,10 @@ export interface DatabaseSchema {
   customPosts: CustomPostRecord[];
   smmAccounts: StoredSmmAccount[];
   smmComments: StoredSmmComment[];
+  mediaFolders: MediaFolderRecord[];
+  mediaItems: MediaItemRecord[];
+  crmCustomers: CrmCustomerRecord[];
+  crmOrders: CrmOrderRecord[];
   adminCredential: AdminCredential | null;
   siteConfig: SiteConfig;
 }
@@ -344,6 +358,10 @@ function getMemoryDb(): DatabaseSchema {
       customPosts: [],
       smmAccounts: [],
       smmComments: [],
+      mediaFolders: [],
+      mediaItems: [],
+      crmCustomers: [],
+      crmOrders: [],
       adminCredential: null,
       siteConfig: createDefaultSiteConfig(),
     };
@@ -545,6 +563,10 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     customPostsRes,
     smmAccountsRes,
     smmCommentsRes,
+    mediaFoldersRes,
+    mediaItemsRes,
+    crmCustomersRes,
+    crmOrdersRes,
   ] = (await d1QueryMulti([
     {
       sql: 'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC',
@@ -610,6 +632,22 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       sql: 'SELECT id, user_id, account_id, platform, post_external_id, post_title, external_comment_id, author_name, text, replied, reply_count, meta_json, commented_at, synced_at FROM smm_comments ORDER BY commented_at DESC LIMIT 500',
       params: [],
     },
+    {
+      sql: 'SELECT id, user_id, name, created_at, updated_at FROM media_folders ORDER BY name ASC LIMIT 300',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, folder_id, name, url, file_type, mime_type, size_bytes, width, height, duration_seconds, fingerprint, is_favorite, is_product_image, product_link_url, sku, url_status, created_at, updated_at FROM media_items ORDER BY created_at DESC LIMIT 800',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, name, avatar_url, platform, external_user_id, handle, phone, email, category, tags_json, notes_json, website_customer_id, website_customer_url, follow_up_at, follow_up_note, first_contact_at, last_contact_at, created_at, updated_at FROM crm_customers ORDER BY last_contact_at DESC LIMIT 800',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, customer_id, conversation_id, order_code, items_summary, product_url, amount, currency, status, created_at, updated_at FROM crm_orders ORDER BY created_at DESC LIMIT 1000',
+      params: [],
+    },
   ])) as unknown as [
     { results: Array<{ id: string; email: string; display_name: string; password_hash: string | null; role: string; approval_status: string; is_guest: number; created_at: string }> },
     { results: Array<{ id: string; email: string; password_hash: string; claimed_at: string }> },
@@ -627,6 +665,10 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     { results: Array<{ id: string; user_id: string; title: string | null; caption: string; platform_captions_json: string | null; media_type: string; media_url: string | null; link_url: string | null; target_connection_ids_json: string; status: string; scheduled_at: string | null; timezone: string | null; published_at: string | null; results_json: string; meta_json: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; enabled: number; is_active: number; health_status: string; token_status: string; token_expires_at: string | null; permission_status: string; permissions_json: string; profile_json: string; metrics_json: string; settings_json: string; last_synced_at: string | null; last_error: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; account_id: string; platform: string; post_external_id: string; post_title: string | null; external_comment_id: string; author_name: string; text: string; replied: number; reply_count: number; meta_json: string | null; commented_at: string; synced_at: string }> },
+    { results: Array<{ id: string; user_id: string; name: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; folder_id: string | null; name: string; url: string; file_type: string; mime_type: string | null; size_bytes: number | null; width: number | null; height: number | null; duration_seconds: number | null; fingerprint: string | null; is_favorite: number; is_product_image: number; product_link_url: string | null; sku: string | null; url_status: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; name: string; avatar_url: string | null; platform: string; external_user_id: string | null; handle: string | null; phone: string | null; email: string | null; category: string; tags_json: string; notes_json: string; website_customer_id: string | null; website_customer_url: string | null; follow_up_at: string | null; follow_up_note: string | null; first_contact_at: string; last_contact_at: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; customer_id: string; conversation_id: string | null; order_code: string; items_summary: string; product_url: string | null; amount: number; currency: string; status: string; created_at: string; updated_at: string }> },
   ];
 
   const users: StoredUser[] = usersRes.results.map((r) => ({
@@ -1028,6 +1070,74 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     };
   });
 
+  const mediaFolders: MediaFolderRecord[] = mediaFoldersRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    name: r.name,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const mediaItems: MediaItemRecord[] = mediaItemsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    folderId: r.folder_id ?? null,
+    name: r.name,
+    url: r.url,
+    fileType: (r.file_type === 'video' ? 'video' : 'image') as MediaFileType,
+    mimeType: r.mime_type ?? null,
+    sizeBytes: r.size_bytes !== null ? Number(r.size_bytes) : null,
+    width: r.width !== null ? Number(r.width) : null,
+    height: r.height !== null ? Number(r.height) : null,
+    durationSeconds: r.duration_seconds !== null ? Number(r.duration_seconds) : null,
+    fingerprint: r.fingerprint ?? null,
+    isFavorite: Boolean(r.is_favorite),
+    isProductImage: Boolean(r.is_product_image),
+    productLinkUrl: r.product_link_url ?? null,
+    sku: r.sku ?? null,
+    urlStatus: (r.url_status === 'ok' || r.url_status === 'broken' ? r.url_status : 'unchecked') as MediaUrlStatus,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const crmCustomers: CrmCustomerRecord[] = crmCustomersRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    name: r.name,
+    avatarUrl: r.avatar_url ?? null,
+    platform: r.platform as CrmPlatform,
+    externalUserId: r.external_user_id ?? null,
+    handle: r.handle ?? null,
+    phone: r.phone ?? null,
+    email: r.email ?? null,
+    category: (r.category as CrmCustomerCategory) || 'new',
+    tags: safeParseJson<string[]>(r.tags_json, []),
+    notes: safeParseJson<CrmNote[]>(r.notes_json, []),
+    websiteCustomerId: r.website_customer_id ?? null,
+    websiteCustomerUrl: r.website_customer_url ?? null,
+    followUpAt: r.follow_up_at ?? null,
+    followUpNote: r.follow_up_note ?? null,
+    firstContactAt: r.first_contact_at,
+    lastContactAt: r.last_contact_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const crmOrders: CrmOrderRecord[] = crmOrdersRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    customerId: r.customer_id,
+    conversationId: r.conversation_id ?? null,
+    orderCode: r.order_code,
+    itemsSummary: r.items_summary,
+    productUrl: r.product_url ?? null,
+    amount: Number(r.amount) || 0,
+    currency: r.currency || 'BDT',
+    status: (r.status as CrmOrderStatus) || 'pending',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
   const hydrated: DatabaseSchema = {
     users,
     connections,
@@ -1043,6 +1153,10 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     customPosts,
     smmAccounts,
     smmComments,
+    mediaFolders,
+    mediaItems,
+    crmCustomers,
+    crmOrders,
     adminCredential,
     siteConfig,
   };
@@ -1136,6 +1250,10 @@ function buildRowMaps(db: DatabaseSchema) {
     customPosts: new Map((db.customPosts ?? []).map((p) => [p.id, JSON.stringify(p)])),
     smmAccounts: new Map((db.smmAccounts ?? []).map((a) => [a.id, JSON.stringify(a)])),
     smmComments: new Map((db.smmComments ?? []).map((c) => [c.id, JSON.stringify(c)])),
+    mediaFolders: new Map((db.mediaFolders ?? []).map((f) => [f.id, JSON.stringify(f)])),
+    mediaItems: new Map((db.mediaItems ?? []).map((m) => [m.id, JSON.stringify(m)])),
+    crmCustomers: new Map((db.crmCustomers ?? []).map((c) => [c.id, JSON.stringify(c)])),
+    crmOrders: new Map((db.crmOrders ?? []).map((o) => [o.id, JSON.stringify(o)])),
     adminCredential: db.adminCredential ? JSON.stringify(db.adminCredential) : null,
     siteConfig: JSON.stringify(db.siteConfig),
   };
@@ -1683,6 +1801,128 @@ async function persistDiffToD1(
        VALUES ${valuesSql}`,
       params,
     });
+  }
+
+  // Media folders diff
+  const afterMediaFolders = new Map((db.mediaFolders ?? []).map((f) => [f.id, f]));
+  const deletedFolderIds: string[] = [];
+  for (const [id] of before.mediaFolders) {
+    if (!afterMediaFolders.has(id)) deletedFolderIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'media_folders', 'id', deletedFolderIds);
+  for (const f of db.mediaFolders ?? []) {
+    if (before.mediaFolders.get(f.id) !== JSON.stringify(f)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO media_folders (id, user_id, name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        params: [f.id, f.userId, f.name, f.createdAt, f.updatedAt],
+      });
+    }
+  }
+
+  // Media items diff
+  const afterMediaItems = new Map((db.mediaItems ?? []).map((m) => [m.id, m]));
+  const deletedMediaIds: string[] = [];
+  for (const [id] of before.mediaItems) {
+    if (!afterMediaItems.has(id)) deletedMediaIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'media_items', 'id', deletedMediaIds);
+  for (const m of db.mediaItems ?? []) {
+    if (before.mediaItems.get(m.id) !== JSON.stringify(m)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO media_items (id, user_id, folder_id, name, url, file_type, mime_type, size_bytes, width, height, duration_seconds, fingerprint, is_favorite, is_product_image, product_link_url, sku, url_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          m.id,
+          m.userId,
+          m.folderId ?? null,
+          m.name,
+          m.url,
+          m.fileType,
+          m.mimeType ?? null,
+          m.sizeBytes ?? null,
+          m.width ?? null,
+          m.height ?? null,
+          m.durationSeconds ?? null,
+          m.fingerprint ?? null,
+          m.isFavorite ? 1 : 0,
+          m.isProductImage ? 1 : 0,
+          m.productLinkUrl ?? null,
+          m.sku ?? null,
+          m.urlStatus,
+          m.createdAt,
+          m.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // CRM customers diff
+  const afterCrmCustomers = new Map((db.crmCustomers ?? []).map((c) => [c.id, c]));
+  const deletedCustomerIds: string[] = [];
+  for (const [id] of before.crmCustomers) {
+    if (!afterCrmCustomers.has(id)) deletedCustomerIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'crm_customers', 'id', deletedCustomerIds);
+  for (const c of db.crmCustomers ?? []) {
+    if (before.crmCustomers.get(c.id) !== JSON.stringify(c)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO crm_customers (id, user_id, name, avatar_url, platform, external_user_id, handle, phone, email, category, tags_json, notes_json, website_customer_id, website_customer_url, follow_up_at, follow_up_note, first_contact_at, last_contact_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          c.id,
+          c.userId,
+          c.name,
+          c.avatarUrl ?? null,
+          c.platform,
+          c.externalUserId ?? null,
+          c.handle ?? null,
+          c.phone ?? null,
+          c.email ?? null,
+          c.category,
+          JSON.stringify(c.tags ?? []),
+          JSON.stringify(c.notes ?? []),
+          c.websiteCustomerId ?? null,
+          c.websiteCustomerUrl ?? null,
+          c.followUpAt ?? null,
+          c.followUpNote ?? null,
+          c.firstContactAt,
+          c.lastContactAt,
+          c.createdAt,
+          c.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // CRM orders diff
+  const afterCrmOrders = new Map((db.crmOrders ?? []).map((o) => [o.id, o]));
+  const deletedOrderIds: string[] = [];
+  for (const [id] of before.crmOrders) {
+    if (!afterCrmOrders.has(id)) deletedOrderIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'crm_orders', 'id', deletedOrderIds);
+  for (const o of db.crmOrders ?? []) {
+    if (before.crmOrders.get(o.id) !== JSON.stringify(o)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO crm_orders (id, user_id, customer_id, conversation_id, order_code, items_summary, product_url, amount, currency, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          o.id,
+          o.userId,
+          o.customerId,
+          o.conversationId ?? null,
+          o.orderCode,
+          o.itemsSummary,
+          o.productUrl ?? null,
+          o.amount,
+          o.currency,
+          o.status,
+          o.createdAt,
+          o.updatedAt,
+        ],
+      });
+    }
   }
 
   // Site config diff

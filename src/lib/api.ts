@@ -5,10 +5,21 @@ import type {
   CalendarQueueSettings,
   ConnectionPingResult,
   ConnectionSummary,
+  CrmCustomerCategory,
+  CrmCustomerDetail,
+  CrmCustomerRecord,
+  CrmCustomerSummary,
+  CrmOrderRecord,
+  CrmOrderStatus,
+  CrmPlatform,
   CustomPostMediaType,
   CustomPostRecord,
   CustomPostRecurrence,
   FreeImageCandidate,
+  MediaFileType,
+  MediaFolderRecord,
+  MediaItemRecord,
+  MediaItemWithUsage,
   ScheduleConflict,
   GeneratedContentBundle,
   InboxAttachment,
@@ -760,6 +771,192 @@ export const api = {
         body: JSON.stringify(payload),
       }
     );
+  },
+  // PART 07: Media Library
+  getMediaOverview(token: string) {
+    return requestJson<{ folders: MediaFolderRecord[]; items: MediaItemWithUsage[] }>(
+      '/api/media/overview',
+      { token }
+    );
+  },
+  createMediaFolder(token: string, name: string) {
+    return requestJson<{ folder: MediaFolderRecord }>('/api/media/folders', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ name }),
+    });
+  },
+  renameMediaFolder(token: string, id: string, name: string) {
+    return requestJson<{ folder: MediaFolderRecord }>(`/api/media/folders/${id}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify({ name }),
+    });
+  },
+  deleteMediaFolder(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/media/folders/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  addMediaItems(
+    token: string,
+    items: Array<{
+      name?: string;
+      url: string;
+      fileType?: MediaFileType;
+      mimeType?: string | null;
+      sizeBytes?: number | null;
+      width?: number | null;
+      height?: number | null;
+      durationSeconds?: number | null;
+      fingerprint?: string | null;
+      folderId?: string | null;
+      isProductImage?: boolean;
+      productLinkUrl?: string | null;
+      sku?: string | null;
+    }>,
+    verifyUrls = true
+  ) {
+    return requestJson<{ items: MediaItemRecord[] }>('/api/media/items', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ items, verifyUrls }),
+    });
+  },
+  updateMediaItem(
+    token: string,
+    id: string,
+    patch: {
+      name?: string;
+      folderId?: string | null;
+      isFavorite?: boolean;
+      isProductImage?: boolean;
+      productLinkUrl?: string | null;
+      sku?: string | null;
+    }
+  ) {
+    return requestJson<{ item: MediaItemRecord }>(`/api/media/items/${id}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(patch),
+    });
+  },
+  verifyMediaItem(token: string, id: string) {
+    return requestJson<{ item: MediaItemRecord }>(`/api/media/items/${id}/verify`, {
+      method: 'POST',
+      token,
+    });
+  },
+  deleteMediaItem(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/media/items/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  // PART 08: Social CRM
+  getCrmCustomers(token: string) {
+    return requestJson<{ customers: CrmCustomerSummary[]; orders: CrmOrderRecord[] }>(
+      '/api/crm/customers',
+      { token }
+    );
+  },
+  syncCrmFromInbox(token: string) {
+    return requestJson<{ imported: number; skipped: number }>('/api/crm/sync-from-inbox', {
+      method: 'POST',
+      token,
+    });
+  },
+  createCrmCustomer(
+    token: string,
+    payload: {
+      name: string;
+      platform: CrmPlatform;
+      handle?: string;
+      phone?: string;
+      email?: string;
+      avatarUrl?: string;
+      category?: CrmCustomerCategory;
+      tags?: string[];
+      websiteCustomerId?: string;
+      websiteCustomerUrl?: string;
+      followUpAt?: string;
+      followUpNote?: string;
+    }
+  ) {
+    return requestJson<{ customer: CrmCustomerRecord }>('/api/crm/customers', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  getCrmCustomerDetail(token: string, id: string) {
+    return requestJson<CrmCustomerDetail>(`/api/crm/customers/${id}`, { token });
+  },
+  updateCrmCustomer(
+    token: string,
+    id: string,
+    patch: {
+      name?: string;
+      phone?: string | null;
+      email?: string | null;
+      handle?: string | null;
+      category?: CrmCustomerCategory;
+      tags?: string[];
+      websiteCustomerId?: string | null;
+      websiteCustomerUrl?: string | null;
+      followUpAt?: string | null;
+      followUpNote?: string | null;
+      addNote?: string;
+      removeNoteId?: string;
+    }
+  ) {
+    return requestJson<{ customer: CrmCustomerRecord }>(`/api/crm/customers/${id}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(patch),
+    });
+  },
+  deleteCrmCustomer(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/crm/customers/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  createCrmOrder(
+    token: string,
+    payload: {
+      customerId: string;
+      conversationId?: string | null;
+      itemsSummary: string;
+      productUrl?: string | null;
+      amount: number;
+      currency?: string;
+      status?: CrmOrderStatus;
+    }
+  ) {
+    return requestJson<{ order: CrmOrderRecord }>('/api/crm/orders', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCrmOrder(
+    token: string,
+    id: string,
+    patch: { status?: CrmOrderStatus; itemsSummary?: string; amount?: number }
+  ) {
+    return requestJson<{ order: CrmOrderRecord }>(`/api/crm/orders/${id}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(patch),
+    });
+  },
+  deleteCrmOrder(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/crm/orders/${id}`, {
+      method: 'DELETE',
+      token,
+    });
   },
   getSmmDashboard(
     token: string,

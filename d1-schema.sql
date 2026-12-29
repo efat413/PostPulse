@@ -258,3 +258,80 @@ CREATE TABLE IF NOT EXISTS smm_comments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_smm_comments_user_time ON smm_comments (user_id, commented_at DESC);
+
+CREATE TABLE IF NOT EXISTS media_folders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_folders_user ON media_folders (user_id, name);
+
+CREATE TABLE IF NOT EXISTS media_items (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  folder_id TEXT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  file_type TEXT NOT NULL DEFAULT 'image',
+  mime_type TEXT,
+  size_bytes INTEGER,
+  width INTEGER,
+  height INTEGER,
+  duration_seconds REAL,
+  fingerprint TEXT,
+  is_favorite INTEGER NOT NULL DEFAULT 0,
+  is_product_image INTEGER NOT NULL DEFAULT 0,
+  product_link_url TEXT,
+  sku TEXT,
+  url_status TEXT NOT NULL DEFAULT 'unchecked',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_items_user_time ON media_items (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS crm_customers (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  avatar_url TEXT,
+  platform TEXT NOT NULL,
+  external_user_id TEXT,
+  handle TEXT,
+  phone TEXT,
+  email TEXT,
+  category TEXT NOT NULL DEFAULT 'new',
+  tags_json TEXT NOT NULL,
+  notes_json TEXT NOT NULL,
+  website_customer_id TEXT,
+  website_customer_url TEXT,
+  follow_up_at TEXT,
+  follow_up_note TEXT,
+  first_contact_at TEXT NOT NULL,
+  last_contact_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_crm_customers_user_cat ON crm_customers (user_id, category, last_contact_at DESC);
+
+CREATE TABLE IF NOT EXISTS crm_orders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  customer_id TEXT NOT NULL,
+  conversation_id TEXT,
+  order_code TEXT NOT NULL,
+  items_summary TEXT NOT NULL,
+  product_url TEXT,
+  amount REAL NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'BDT',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_crm_orders_user_cust ON crm_orders (user_id, customer_id, created_at DESC);
+

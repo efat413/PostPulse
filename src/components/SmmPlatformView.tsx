@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   CalendarDays,
+  Contact2,
+  Images,
   Inbox,
   LayoutDashboard,
   MessageSquareText,
@@ -9,9 +11,11 @@ import {
 } from 'lucide-react';
 import type { ConnectionSummary } from '../types';
 import { CustomPostsView } from './CustomPostsView';
+import { MediaLibraryView } from './MediaLibraryView';
 import { SmmAccountsView } from './SmmAccountsView';
 import { SmmCalendarView } from './SmmCalendarView';
 import { SmmCommentsView } from './SmmCommentsView';
+import { SmmCrmView } from './SmmCrmView';
 import { SmmDashboardView } from './SmmDashboardView';
 import { UnifiedInboxView } from './UnifiedInboxView';
 
@@ -20,8 +24,10 @@ export type SmmTabId =
   | 'accounts'
   | 'custom-posts'
   | 'calendar'
+  | 'media'
   | 'inbox'
-  | 'comments';
+  | 'comments'
+  | 'crm';
 
 interface SmmPlatformViewProps {
   token: string;
@@ -64,6 +70,12 @@ export const SMM_TABS: {
     icon: CalendarDays,
   },
   {
+    id: 'media',
+    label: 'Media Library',
+    description: 'Metadata-only asset library with external HTTPS URLs, folders & usage tracking',
+    icon: Images,
+  },
+  {
     id: 'inbox',
     label: 'Unified Inbox',
     description: 'All connected social media messages in one place',
@@ -74,6 +86,12 @@ export const SMM_TABS: {
     label: 'Comments',
     description: 'Manage Facebook, Instagram, YouTube & TikTok comments via Official API',
     icon: MessageSquareText,
+  },
+  {
+    id: 'crm',
+    label: 'Social CRM',
+    description: 'Customer profiles, order tracking, notes, follow-ups & conversation history',
+    icon: Contact2,
   },
 ];
 
@@ -133,6 +151,8 @@ export function SmmPlatformView({
         />
       )}
 
+      {activeTab === 'media' && <MediaLibraryView token={token} />}
+
       {activeTab === 'inbox' && (
         <UnifiedInboxView
           token={token}
@@ -141,6 +161,8 @@ export function SmmPlatformView({
       )}
 
       {activeTab === 'comments' && <SmmCommentsView token={token} />}
+
+      {activeTab === 'crm' && <SmmCrmView token={token} />}
     </div>
   );
 }

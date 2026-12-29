@@ -6,6 +6,11 @@ import {
   type CalendarQueueSettings,
   type ConnectionPingResult,
   type ConnectionSummary,
+  type CrmCustomerCategory,
+  type CrmCustomerRecord,
+  type CrmOrderRecord,
+  type CrmOrderStatus,
+  type CrmPlatform,
   type CustomPostRecord,
   type CustomPostRecurrence,
   type InboxAttachment,
@@ -15,6 +20,8 @@ import {
   type InboxOverview,
   type InboxPriority,
   type InboxSupportedPlatform,
+  type MediaFolderRecord,
+  type MediaItemRecord,
   type MessagingChannelSummary,
   type PlatformId,
   type PlatformPublishResult,
@@ -70,6 +77,16 @@ import {
   validateCustomPostInput,
 } from './customPosts.ts';
 import { d1Query, isD1Configured } from './d1.ts';
+import {
+  VALID_CRM_CATEGORIES,
+  VALID_CRM_ORDER_STATUSES,
+  VALID_CRM_PLATFORMS,
+  buildCrmCustomerDetail,
+  buildCrmCustomerSummaries,
+  enrichMediaItemsWithUsage,
+  probeMediaUrlReachability,
+  validateMediaItemInput,
+} from './mediaAndCrm.ts';
 import { isPasswordResetEmailConfigured, sendMemberPasswordResetEmail } from './email.ts';
 import { getEnv } from './env.ts';
 import {
@@ -5321,6 +5338,613 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         updated,
         conflicts: detectScheduleConflicts(userPosts),
       });
+    }
+
+    // --- PART 07: Media Library (Metadata & External HTTPS Refs only — NO R2/KV/BLOB) ---
+    if (method === 'GET' && pathname === '/api/media/overview') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const folders = (db.mediaFolders ?? [])
+        .filter((f) => f.userId === auth.user.id)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const userItems = (db.mediaItems ?? [])
+        .filter((m) => m.userId === auth.user.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const userPosts = (db.customPosts ?? []).filter((p) => p.userId === auth.user.id);
+      return jsonResponse({
+        folders,
+        items: enrichMediaItemsWithUsage(userItems, userPosts),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/media/folders') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 64) : '';
+      if (!name) return jsonResponse({ error: 'Folder name is required.' }, 400);
+      const nowIso = new Date().toISOString();
+      const folder: MediaFolderRecord = {
+        id: `mfold_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        userId: auth.user.id,
+        name,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await saveDb((draft) => {
+        draft.mediaFolders ??= [];
+        draft.mediaFolders.push(folder);
+      });
+      return jsonResponse({ folder }, 201);
+    }
+
+    const mediaFolderMatch = /^\/api\/media\/folders\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && mediaFolderMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 64) : '';
+      if (!name) return jsonResponse({ error: 'Folder name is required.' }, 400);
+      let updated: MediaFolderRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.mediaFolders ?? []).find(
+          (f) => f.id === mediaFolderMatch[1] && f.userId === auth.user.id
+        );
+        if (!target) return;
+        target.name = name;
+        target.updatedAt = new Date().toISOString();
+        updated = structuredClone(target);
+      });
+      if (!updated) return jsonResponse({ error: 'Folder not found.' }, 404);
+      return jsonResponse({ folder: updated });
+    }
+
+    if (method === 'DELETE' && mediaFolderMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const folderId = mediaFolderMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.mediaFolders ?? []).length;
+        draft.mediaFolders = (draft.mediaFolders ?? []).filter(
+          (f) => !(f.id === folderId && f.userId === auth.user.id)
+        );
+        removed = draft.mediaFolders.length < before;
+        if (removed) {
+          for (const item of draft.mediaItems ?? []) {
+            if (item.userId === auth.user.id && item.folderId === folderId) {
+              item.folderId = null;
+            }
+          }
+        }
+      });
+      if (!removed) return jsonResponse({ error: 'Folder not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/media/items') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const rawItems = Array.isArray(body.items) ? body.items.slice(0, 20) : [body];
+      const verifyNow = Boolean(body.verifyUrls);
+      const created: MediaItemRecord[] = [];
+      const db = await refreshDbFromD1();
+      const ownedFolderIds = new Set(
+        (db.mediaFolders ?? []).filter((f) => f.userId === auth.user.id).map((f) => f.id)
+      );
+
+      for (const raw of rawItems) {
+        if (!raw || typeof raw !== 'object') continue;
+        const v = validateMediaItemInput(raw as Record<string, unknown>);
+        if (v.ok === false) {
+          return jsonResponse({ error: v.error }, 400);
+        }
+        const safeFolderId =
+          v.folderId && ownedFolderIds.has(v.folderId) ? v.folderId : null;
+        const urlStatus = verifyNow ? await probeMediaUrlReachability(v.url) : 'unchecked';
+        const nowIso = new Date().toISOString();
+        created.push({
+          id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          userId: auth.user.id,
+          folderId: safeFolderId,
+          name: v.name,
+          url: v.url,
+          fileType: v.fileType,
+          mimeType: v.mimeType,
+          sizeBytes: v.sizeBytes,
+          width: v.width,
+          height: v.height,
+          durationSeconds: v.durationSeconds,
+          fingerprint: v.fingerprint,
+          isFavorite: false,
+          isProductImage: v.isProductImage,
+          productLinkUrl: v.productLinkUrl,
+          sku: v.sku,
+          urlStatus,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+
+      if (created.length === 0) {
+        return jsonResponse({ error: 'No valid media items provided.' }, 400);
+      }
+
+      await saveDb((draft) => {
+        draft.mediaItems ??= [];
+        draft.mediaItems.unshift(...created);
+      });
+      return jsonResponse({ items: created }, 201);
+    }
+
+    const mediaVerifyMatch = /^\/api\/media\/items\/([a-zA-Z0-9_-]{3,80})\/verify$/.exec(pathname);
+    if (method === 'POST' && mediaVerifyMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const itemId = mediaVerifyMatch[1];
+      const db = await refreshDbFromD1();
+      const target = (db.mediaItems ?? []).find(
+        (m) => m.id === itemId && m.userId === auth.user.id
+      );
+      if (!target) return jsonResponse({ error: 'Media item not found.' }, 404);
+      const nextStatus = await probeMediaUrlReachability(target.url);
+      let updated: MediaItemRecord | null = null;
+      await saveDb((draft) => {
+        const row = (draft.mediaItems ?? []).find(
+          (m) => m.id === itemId && m.userId === auth.user.id
+        );
+        if (!row) return;
+        row.urlStatus = nextStatus;
+        row.updatedAt = new Date().toISOString();
+        updated = structuredClone(row);
+      });
+      return jsonResponse({ item: updated });
+    }
+
+    const mediaItemMatch = /^\/api\/media\/items\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && mediaItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const itemId = mediaItemMatch[1];
+      const body = await readJsonBody(request);
+      const db = await refreshDbFromD1();
+      const ownedFolderIds = new Set(
+        (db.mediaFolders ?? []).filter((f) => f.userId === auth.user.id).map((f) => f.id)
+      );
+
+      let productUrlValidated: string | null | undefined = undefined;
+      if (body.productLinkUrl === null || body.productLinkUrl === '') {
+        productUrlValidated = null;
+      } else if (typeof body.productLinkUrl === 'string' && body.productLinkUrl.trim()) {
+        const p = validatePublicWebUrl(body.productLinkUrl.trim());
+        if (!p) {
+          return jsonResponse({ error: 'Product link URL must be a valid public HTTP/HTTPS address.' }, 400);
+        }
+        productUrlValidated = p.toString();
+      }
+
+      let updated: MediaItemRecord | null = null;
+      await saveDb((draft) => {
+        const row = (draft.mediaItems ?? []).find(
+          (m) => m.id === itemId && m.userId === auth.user.id
+        );
+        if (!row) return;
+        if (typeof body.name === 'string' && body.name.trim()) {
+          row.name = body.name.trim().slice(0, 140);
+        }
+        if (body.folderId === null || body.folderId === '') {
+          row.folderId = null;
+        } else if (typeof body.folderId === 'string' && ownedFolderIds.has(body.folderId)) {
+          row.folderId = body.folderId;
+        }
+        if (typeof body.isFavorite === 'boolean') row.isFavorite = body.isFavorite;
+        if (typeof body.isProductImage === 'boolean') row.isProductImage = body.isProductImage;
+        if (productUrlValidated !== undefined) row.productLinkUrl = productUrlValidated;
+        if (body.sku === null) row.sku = null;
+        else if (typeof body.sku === 'string') row.sku = body.sku.trim().slice(0, 64) || null;
+        row.updatedAt = new Date().toISOString();
+        updated = structuredClone(row);
+      });
+      if (!updated) return jsonResponse({ error: 'Media item not found.' }, 404);
+      return jsonResponse({ item: updated });
+    }
+
+    if (method === 'DELETE' && mediaItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const itemId = mediaItemMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.mediaItems ?? []).length;
+        draft.mediaItems = (draft.mediaItems ?? []).filter(
+          (m) => !(m.id === itemId && m.userId === auth.user.id)
+        );
+        removed = draft.mediaItems.length < before;
+      });
+      if (!removed) return jsonResponse({ error: 'Media item not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    // --- PART 08: Social CRM & Customer Management ---
+    if (method === 'GET' && pathname === '/api/crm/customers') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const customers = (db.crmCustomers ?? [])
+        .filter((c) => c.userId === auth.user.id)
+        .sort((a, b) => b.lastContactAt.localeCompare(a.lastContactAt));
+      const orders = (db.crmOrders ?? [])
+        .filter((o) => o.userId === auth.user.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return jsonResponse({
+        customers: buildCrmCustomerSummaries(customers, orders),
+        orders,
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/crm/sync-from-inbox') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      let imported = 0;
+      let skipped = 0;
+      await saveDb((draft) => {
+        draft.crmCustomers ??= [];
+        const existingKeys = new Set(
+          draft.crmCustomers
+            .filter((c) => c.userId === auth.user.id && c.externalUserId)
+            .map((c) => `${c.platform}:${c.externalUserId}`)
+        );
+        for (const conv of draft.inboxConversations ?? []) {
+          if (conv.userId !== auth.user.id) continue;
+          const key = `${conv.platform}:${conv.externalUserId}`;
+          if (existingKeys.has(key)) {
+            skipped += 1;
+            continue;
+          }
+          const nowIso = new Date().toISOString();
+          draft.crmCustomers.unshift({
+            id: `crm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            userId: auth.user.id,
+            name: conv.senderName,
+            avatarUrl: null,
+            platform: (VALID_CRM_PLATFORMS.has(conv.platform as CrmPlatform)
+              ? conv.platform
+              : 'facebook') as CrmPlatform,
+            externalUserId: conv.externalUserId,
+            handle: conv.senderHandle ?? null,
+            phone: conv.platform === 'whatsapp' && conv.senderHandle ? conv.senderHandle : null,
+            email: null,
+            category: 'new',
+            tags: [],
+            notes: [],
+            websiteCustomerId: null,
+            websiteCustomerUrl: null,
+            followUpAt: null,
+            followUpNote: null,
+            firstContactAt: conv.createdAt,
+            lastContactAt: conv.lastMessageAt,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          existingKeys.add(key);
+          imported += 1;
+        }
+      });
+      return jsonResponse({ imported, skipped });
+    }
+
+    if (method === 'POST' && pathname === '/api/crm/customers') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 120) : '';
+      if (!name) return jsonResponse({ error: 'Customer name is required.' }, 400);
+      const platform: CrmPlatform =
+        typeof body.platform === 'string' && VALID_CRM_PLATFORMS.has(body.platform as CrmPlatform)
+          ? (body.platform as CrmPlatform)
+          : 'facebook';
+      const category: CrmCustomerCategory =
+        typeof body.category === 'string' &&
+        VALID_CRM_CATEGORIES.has(body.category as CrmCustomerCategory)
+          ? (body.category as CrmCustomerCategory)
+          : 'new';
+
+      let avatarUrl: string | null = null;
+      if (typeof body.avatarUrl === 'string' && body.avatarUrl.trim()) {
+        const parsed = validatePublicHttpsUrl(body.avatarUrl.trim());
+        if (!parsed) return jsonResponse({ error: 'Avatar URL must be a valid public HTTPS link.' }, 400);
+        avatarUrl = parsed.toString();
+      }
+      let websiteCustomerUrl: string | null = null;
+      if (typeof body.websiteCustomerUrl === 'string' && body.websiteCustomerUrl.trim()) {
+        const parsed = validatePublicWebUrl(body.websiteCustomerUrl.trim());
+        if (!parsed) return jsonResponse({ error: 'Website customer URL must be a valid public HTTP/HTTPS link.' }, 400);
+        websiteCustomerUrl = parsed.toString();
+      }
+
+      const nowIso = new Date().toISOString();
+      const customer: CrmCustomerRecord = {
+        id: `crm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        userId: auth.user.id,
+        name,
+        avatarUrl,
+        platform,
+        externalUserId:
+          typeof body.externalUserId === 'string' && body.externalUserId.trim()
+            ? body.externalUserId.trim().slice(0, 120)
+            : null,
+        handle:
+          typeof body.handle === 'string' && body.handle.trim()
+            ? body.handle.trim().slice(0, 100)
+            : null,
+        phone:
+          typeof body.phone === 'string' && body.phone.trim()
+            ? body.phone.trim().slice(0, 40)
+            : null,
+        email:
+          typeof body.email === 'string' && body.email.trim()
+            ? body.email.trim().slice(0, 120)
+            : null,
+        category,
+        tags: Array.isArray(body.tags)
+          ? Array.from(
+              new Set(
+                body.tags
+                  .map((t) => (typeof t === 'string' ? t.trim().slice(0, 32) : ''))
+                  .filter(Boolean)
+              )
+            ).slice(0, 12)
+          : [],
+        notes: [],
+        websiteCustomerId:
+          typeof body.websiteCustomerId === 'string' && body.websiteCustomerId.trim()
+            ? body.websiteCustomerId.trim().slice(0, 80)
+            : null,
+        websiteCustomerUrl,
+        followUpAt:
+          typeof body.followUpAt === 'string' && body.followUpAt.trim()
+            ? (() => {
+                const d = new Date(body.followUpAt.trim());
+                return Number.isNaN(d.getTime()) ? null : d.toISOString();
+              })()
+            : null,
+        followUpNote:
+          typeof body.followUpNote === 'string' && body.followUpNote.trim()
+            ? body.followUpNote.trim().slice(0, 300)
+            : null,
+        firstContactAt: nowIso,
+        lastContactAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await saveDb((draft) => {
+        draft.crmCustomers ??= [];
+        draft.crmCustomers.unshift(customer);
+      });
+      return jsonResponse({ customer }, 201);
+    }
+
+    const crmCustomerMatch = /^\/api\/crm\/customers\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'GET' && crmCustomerMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const detail = buildCrmCustomerDetail(db, auth.user.id, crmCustomerMatch[1]);
+      if (!detail) return jsonResponse({ error: 'Customer not found.' }, 404);
+      return jsonResponse(detail);
+    }
+
+    if (method === 'PATCH' && crmCustomerMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const customerId = crmCustomerMatch[1];
+      const body = await readJsonBody(request);
+
+      let websiteUrlChecked: string | null | undefined = undefined;
+      if (body.websiteCustomerUrl === null || body.websiteCustomerUrl === '') {
+        websiteUrlChecked = null;
+      } else if (typeof body.websiteCustomerUrl === 'string' && body.websiteCustomerUrl.trim()) {
+        const p = validatePublicWebUrl(body.websiteCustomerUrl.trim());
+        if (!p) return jsonResponse({ error: 'Website customer URL must be valid HTTP/HTTPS.' }, 400);
+        websiteUrlChecked = p.toString();
+      }
+
+      let updated: CrmCustomerRecord | null = null;
+      await saveDb((draft) => {
+        const row = (draft.crmCustomers ?? []).find(
+          (c) => c.id === customerId && c.userId === auth.user.id
+        );
+        if (!row) return;
+        if (typeof body.name === 'string' && body.name.trim()) {
+          row.name = body.name.trim().slice(0, 120);
+        }
+        if (body.phone === null) row.phone = null;
+        else if (typeof body.phone === 'string') row.phone = body.phone.trim().slice(0, 40) || null;
+        if (body.email === null) row.email = null;
+        else if (typeof body.email === 'string') row.email = body.email.trim().slice(0, 120) || null;
+        if (body.handle === null) row.handle = null;
+        else if (typeof body.handle === 'string') row.handle = body.handle.trim().slice(0, 100) || null;
+        if (
+          typeof body.category === 'string' &&
+          VALID_CRM_CATEGORIES.has(body.category as CrmCustomerCategory)
+        ) {
+          row.category = body.category as CrmCustomerCategory;
+        }
+        if (Array.isArray(body.tags)) {
+          row.tags = Array.from(
+            new Set(
+              body.tags
+                .map((t) => (typeof t === 'string' ? t.trim().slice(0, 32) : ''))
+                .filter(Boolean)
+            )
+          ).slice(0, 12);
+        }
+        if (body.websiteCustomerId === null) row.websiteCustomerId = null;
+        else if (typeof body.websiteCustomerId === 'string') {
+          row.websiteCustomerId = body.websiteCustomerId.trim().slice(0, 80) || null;
+        }
+        if (websiteUrlChecked !== undefined) row.websiteCustomerUrl = websiteUrlChecked;
+        if (body.followUpAt === null || body.followUpAt === '') {
+          row.followUpAt = null;
+        } else if (typeof body.followUpAt === 'string' && body.followUpAt.trim()) {
+          const d = new Date(body.followUpAt.trim());
+          if (!Number.isNaN(d.getTime())) row.followUpAt = d.toISOString();
+        }
+        if (body.followUpNote === null) row.followUpNote = null;
+        else if (typeof body.followUpNote === 'string') {
+          row.followUpNote = body.followUpNote.trim().slice(0, 300) || null;
+        }
+        if (typeof body.addNote === 'string' && body.addNote.trim()) {
+          row.notes ??= [];
+          row.notes.unshift({
+            id: `cnote_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            text: body.addNote.trim().slice(0, 600),
+            author: auth.user.displayName || auth.user.email,
+            createdAt: new Date().toISOString(),
+          });
+          row.notes = row.notes.slice(0, 60);
+        }
+        if (typeof body.removeNoteId === 'string' && body.removeNoteId) {
+          row.notes = (row.notes ?? []).filter((n) => n.id !== body.removeNoteId);
+        }
+        row.updatedAt = new Date().toISOString();
+        updated = structuredClone(row);
+      });
+      if (!updated) return jsonResponse({ error: 'Customer not found.' }, 404);
+      return jsonResponse({ customer: updated });
+    }
+
+    if (method === 'DELETE' && crmCustomerMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const customerId = crmCustomerMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.crmCustomers ?? []).length;
+        draft.crmCustomers = (draft.crmCustomers ?? []).filter(
+          (c) => !(c.id === customerId && c.userId === auth.user.id)
+        );
+        removed = draft.crmCustomers.length < before;
+        if (removed) {
+          draft.crmOrders = (draft.crmOrders ?? []).filter(
+            (o) => !(o.customerId === customerId && o.userId === auth.user.id)
+          );
+        }
+      });
+      if (!removed) return jsonResponse({ error: 'Customer not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/crm/orders') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const customerId = typeof body.customerId === 'string' ? body.customerId.trim() : '';
+      const itemsSummary =
+        typeof body.itemsSummary === 'string' ? body.itemsSummary.trim().slice(0, 400) : '';
+      const amount = Number(body.amount);
+      if (!customerId || !itemsSummary || !Number.isFinite(amount) || amount < 0) {
+        return jsonResponse(
+          { error: 'Customer, items summary, and valid non-negative amount are required.' },
+          400
+        );
+      }
+      let productUrl: string | null = null;
+      if (typeof body.productUrl === 'string' && body.productUrl.trim()) {
+        const p = validatePublicWebUrl(body.productUrl.trim());
+        if (!p) return jsonResponse({ error: 'Product URL must be valid HTTP/HTTPS.' }, 400);
+        productUrl = p.toString();
+      }
+      const status: CrmOrderStatus =
+        typeof body.status === 'string' &&
+        VALID_CRM_ORDER_STATUSES.has(body.status as CrmOrderStatus)
+          ? (body.status as CrmOrderStatus)
+          : 'pending';
+      const nowIso = new Date().toISOString();
+      const order: CrmOrderRecord = {
+        id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        userId: auth.user.id,
+        customerId,
+        conversationId:
+          typeof body.conversationId === 'string' && body.conversationId.trim()
+            ? body.conversationId.trim().slice(0, 80)
+            : null,
+        orderCode: `ORD-${Date.now().toString().slice(-6)}`,
+        itemsSummary,
+        productUrl,
+        amount: Math.round(amount * 100) / 100,
+        currency:
+          typeof body.currency === 'string' && body.currency.trim()
+            ? body.currency.trim().toUpperCase().slice(0, 8)
+            : 'BDT',
+        status,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      let custFound = false;
+      await saveDb((draft) => {
+        const cust = (draft.crmCustomers ?? []).find(
+          (c) => c.id === customerId && c.userId === auth.user.id
+        );
+        if (!cust) return;
+        custFound = true;
+        draft.crmOrders ??= [];
+        draft.crmOrders.unshift(order);
+        cust.lastContactAt = nowIso;
+        if (status === 'pending' && cust.category === 'new') {
+          cust.category = 'pending_order';
+        }
+        cust.updatedAt = nowIso;
+      });
+      if (!custFound) return jsonResponse({ error: 'Customer not found.' }, 404);
+      return jsonResponse({ order }, 201);
+    }
+
+    const crmOrderMatch = /^\/api\/crm\/orders\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && crmOrderMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      let updated: CrmOrderRecord | null = null;
+      await saveDb((draft) => {
+        const row = (draft.crmOrders ?? []).find(
+          (o) => o.id === crmOrderMatch[1] && o.userId === auth.user.id
+        );
+        if (!row) return;
+        if (
+          typeof body.status === 'string' &&
+          VALID_CRM_ORDER_STATUSES.has(body.status as CrmOrderStatus)
+        ) {
+          row.status = body.status as CrmOrderStatus;
+        }
+        if (typeof body.itemsSummary === 'string' && body.itemsSummary.trim()) {
+          row.itemsSummary = body.itemsSummary.trim().slice(0, 400);
+        }
+        if (typeof body.amount === 'number' && Number.isFinite(body.amount) && body.amount >= 0) {
+          row.amount = Math.round(body.amount * 100) / 100;
+        }
+        row.updatedAt = new Date().toISOString();
+        updated = structuredClone(row);
+      });
+      if (!updated) return jsonResponse({ error: 'Order not found.' }, 404);
+      return jsonResponse({ order: updated });
+    }
+
+    if (method === 'DELETE' && crmOrderMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.crmOrders ?? []).length;
+        draft.crmOrders = (draft.crmOrders ?? []).filter(
+          (o) => !(o.id === crmOrderMatch[1] && o.userId === auth.user.id)
+        );
+        removed = draft.crmOrders.length < before;
+      });
+      if (!removed) return jsonResponse({ error: 'Order not found.' }, 404);
+      return jsonResponse({ ok: true });
     }
 
     if (method === 'DELETE' && customPostItemMatch) {

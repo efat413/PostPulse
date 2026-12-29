@@ -1192,3 +1192,150 @@ export const SMM_PLATFORM_META: Record<
     ],
   },
 };
+
+// --- PART 07: Media Library (D1 Metadata & External Hosting References only; NO R2/KV/BLOB) ---
+export type MediaFileType = 'image' | 'video';
+export type MediaUrlStatus = 'ok' | 'broken' | 'unchecked';
+
+export interface MediaFolderRecord {
+  id: string;
+  userId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaItemRecord {
+  id: string;
+  userId: string;
+  folderId: string | null;
+  name: string;
+  url: string;
+  fileType: MediaFileType;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  width: number | null;
+  height: number | null;
+  durationSeconds: number | null;
+  fingerprint: string | null;
+  isFavorite: boolean;
+  isProductImage: boolean;
+  productLinkUrl: string | null;
+  sku: string | null;
+  urlStatus: MediaUrlStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaUsageRef {
+  postId: string;
+  title: string;
+  status: CustomPostStatus;
+}
+
+export interface MediaItemWithUsage extends MediaItemRecord {
+  usedInPosts: MediaUsageRef[];
+  duplicateOfIds: string[];
+}
+
+// --- PART 08: Social CRM & Customer Management ---
+export type CrmCustomerCategory =
+  | 'new'
+  | 'potential'
+  | 'interested'
+  | 'regular'
+  | 'vip'
+  | 'pending_order'
+  | 'complaint';
+
+export type CrmOrderStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'processing'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled'
+  | 'refunded';
+
+export type CrmPlatform =
+  | 'facebook'
+  | 'instagram'
+  | 'whatsapp'
+  | 'telegram'
+  | 'youtube'
+  | 'tiktok'
+  | 'linkedin'
+  | 'x'
+  | 'website';
+
+export interface CrmNote {
+  id: string;
+  text: string;
+  author: string;
+  createdAt: string;
+}
+
+export interface CrmCustomerRecord {
+  id: string;
+  userId: string;
+  name: string;
+  avatarUrl: string | null;
+  platform: CrmPlatform;
+  externalUserId: string | null;
+  handle: string | null;
+  phone: string | null;
+  email: string | null;
+  category: CrmCustomerCategory;
+  tags: string[];
+  notes: CrmNote[];
+  websiteCustomerId: string | null;
+  websiteCustomerUrl: string | null;
+  followUpAt: string | null;
+  followUpNote: string | null;
+  firstContactAt: string;
+  lastContactAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CrmOrderRecord {
+  id: string;
+  userId: string;
+  customerId: string;
+  conversationId: string | null;
+  orderCode: string;
+  itemsSummary: string;
+  productUrl: string | null;
+  amount: number;
+  currency: string;
+  status: CrmOrderStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CrmCustomerSummary extends CrmCustomerRecord {
+  orderCount: number;
+  totalPurchase: number;
+  lastOrderStatus: CrmOrderStatus | null;
+}
+
+export interface CrmCustomerDetail {
+  customer: CrmCustomerSummary;
+  orders: CrmOrderRecord[];
+  messageHistory: Array<{
+    id: string;
+    direction: 'inbound' | 'outbound';
+    text: string;
+    platform: string;
+    createdAt: string;
+  }>;
+  commentHistory: Array<{
+    id: string;
+    text: string;
+    postTitle: string | null;
+    platform: string;
+    replied: boolean;
+    commentedAt: string;
+  }>;
+}
+
