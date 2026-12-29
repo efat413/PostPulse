@@ -527,22 +527,6 @@ export function AuthModal({
                 </span>
               </button>
 
-              {view === 'forgot-request' && (
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setResetToken('');
-                      setView('forgot-verify');
-                    }}
-                    className="text-xs text-slate-600 hover:text-slate-900 underline"
-                  >
-                    Already have a 6-digit code? Enter it now
-                  </button>
-                </div>
-              )}
-
               {view === 'forgot-verify' && resetToken && (
                 <div className="text-center">
                   <button

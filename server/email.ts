@@ -4,6 +4,10 @@ export function isPasswordResetEmailConfigured(): boolean {
   return Boolean(resolveIntegrationKey('RESEND_API_KEY'));
 }
 
+export async function isPasswordResetEmailConfiguredAsync(): Promise<boolean> {
+  return Boolean(await resolveIntegrationKeyAsync('RESEND_API_KEY'));
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')

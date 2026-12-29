@@ -113,7 +113,11 @@ import {
   probeMediaUrlReachability,
   validateMediaItemInput,
 } from './mediaAndCrm.ts';
-import { isPasswordResetEmailConfigured, sendMemberPasswordResetEmail } from './email.ts';
+import {
+  isPasswordResetEmailConfigured,
+  isPasswordResetEmailConfiguredAsync,
+  sendMemberPasswordResetEmail,
+} from './email.ts';
 import { getEnv } from './env.ts';
 import {
   deleteIntegrationKey,
@@ -1191,7 +1195,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         return jsonResponse({ error: 'Please enter a valid email address.' }, 400);
       }
 
-      if (!isPasswordResetEmailConfigured()) {
+      if (!(await isPasswordResetEmailConfiguredAsync())) {
         return jsonResponse(
           {
             error:
