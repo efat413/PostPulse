@@ -73,11 +73,13 @@ export default {
   async fetch(
     request: Request,
     env: WorkerEnv,
-    _ctx: WorkerExecutionContext
+    ctx: WorkerExecutionContext
   ): Promise<Response> {
     detectAndBindEnvironment(env);
 
-    const apiOrSeoResponse = await handleAppRequest(request);
+    const apiOrSeoResponse = await handleAppRequest(request, {
+      waitUntil: (promise) => ctx.waitUntil(promise),
+    });
     if (apiOrSeoResponse) {
       return apiOrSeoResponse;
     }

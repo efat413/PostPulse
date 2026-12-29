@@ -429,10 +429,23 @@ function requireAdminFromRequest(
   return { email: auth.email };
 }
 
-export async function handleAppRequest(request: Request): Promise<Response | null> {
+export async function handleAppRequest(
+  request: Request,
+  options?: { waitUntil?: (promise: Promise<unknown>) => void }
+): Promise<Response | null> {
   const url = new URL(request.url);
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
+  const scheduleBackground = (promise: Promise<unknown>): void => {
+    const safe = promise.catch((err) => {
+      console.warn('Background task error:', err instanceof Error ? err.message : err);
+    });
+    if (options?.waitUntil) {
+      options.waitUntil(safe);
+    } else {
+      void safe;
+    }
+  };
 
   try {
     // --- Health & Dynamic Site Config / SEO ---
@@ -4235,7 +4248,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       });
 
       for (const target of autoReplyTargets) {
-        void runAutoReplyForConversation(target.userId, target.conversationId);
+        scheduleBackground(runAutoReplyForConversation(target.userId, target.conversationId));
       }
 
       return jsonResponse({ ok: true, received: incoming.length, stored });
@@ -4277,7 +4290,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       });
       if (autoReplyTarget) {
         const t = autoReplyTarget as { userId: string; conversationId: string };
-        void runAutoReplyForConversation(t.userId, t.conversationId);
+        scheduleBackground(runAutoReplyForConversation(t.userId, t.conversationId));
       }
       return jsonResponse({ ok: true, stored });
     }
@@ -4691,7 +4704,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         }
       });
       for (const convId of autoReplyConvIds) {
-        void runAutoReplyForConversation(auth.user.id, convId);
+        scheduleBackground(runAutoReplyForConversation(auth.user.id, convId));
       }
       return jsonResponse({ ok: true, fetched: fetched.messages.length, added });
     }
