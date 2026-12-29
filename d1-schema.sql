@@ -512,3 +512,20 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 
 CREATE INDEX IF NOT EXISTS idx_webhook_events_time ON webhook_events (received_at DESC);
 
+-- PART 18: Per-User Chat AI Sales Agent
+CREATE TABLE IF NOT EXISTS chat_agent_configs (
+  user_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS chat_agent_products (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  product_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_agent_products_user ON chat_agent_products (user_id, updated_at DESC);

@@ -3,6 +3,9 @@ import type {
   AdminBackendOverview,
   AutomationSchedule,
   CalendarQueueSettings,
+  ChatAgentConfig,
+  ChatAgentProduct,
+  ChatAgentReplyResult,
   ConnectionPingResult,
   ConnectionSummary,
   CrmCustomerCategory,
@@ -638,6 +641,7 @@ export const api = {
       tags?: string[];
       addNote?: string;
       removeNoteId?: string;
+      aiAgentPaused?: boolean;
     }
   ) {
     return requestJson<{ conversation: InboxConversation }>(
@@ -1580,6 +1584,137 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+  getChatAgentConfig(token: string) {
+    return requestJson<{
+      config: ChatAgentConfig;
+      products: ChatAgentProduct[];
+      facebookSources: Array<{
+        sourceKey: string;
+        origin: 'connection' | 'inbox_channel' | 'smm_account';
+        label: string;
+        pageId: string;
+      }>;
+      capturedOrders: Array<
+        CrmOrderRecord & {
+          customerName: string;
+          customerPhone: string | null;
+          platform: string;
+          isAiOrder: boolean;
+        }
+      >;
+    }>('/api/smm/chat-agent/config', { token });
+  },
+  saveChatAgentConfig(token: string, payload: Partial<ChatAgentConfig>) {
+    return requestJson<{ config: ChatAgentConfig }>('/api/smm/chat-agent/config', {
+      method: 'PUT',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  createChatAgentProducts(
+    token: string,
+    products: Array<Partial<ChatAgentProduct> & { name: string }>
+  ) {
+    return requestJson<{ product?: ChatAgentProduct; products: ChatAgentProduct[] }>(
+      '/api/smm/chat-agent/products',
+      {
+        method: 'POST',
+        token,
+        body: JSON.stringify(products.length === 1 ? products[0] : { products }),
+      }
+    );
+  },
+  updateChatAgentProduct(token: string, id: string, payload: Partial<ChatAgentProduct>) {
+    return requestJson<{ product: ChatAgentProduct }>(
+      `/api/smm/chat-agent/products/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  deleteChatAgentProduct(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(
+      `/api/smm/chat-agent/products/${encodeURIComponent(id)}`,
+      { method: 'DELETE', token }
+    );
+  },
+  crawlChatAgentUrl(token: string, url: string) {
+    return requestJson<{
+      sourceUrl: string;
+      storeName: string;
+      deliveryInfo: string;
+      notice?: string;
+      products: Array<{
+        name: string;
+        price: number | null;
+        currency: string;
+        colors: string[];
+        description: string;
+        details: string;
+        stockStatus: 'in_stock' | 'out_of_stock' | 'preorder';
+        imageUrl: string | null;
+        productUrl: string | null;
+        sourceUrl: string;
+      }>;
+    }>('/api/smm/chat-agent/crawl-url', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ url }),
+    });
+  },
+  importChatAgentFacebook(token: string, sourceKey: string) {
+    return requestJson<{
+      sourceUrl: string;
+      storeName: string;
+      deliveryInfo: string;
+      products: Array<{
+        name: string;
+        price: number | null;
+        currency: string;
+        colors: string[];
+        description: string;
+        details: string;
+        stockStatus: 'in_stock' | 'out_of_stock' | 'preorder';
+        imageUrl: string | null;
+        productUrl: string | null;
+        sourceUrl: string;
+      }>;
+    }>('/api/smm/chat-agent/import-facebook', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ sourceKey }),
+    });
+  },
+  testChatAgent(
+    token: string,
+    payload: {
+      messages: Array<{ role: 'customer' | 'agent'; text: string }>;
+      customerName?: string;
+      saveOrderToCrm?: boolean;
+    }
+  ) {
+    return requestJson<{ result: ChatAgentReplyResult }>('/api/smm/chat-agent/test-chat', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  runInboxAiAgentReply(
+    token: string,
+    conversationId: string,
+    payload: { sendNow?: boolean; saveOrderIfConfirmed?: boolean } = {}
+  ) {
+    return requestJson<{ result: ChatAgentReplyResult; sentMessage: InboxMessage | null }>(
+      `/api/inbox/conversations/${encodeURIComponent(conversationId)}/ai-agent-reply`,
+      {
+        method: 'POST',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
   },
 };
 

@@ -637,6 +637,7 @@ export interface InboxConversation {
   lastInboundAt?: string | null;
   lastDirection?: InboxMessageDirection;
   messageCount?: number;
+  aiAgentPaused?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -652,6 +653,9 @@ export interface InboxMessage {
   attachment?: InboxAttachment;
   deliveryStatus: InboxDeliveryStatus;
   errorMessage?: string;
+  sentByAiAgent?: boolean;
+  matchedProductId?: string | null;
+  orderId?: string | null;
   createdAt: string;
 }
 
@@ -1865,3 +1869,66 @@ export interface SeoCaptionResponse {
   disclaimer: string;
   generatedAt: string;
 }
+
+// --- Per-User SMM Chat AI Sales & Order Agent ---
+export type ChatAgentLanguage = 'auto' | 'bn' | 'banglish' | 'en';
+export type ChatAgentTone = 'friendly' | 'professional' | 'casual';
+export type ChatAgentStockStatus = 'in_stock' | 'out_of_stock' | 'preorder';
+
+export interface ChatAgentConfig {
+  userId: string;
+  enabled: boolean;
+  agentName: string;
+  storeName: string;
+  language: ChatAgentLanguage;
+  tone: ChatAgentTone;
+  customInstructions: string;
+  deliveryInfo: string;
+  websiteUrl: string;
+  autoSendImages: boolean;
+  autoConfirmOrders: boolean;
+  updatedAt: string;
+}
+
+export interface ChatAgentProduct {
+  id: string;
+  userId: string;
+  name: string;
+  price: number | null;
+  currency: string;
+  colors: string[];
+  description: string;
+  details: string;
+  stockStatus: ChatAgentStockStatus;
+  imageUrl: string | null;
+  productUrl: string | null;
+  sourceUrl: string | null;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatAgentOrderCapture {
+  isOrderConfirmed: boolean;
+  customerName: string | null;
+  phone: string | null;
+  address: string | null;
+  productName: string | null;
+  quantity: number | null;
+  color: string | null;
+  notes: string | null;
+  estimatedTotal: number | null;
+  currency: string | null;
+}
+
+export interface ChatAgentReplyResult {
+  replyText: string;
+  matchedProduct: ChatAgentProduct | null;
+  imageAttachment: { url: string; label: string } | null;
+  orderCapture: ChatAgentOrderCapture;
+  missingOrderFields: string[];
+  intent: string;
+  createdOrder: CrmOrderRecord | null;
+  createdCustomerId: string | null;
+}
+

@@ -816,6 +816,18 @@ const SCHEMA_STATEMENTS: string[] = [
     received_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_webhook_events_time ON webhook_events (received_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS chat_agent_configs (
+    user_id TEXT PRIMARY KEY,
+    config_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS chat_agent_products (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    product_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_chat_agent_products_user ON chat_agent_products (user_id, updated_at DESC)`,
 ];
 
 export async function ensureD1Schema(): Promise<void> {
@@ -831,7 +843,7 @@ export async function ensureD1Schema(): Promise<void> {
       {
         sql: `SELECT name FROM sqlite_master
          WHERE type = 'table'
-           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'admin_integration_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'saved_replies', 'custom_posts', 'smm_accounts', 'smm_comments', 'media_folders', 'media_items', 'crm_customers', 'crm_orders', 'team_staff', 'team_tasks', 'automation_workflows', 'automation_runs', 'notifications', 'notification_preferences', 'campaigns', 'workspace_settings', 'audit_logs', 'webhook_events')`,
+           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'admin_integration_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'saved_replies', 'custom_posts', 'smm_accounts', 'smm_comments', 'media_folders', 'media_items', 'crm_customers', 'crm_orders', 'team_staff', 'team_tasks', 'automation_workflows', 'automation_runs', 'notifications', 'notification_preferences', 'campaigns', 'workspace_settings', 'audit_logs', 'webhook_events', 'chat_agent_configs', 'chat_agent_products')`,
         params: [],
       },
       { sql: 'PRAGMA table_info(schedules)', params: [] },
@@ -841,7 +853,7 @@ export async function ensureD1Schema(): Promise<void> {
       { sql: 'PRAGMA table_info(custom_posts)', params: [] },
       { sql: 'PRAGMA table_info(saved_replies)', params: [] },
     ]);
-    if (existingTables.results.length >= 31) {
+    if (existingTables.results.length >= 33) {
       tablesAlreadyExist = true;
     }
     const readCols = (res: { results: Record<string, unknown>[] }) =>

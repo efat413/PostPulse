@@ -1,9 +1,15 @@
 import crypto from 'node:crypto';
 import {
   ALL_PLATFORMS,
+  INBOX_PLATFORM_CAPABILITIES,
   PLATFORM_META,
   type ActivityLog,
   type CalendarQueueSettings,
+  type ChatAgentConfig,
+  type ChatAgentLanguage,
+  type ChatAgentProduct,
+  type ChatAgentStockStatus,
+  type ChatAgentTone,
   type ConnectionPingResult,
   type ConnectionSummary,
   type CrmCustomerCategory,
@@ -168,6 +174,15 @@ import {
   runSmmAiAssist,
 } from './smmAi.ts';
 import {
+  crawlWebsiteForProducts,
+  importProductsFromConnectedFacebookPage,
+  listConnectedFacebookSources,
+  maybeCreateOrderFromCapture,
+  runAutoReplyForConversation,
+  runChatAgentTurn,
+  type ChatTurnMessage,
+} from './chatAgent.ts';
+import {
   ALL_STAFF_PERMISSIONS,
   buildAnalyticsReport,
   buildCampaignPerformance,
@@ -211,8 +226,10 @@ import {
   appendAuditLog,
   appendLog,
   appendNotification,
+  createDefaultChatAgentConfig,
   createDefaultNotificationPreferences,
   createDefaultSiteConfig,
+  getChatAgentConfigForUser,
   getDatabaseStatus,
   getNotificationPreferencesForUser,
   getWorkspaceSettingsForUser,
@@ -4194,6 +4211,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       let stored = 0;
+      const autoReplyTargets: Array<{ userId: string; conversationId: string }> = [];
       await saveDb((draft) => {
         for (const msg of incoming) {
           const matchingChannels = (draft.messagingChannels ?? []).filter(
@@ -4204,10 +4222,17 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           );
           for (const ch of matchingChannels) {
             const res = upsertInboundMessageInDb(draft, ch, msg);
-            if (res.inserted) stored += 1;
+            if (res.inserted) {
+              stored += 1;
+              autoReplyTargets.push({ userId: ch.userId, conversationId: res.conversation.id });
+            }
           }
         }
       });
+
+      for (const target of autoReplyTargets) {
+        void runAutoReplyForConversation(target.userId, target.conversationId);
+      }
 
       return jsonResponse({ ok: true, received: incoming.length, stored });
     }
@@ -4236,12 +4261,20 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       }
 
       let stored = 0;
+      let autoReplyTarget: { userId: string; conversationId: string } | null = null;
       await saveDb((draft) => {
         const fresh = (draft.messagingChannels ?? []).find((ch) => ch.id === channelId);
         if (!fresh || !fresh.enabled) return;
         const res = upsertInboundMessageInDb(draft, fresh, incoming);
-        if (res.inserted) stored += 1;
+        if (res.inserted) {
+          stored += 1;
+          autoReplyTarget = { userId: fresh.userId, conversationId: res.conversation.id };
+        }
       });
+      if (autoReplyTarget) {
+        const t = autoReplyTarget as { userId: string; conversationId: string };
+        void runAutoReplyForConversation(t.userId, t.conversationId);
+      }
       return jsonResponse({ ok: true, stored });
     }
 
@@ -4639,6 +4672,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         return jsonResponse({ error: fetched.error || 'Unable to sync Telegram updates.' }, 400);
       }
       let added = 0;
+      const autoReplyConvIds = new Set<string>();
       await saveDb((draft) => {
         const fresh = (draft.messagingChannels ?? []).find(
           (c) => c.id === channelId && c.userId === auth.user.id
@@ -4646,9 +4680,15 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         if (!fresh) return;
         for (const msg of fetched.messages) {
           const outcome = upsertInboundMessageInDb(draft, fresh, msg);
-          if (outcome.inserted) added += 1;
+          if (outcome.inserted) {
+            added += 1;
+            autoReplyConvIds.add(outcome.conversation.id);
+          }
         }
       });
+      for (const convId of autoReplyConvIds) {
+        void runAutoReplyForConversation(auth.user.id, convId);
+      }
       return jsonResponse({ ok: true, fetched: fetched.messages.length, added });
     }
 
@@ -4926,6 +4966,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           target.internalNotes = (target.internalNotes ?? []).filter(
             (n) => n.id !== body.removeNoteId
           );
+        }
+        if (typeof body.aiAgentPaused === 'boolean') {
+          target.aiAgentPaused = body.aiAgentPaused;
         }
         target.updatedAt = new Date().toISOString();
         const { userId: _uid, ...rest } = target;
@@ -7527,6 +7570,530 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             : 502;
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'SEO caption request failed.' },
+          statusCode
+        );
+      }
+    }
+
+    // --- Per-User SMM Chat AI Sales & Order Agent ---
+    const sanitizeChatProductInput = (
+      raw: Record<string, unknown>,
+      userId: string,
+      existing?: ChatAgentProduct
+    ): ChatAgentProduct | null => {
+      const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 180) : existing?.name ?? '';
+      if (!name) return null;
+      const nowIso = new Date().toISOString();
+      let price: number | null = existing?.price ?? null;
+      if (raw.price === null || raw.price === '') {
+        price = null;
+      } else if (raw.price !== undefined) {
+        const n = Number(raw.price);
+        price = Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+      }
+      const currency =
+        typeof raw.currency === 'string' && raw.currency.trim()
+          ? raw.currency.trim().toUpperCase().slice(0, 8)
+          : existing?.currency || 'BDT';
+      let colors: string[] = existing?.colors ?? [];
+      if (Array.isArray(raw.colors)) {
+        colors = Array.from(
+          new Set(raw.colors.map((c) => String(c ?? '').trim().slice(0, 40)).filter(Boolean))
+        ).slice(0, 20);
+      } else if (typeof raw.colors === 'string') {
+        colors = Array.from(
+          new Set(raw.colors.split(',').map((c) => c.trim().slice(0, 40)).filter(Boolean))
+        ).slice(0, 20);
+      }
+      const stockRaw =
+        typeof raw.stockStatus === 'string' ? raw.stockStatus.trim().toLowerCase() : existing?.stockStatus ?? 'in_stock';
+      const stockStatus: ChatAgentStockStatus =
+        stockRaw === 'out_of_stock'
+          ? 'out_of_stock'
+          : stockRaw === 'preorder'
+            ? 'preorder'
+            : 'in_stock';
+      const normalizeOptUrl = (val: unknown, fallback: string | null): string | null => {
+        if (val === null || val === '') return null;
+        if (typeof val !== 'string') return fallback;
+        const t = val.trim();
+        if (!t) return null;
+        const valid = validatePublicWebUrl(t);
+        return valid ? valid.toString() : null;
+      };
+      return {
+        id: existing?.id ?? `prd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        userId,
+        name,
+        price,
+        currency,
+        colors,
+        description:
+          typeof raw.description === 'string'
+            ? raw.description.trim().slice(0, 1200)
+            : existing?.description ?? '',
+        details:
+          typeof raw.details === 'string'
+            ? raw.details.trim().slice(0, 1200)
+            : existing?.details ?? '',
+        stockStatus,
+        imageUrl: normalizeOptUrl(raw.imageUrl, existing?.imageUrl ?? null),
+        productUrl: normalizeOptUrl(raw.productUrl, existing?.productUrl ?? null),
+        sourceUrl: normalizeOptUrl(raw.sourceUrl, existing?.sourceUrl ?? null),
+        enabled: typeof raw.enabled === 'boolean' ? raw.enabled : existing?.enabled ?? true,
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+    };
+
+    if (method === 'GET' && pathname === '/api/smm/chat-agent/config') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const userId = auth.user.id;
+      const config = getChatAgentConfigForUser(db, userId);
+      const products = (db.chatAgentProducts ?? [])
+        .filter((p) => p.userId === userId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const facebookSources = listConnectedFacebookSources(db, userId);
+      const custMap = new Map(
+        (db.crmCustomers ?? []).filter((c) => c.userId === userId).map((c) => [c.id, c])
+      );
+      const capturedOrders = (db.crmOrders ?? [])
+        .filter((o) => o.userId === userId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 100)
+        .map((o) => {
+          const cust = custMap.get(o.customerId);
+          return {
+            ...o,
+            customerName: cust?.name ?? 'Customer',
+            customerPhone: cust?.phone ?? null,
+            platform: cust?.platform ?? 'other',
+            isAiOrder: Boolean(cust?.tags?.includes('ai-order')),
+          };
+        });
+      return jsonResponse({ config, products, facebookSources, capturedOrders });
+    }
+
+    if (method === 'PUT' && pathname === '/api/smm/chat-agent/config') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const userId = auth.user.id;
+      let saved: ChatAgentConfig | null = null;
+      await saveDb((draft) => {
+        draft.chatAgentConfigs ??= [];
+        const existing = getChatAgentConfigForUser(draft, userId);
+        const langRaw = String(body.language ?? existing.language).toLowerCase();
+        const language: ChatAgentLanguage =
+          langRaw === 'bn' || langRaw === 'banglish' || langRaw === 'en' ? langRaw : 'auto';
+        const toneRaw = String(body.tone ?? existing.tone).toLowerCase();
+        const tone: ChatAgentTone =
+          toneRaw === 'professional' || toneRaw === 'casual' ? toneRaw : 'friendly';
+        let websiteUrl = existing.websiteUrl;
+        if (typeof body.websiteUrl === 'string') {
+          const t = body.websiteUrl.trim();
+          if (!t) {
+            websiteUrl = '';
+          } else {
+            const valid = validatePublicWebUrl(t);
+            websiteUrl = valid ? valid.toString() : existing.websiteUrl;
+          }
+        }
+        const next: ChatAgentConfig = {
+          ...createDefaultChatAgentConfig(userId),
+          ...existing,
+          userId,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
+          agentName:
+            typeof body.agentName === 'string' && body.agentName.trim()
+              ? body.agentName.trim().slice(0, 80)
+              : existing.agentName,
+          storeName:
+            typeof body.storeName === 'string'
+              ? body.storeName.trim().slice(0, 120)
+              : existing.storeName,
+          language,
+          tone,
+          customInstructions:
+            typeof body.customInstructions === 'string'
+              ? body.customInstructions.trim().slice(0, 6000)
+              : existing.customInstructions,
+          deliveryInfo:
+            typeof body.deliveryInfo === 'string'
+              ? body.deliveryInfo.trim().slice(0, 2000)
+              : existing.deliveryInfo,
+          websiteUrl,
+          autoSendImages:
+            typeof body.autoSendImages === 'boolean'
+              ? body.autoSendImages
+              : existing.autoSendImages,
+          autoConfirmOrders:
+            typeof body.autoConfirmOrders === 'boolean'
+              ? body.autoConfirmOrders
+              : existing.autoConfirmOrders,
+          updatedAt: new Date().toISOString(),
+        };
+        const idx = draft.chatAgentConfigs.findIndex((c) => c.userId === userId);
+        if (idx >= 0) draft.chatAgentConfigs[idx] = next;
+        else draft.chatAgentConfigs.push(next);
+        saved = next;
+      });
+      return jsonResponse({ config: saved });
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/chat-agent/products') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const products = (db.chatAgentProducts ?? [])
+        .filter((p) => p.userId === auth.user.id)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return jsonResponse({ products });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/chat-agent/products') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const rawList = Array.isArray(body.products) ? body.products : [body];
+      const created: ChatAgentProduct[] = [];
+      for (const item of rawList.slice(0, 30)) {
+        if (!item || typeof item !== 'object') continue;
+        const p = sanitizeChatProductInput(item as Record<string, unknown>, auth.user.id);
+        if (p) created.push(p);
+      }
+      if (created.length === 0) {
+        return jsonResponse({ error: 'Enter a valid product name.' }, 400);
+      }
+      await saveDb((draft) => {
+        draft.chatAgentProducts ??= [];
+        for (const p of created) {
+          draft.chatAgentProducts.unshift(p);
+        }
+      });
+      return jsonResponse(
+        Array.isArray(body.products) ? { products: created } : { product: created[0], products: created },
+        201
+      );
+    }
+
+    const chatAgentProductMatch =
+      /^\/api\/smm\/chat-agent\/products\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && chatAgentProductMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const prodId = chatAgentProductMatch[1];
+      const body = await readJsonBody(request);
+      let updated: ChatAgentProduct | null = null;
+      await saveDb((draft) => {
+        draft.chatAgentProducts ??= [];
+        const idx = draft.chatAgentProducts.findIndex(
+          (p) => p.id === prodId && p.userId === auth.user.id
+        );
+        if (idx < 0) return;
+        const next = sanitizeChatProductInput(body, auth.user.id, draft.chatAgentProducts[idx]);
+        if (!next) return;
+        draft.chatAgentProducts[idx] = next;
+        updated = next;
+      });
+      if (!updated) return jsonResponse({ error: 'Product not found.' }, 404);
+      return jsonResponse({ product: updated });
+    }
+
+    if (method === 'DELETE' && chatAgentProductMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const prodId = chatAgentProductMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const beforeLen = (draft.chatAgentProducts ?? []).length;
+        draft.chatAgentProducts = (draft.chatAgentProducts ?? []).filter(
+          (p) => !(p.id === prodId && p.userId === auth.user.id)
+        );
+        removed = draft.chatAgentProducts.length < beforeLen;
+      });
+      if (!removed) return jsonResponse({ error: 'Product not found.' }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/chat-agent/crawl-url') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const url = typeof body.url === 'string' ? body.url.trim() : '';
+      if (!url) return jsonResponse({ error: 'Enter a website or page URL.' }, 400);
+      try {
+        const db = await refreshDbFromD1();
+        const crawled = await crawlWebsiteForProducts(db, auth.user.id, url);
+        return jsonResponse(crawled);
+      } catch (err) {
+        const statusCode =
+          typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 400;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to scan website URL.' },
+          statusCode
+        );
+      }
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/chat-agent/import-facebook') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const sourceKey = typeof body.sourceKey === 'string' ? body.sourceKey.trim() : '';
+      if (!sourceKey) {
+        return jsonResponse({ error: 'Select a connected Facebook Page.' }, 400);
+      }
+      try {
+        const db = await refreshDbFromD1();
+        const imported = await importProductsFromConnectedFacebookPage(db, auth.user.id, sourceKey);
+        return jsonResponse(imported);
+      } catch (err) {
+        const statusCode =
+          typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 400;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to import from Facebook Page.' },
+          statusCode
+        );
+      }
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/chat-agent/test-chat') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+      const messages: ChatTurnMessage[] = rawMessages
+        .map((m) => {
+          if (!m || typeof m !== 'object') return null;
+          const row = m as Record<string, unknown>;
+          const text = typeof row.text === 'string' ? row.text.trim().slice(0, 1500) : '';
+          if (!text) return null;
+          return {
+            role: row.role === 'agent' ? 'agent' : 'customer',
+            text,
+          } satisfies ChatTurnMessage;
+        })
+        .filter((m): m is ChatTurnMessage => m !== null);
+      if (messages.length === 0) {
+        return jsonResponse({ error: 'Send a message to test your AI Agent.' }, 400);
+      }
+
+      try {
+        const db = await refreshDbFromD1();
+        const result = await runChatAgentTurn(db, auth.user.id, {
+          messages,
+          customerName:
+            typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 80) : 'Test Customer',
+          platform: 'simulator',
+        });
+
+        let createdOrder = null;
+        let createdCustomerId: string | null = null;
+        if (Boolean(body.saveOrderToCrm) && result.orderCapture.isOrderConfirmed) {
+          await saveDb((draft) => {
+            const outcome = maybeCreateOrderFromCapture(draft, {
+              userId: auth.user.id,
+              conversation: null,
+              platform: 'other',
+              senderName:
+                result.orderCapture.customerName ||
+                (typeof body.customerName === 'string' ? body.customerName.trim() : 'Test Customer'),
+              orderCapture: result.orderCapture,
+              matchedProduct: result.matchedProduct,
+            });
+            if (outcome) {
+              createdOrder = outcome.order;
+              createdCustomerId = outcome.customer.id;
+            }
+          });
+        }
+
+        return jsonResponse({
+          result: {
+            ...result,
+            createdOrder,
+            createdCustomerId,
+          },
+        });
+      } catch (err) {
+        const statusCode =
+          typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'AI Agent test failed.' },
+          statusCode
+        );
+      }
+    }
+
+    const inboxAiAgentMatch =
+      /^\/api\/inbox\/conversations\/([a-zA-Z0-9_-]{3,80})\/ai-agent-reply$/.exec(pathname);
+    if (method === 'POST' && inboxAiAgentMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const convId = inboxAiAgentMatch[1];
+      const body = await readJsonBody(request).catch((): Record<string, unknown> => ({}));
+      const sendNow = Boolean(body.sendNow);
+
+      const db = await refreshDbFromD1();
+      const conv = (db.inboxConversations ?? []).find(
+        (c) => c.id === convId && c.userId === auth.user.id
+      );
+      if (!conv) {
+        return jsonResponse({ error: 'Conversation not found.' }, 404);
+      }
+
+      const convMsgs = (db.inboxMessages ?? [])
+        .filter((m) => m.conversationId === convId && m.userId === auth.user.id)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+      const history: ChatTurnMessage[] = convMsgs.map((m) => ({
+        role: m.direction === 'inbound' ? 'customer' : 'agent',
+        text: m.text,
+      }));
+      if (history.length === 0) {
+        return jsonResponse({ error: 'No messages in this conversation yet.' }, 400);
+      }
+
+      try {
+        const turnResult = await runChatAgentTurn(db, auth.user.id, {
+          messages: history,
+          customerName: conv.senderName,
+          platform: conv.platform,
+        });
+
+        let createdOrder: CrmOrderRecord | null = null;
+        let createdCustomerId: string | null = null;
+        let sentMessage: Record<string, unknown> | null = null;
+
+        if (sendNow) {
+          const channel = (db.messagingChannels ?? []).find(
+            (c) => c.id === conv.channelId && c.userId === auth.user.id
+          );
+          const caps = INBOX_PLATFORM_CAPABILITIES[conv.platform];
+          const attachment: InboxAttachment | undefined =
+            turnResult.imageAttachment && caps.image
+              ? {
+                  type: 'image',
+                  url: turnResult.imageAttachment.url,
+                  label: turnResult.imageAttachment.label,
+                }
+              : undefined;
+
+          let deliveryStatus: 'sent' | 'failed' = 'failed';
+          let errorMessage: string | undefined;
+          let externalMessageId: string | undefined;
+          if (!channel || !channel.enabled) {
+            errorMessage = 'Connected channel is unavailable or paused.';
+          } else {
+            const sent = await sendChannelReply({
+              channel,
+              recipientExternalId: conv.externalUserId,
+              text: turnResult.replyText,
+              attachment,
+              lastInboundAt: conv.lastInboundAt,
+            });
+            deliveryStatus = sent.ok ? 'sent' : 'failed';
+            errorMessage = sent.error;
+            externalMessageId = sent.externalMessageId;
+          }
+
+          const nowIso = new Date().toISOString();
+          const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          await saveDb((draft) => {
+            const target = (draft.inboxConversations ?? []).find(
+              (c) => c.id === convId && c.userId === auth.user.id
+            );
+            if (!target) return;
+            if (turnResult.orderCapture.isOrderConfirmed) {
+              const outcome = maybeCreateOrderFromCapture(draft, {
+                userId: auth.user.id,
+                conversation: target,
+                platform: target.platform,
+                senderName: target.senderName,
+                senderHandle: target.senderHandle,
+                externalUserId: target.externalUserId,
+                orderCapture: turnResult.orderCapture,
+                matchedProduct: turnResult.matchedProduct,
+              });
+              if (outcome) {
+                createdOrder = outcome.order;
+                createdCustomerId = outcome.customer.id;
+              }
+            }
+            const record = {
+              id: msgId,
+              userId: auth.user.id,
+              conversationId: convId,
+              channelId: conv.channelId,
+              platform: conv.platform,
+              direction: 'outbound' as const,
+              externalMessageId,
+              text: turnResult.replyText,
+              attachment,
+              deliveryStatus,
+              errorMessage,
+              sentByAiAgent: true,
+              matchedProductId: turnResult.matchedProduct?.id ?? null,
+              orderId: createdOrder ? (createdOrder as { id: string }).id : null,
+              createdAt: nowIso,
+            };
+            draft.inboxMessages ??= [];
+            draft.inboxMessages.push(record);
+            target.unreadCount = 0;
+            if (deliveryStatus === 'sent') target.lastDirection = 'outbound';
+            target.lastMessageText = turnResult.replyText.slice(0, 240);
+            target.lastMessageAt = nowIso;
+            target.updatedAt = nowIso;
+            const { userId: _u, ...pub } = record;
+            sentMessage = pub;
+          });
+        } else if (turnResult.orderCapture.isOrderConfirmed && Boolean(body.saveOrderIfConfirmed)) {
+          await saveDb((draft) => {
+            const target = (draft.inboxConversations ?? []).find(
+              (c) => c.id === convId && c.userId === auth.user.id
+            );
+            if (!target) return;
+            const outcome = maybeCreateOrderFromCapture(draft, {
+              userId: auth.user.id,
+              conversation: target,
+              platform: target.platform,
+              senderName: target.senderName,
+              senderHandle: target.senderHandle,
+              externalUserId: target.externalUserId,
+              orderCapture: turnResult.orderCapture,
+              matchedProduct: turnResult.matchedProduct,
+            });
+            if (outcome) {
+              createdOrder = outcome.order;
+              createdCustomerId = outcome.customer.id;
+            }
+          });
+        }
+
+        return jsonResponse({
+          result: {
+            ...turnResult,
+            createdOrder,
+            createdCustomerId,
+          },
+          sentMessage,
+        });
+      } catch (err) {
+        const statusCode =
+          typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'AI Agent reply failed.' },
           statusCode
         );
       }

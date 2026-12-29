@@ -6,6 +6,7 @@ import {
   Bell,
   BellOff,
   Bookmark,
+  Bot,
   Check,
   CheckCircle2,
   Clock,
@@ -68,6 +69,10 @@ function isConversationBookmarked(conv: InboxConversation): boolean {
 
 function isConversationOrdered(conv: InboxConversation): boolean {
   return (conv.tags ?? []).some((t) => t.toLowerCase() === ORDER_TAG);
+}
+
+function isConversationAiOrdered(conv: InboxConversation): boolean {
+  return (conv.tags ?? []).some((t) => t.toLowerCase() === 'ai-order');
 }
 
 function InboxPlatformBadge({
@@ -311,6 +316,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
   const [newSavedText, setNewSavedText] = useState('');
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [aiDrafting, setAiDrafting] = useState(false);
+  const [aiAgentRunning, setAiAgentRunning] = useState(false);
   const [creatingTask, setCreatingTask] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachType, setAttachType] = useState<InboxAttachmentType>('image');
@@ -932,6 +938,50 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     }
   }
 
+  async function handleRunAiAgentDraft() {
+    if (!activeConversation) return;
+    setAiAgentRunning(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.runInboxAiAgentReply(token, activeConversation.id, {
+        sendNow: false,
+        saveOrderIfConfirmed: true,
+      });
+      const r = res.result;
+      setReplyText(r.replyText);
+      if (r.imageAttachment?.url && safeExternalHref(r.imageAttachment.url)) {
+        setAttachType('image');
+        setAttachUrl(r.imageAttachment.url);
+        setAttachOpen(true);
+      }
+      if (r.createdOrder) {
+        await loadOverview(true);
+        setNotice(
+          `AI Agent confirmed order ${r.createdOrder.orderCode}, tagged this chat, and drafted the confirmation reply.`
+        );
+      } else if (r.matchedProduct && r.imageAttachment?.url) {
+        setNotice(
+          `AI Agent matched "${r.matchedProduct.name}" and attached its product image. Review and press Send.`
+        );
+      } else if (r.missingOrderFields.length > 0 && r.intent === 'order_details') {
+        setNotice(
+          `AI Agent draft ready. Still waiting on customer for: ${r.missingOrderFields.join(', ')}.`
+        );
+      } else {
+        setNotice('AI Agent reply inserted from your product catalog and instructions. Review before sending.');
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to run your AI Chat Agent. Check AI Chat Agent setup and API key.'
+      );
+    } finally {
+      setAiAgentRunning(false);
+    }
+  }
+
   async function handleEscalateToTask() {
     if (!activeConversation) return;
     setCreatingTask(true);
@@ -1462,7 +1512,13 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                             {isConversationOrdered(conv) && (
                               <span className="px-1.5 py-0.5 text-[10px] leading-none font-medium rounded bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-0.5">
                                 <ShoppingBag className="w-2.5 h-2.5" />
-                                Order
+                                {isConversationAiOrdered(conv) ? 'AI Order' : 'Order'}
+                              </span>
+                            )}
+                            {conv.aiAgentPaused && (
+                              <span className="px-1.5 py-0.5 text-[10px] leading-none font-medium rounded bg-slate-100 text-slate-500 border border-slate-200 inline-flex items-center gap-0.5">
+                                <Bot className="w-2.5 h-2.5" />
+                                AI Paused
                               </span>
                             )}
                             {conv.priority && conv.priority !== 'normal' && (
@@ -1634,6 +1690,34 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
 
                       <button
                         type="button"
+                        disabled={convActionBusy}
+                        onClick={() =>
+                          void handleUpdateConv(
+                            { aiAgentPaused: !activeConversation.aiAgentPaused },
+                            activeConversation.aiAgentPaused
+                              ? 'AI Agent auto-reply resumed for this chat.'
+                              : 'AI Agent auto-reply paused for this chat.'
+                          )
+                        }
+                        title={
+                          activeConversation.aiAgentPaused
+                            ? 'Resume AI Agent auto-reply for this customer'
+                            : 'Pause AI Agent auto-reply for this customer'
+                        }
+                        className={`px-2 py-1 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1 whitespace-nowrap ${
+                          activeConversation.aiAgentPaused
+                            ? 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+                            : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
+                        }`}
+                      >
+                        <Bot className="w-3.5 h-3.5" />
+                        <span className="hidden md:inline">
+                          {activeConversation.aiAgentPaused ? 'AI Paused' : 'AI On'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         disabled={creatingTask}
                         onClick={() => void handleEscalateToTask()}
                         title="Create follow-up task in Team & Staff"
@@ -1768,12 +1852,18 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                                   <div className="whitespace-pre-wrap break-words text-xs sm:text-sm">
                                     {highlightMatchedText(msg.text, searchQuery, isOut)}
                                   </div>
-                                  <div
-                                    className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums ${
-                                      isOut ? 'text-blue-100' : 'text-slate-400'
-                                    }`}
-                                  >
-                                    <span>{formatShortTime(msg.createdAt)}</span>
+                                    <div
+                                      className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums ${
+                                        isOut ? 'text-blue-100' : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {isOut && msg.sentByAiAgent && (
+                                        <span className="inline-flex items-center gap-0.5 font-sans font-semibold px-1 py-0.2 rounded bg-white/20 text-white">
+                                          <Bot className="w-2.5 h-2.5" />
+                                          AI Agent
+                                        </span>
+                                      )}
+                                      <span>{formatShortTime(msg.createdAt)}</span>
                                     {isOut && (
                                       <span
                                         className={
@@ -2014,16 +2104,28 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                             <Paperclip className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">Attach</span>
                           </button>
-                          <button
-                            type="button"
-                            disabled={aiDrafting}
-                            onClick={() => void handleGenerateAiDraft()}
-                            className="px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 text-xs inline-flex items-center gap-1 ml-auto"
-                            title="Insert AI draft reply (review required before sending)"
-                          >
-                            <Sparkles className={`w-3.5 h-3.5 text-blue-600 ${aiDrafting ? 'animate-pulse' : ''}`} />
-                            <span>{aiDrafting ? 'Drafting...' : 'AI Draft'}</span>
-                          </button>
+                          <div className="flex items-center gap-1 ml-auto">
+                            <button
+                              type="button"
+                              disabled={aiAgentRunning || aiDrafting}
+                              onClick={() => void handleRunAiAgentDraft()}
+                              className="px-2 py-1 rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50 text-xs font-medium inline-flex items-center gap-1"
+                              title="Draft reply using your trained AI Sales Agent (attaches matched product image & tracks orders)"
+                            >
+                              <Bot className={`w-3.5 h-3.5 ${aiAgentRunning ? 'animate-pulse' : ''}`} />
+                              <span>{aiAgentRunning ? 'Thinking...' : 'AI Agent'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={aiDrafting || aiAgentRunning}
+                              onClick={() => void handleGenerateAiDraft()}
+                              className="px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 text-xs inline-flex items-center gap-1"
+                              title="Insert quick AI draft reply (review required before sending)"
+                            >
+                              <Sparkles className={`w-3.5 h-3.5 text-blue-600 ${aiDrafting ? 'animate-pulse' : ''}`} />
+                              <span>{aiDrafting ? 'Drafting...' : 'AI Draft'}</span>
+                            </button>
+                          </div>
                         </div>
 
                         <div className="flex items-end gap-2">

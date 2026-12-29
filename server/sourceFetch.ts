@@ -98,7 +98,7 @@ function isBlockedHostname(hostname: string): boolean {
   return false;
 }
 
-async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -146,7 +146,7 @@ async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-async function readTextWithLimit(response: Response, maxBytes: number): Promise<string> {
+export async function readTextWithLimit(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) {
     const txt = await response.text();
     return txt.slice(0, maxBytes);
@@ -184,7 +184,7 @@ async function readTextWithLimit(response: Response, maxBytes: number): Promise<
   return new TextDecoder('utf-8', { fatal: false }).decode(combined);
 }
 
-function decodeHtmlEntities(input: string): string {
+export function decodeHtmlEntities(input: string): string {
   return input
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&nbsp;/gi, ' ')
@@ -207,7 +207,7 @@ function decodeHtmlEntities(input: string): string {
     });
 }
 
-function stripTagsToText(htmlOrXml: string): string {
+export function stripTagsToText(htmlOrXml: string): string {
   const withoutCdata = htmlOrXml.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
   const withoutBlocks = withoutCdata
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')

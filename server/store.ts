@@ -8,6 +8,8 @@ import {
   type CampaignRecord,
   type CampaignStatus,
   type CampaignTrackingLink,
+  type ChatAgentConfig,
+  type ChatAgentProduct,
   type CrmCustomerCategory,
   type CrmCustomerRecord,
   type CrmNote,
@@ -226,6 +228,8 @@ export interface DatabaseSchema {
   workspaceSettings: WorkspaceSettingsRecord[];
   auditLogs: AuditLogRecord[];
   webhookEvents: StoredWebhookEvent[];
+  chatAgentConfigs: ChatAgentConfig[];
+  chatAgentProducts: ChatAgentProduct[];
   adminCredential: AdminCredential | null;
   siteConfig: SiteConfig;
 }
@@ -428,6 +432,8 @@ function getMemoryDb(): DatabaseSchema {
       workspaceSettings: [],
       auditLogs: [],
       webhookEvents: [],
+      chatAgentConfigs: [],
+      chatAgentProducts: [],
       adminCredential: null,
       siteConfig: createDefaultSiteConfig(),
     };
@@ -643,6 +649,8 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     workspaceSettingsRes,
     auditLogsRes,
     webhookEventsRes,
+    chatAgentConfigsRes,
+    chatAgentProductsRes,
   ] = (await d1QueryMulti([
     {
       sql: 'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC',
@@ -764,6 +772,14 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       sql: 'SELECT id, platform, event_key, received_at FROM webhook_events ORDER BY received_at DESC LIMIT 500',
       params: [],
     },
+    {
+      sql: 'SELECT user_id, config_json, updated_at FROM chat_agent_configs',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, product_json, updated_at FROM chat_agent_products ORDER BY updated_at DESC LIMIT 1000',
+      params: [],
+    },
   ])) as unknown as [
     { results: Array<{ id: string; email: string; display_name: string; password_hash: string | null; role: string; approval_status: string; is_guest: number; created_at: string }> },
     { results: Array<{ id: string; email: string; password_hash: string; claimed_at: string }> },
@@ -795,6 +811,8 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     { results: Array<{ user_id: string; timezone: string; language: string; theme: string; data_retention_days: number; saved_filters_json: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; actor_user_id: string; actor_name: string; actor_role: string; action: string; resource_type: string; resource_id: string | null; details: string; created_at: string }> },
     { results: Array<{ id: string; platform: string; event_key: string; received_at: string }> },
+    { results: Array<{ user_id: string; config_json: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; product_json: string; updated_at: string }> },
   ];
 
   const users: StoredUser[] = usersRes.results.map((r) => ({
@@ -976,6 +994,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       internalNotes?: InboxInternalNote[];
       lastInboundAt?: string | null;
       lastDirection?: 'inbound' | 'outbound';
+      aiAgentPaused?: boolean;
     }>(r.meta_json, {});
     const status: InboxConversationStatus =
       r.status === 'pending' || r.status === 'resolved' || r.status === 'archived'
@@ -1000,13 +1019,19 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       lastMessageAt: r.last_message_at,
       lastInboundAt: meta.lastInboundAt ?? null,
       lastDirection: meta.lastDirection,
+      aiAgentPaused: Boolean(meta.aiAgentPaused),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
   });
 
   const inboxMessages: StoredInboxMessage[] = msgsRes.results.map((r) => {
-    const meta = safeParseJson<{ attachment?: InboxAttachment }>(r.meta_json, {});
+    const meta = safeParseJson<{
+      attachment?: InboxAttachment;
+      sentByAiAgent?: boolean;
+      matchedProductId?: string | null;
+      orderId?: string | null;
+    }>(r.meta_json, {});
     return {
       id: r.id,
       userId: r.user_id,
@@ -1022,6 +1047,9 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
           ? r.delivery_status
           : 'received',
       errorMessage: r.error_message ?? undefined,
+      sentByAiAgent: Boolean(meta.sentByAiAgent),
+      matchedProductId: meta.matchedProductId ?? null,
+      orderId: meta.orderId ?? null,
       createdAt: r.created_at,
     };
   });
@@ -1420,6 +1448,45 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     receivedAt: r.received_at,
   }));
 
+  const chatAgentConfigs: ChatAgentConfig[] = chatAgentConfigsRes.results
+    .map((r) => {
+      const parsed = safeParseJson<Partial<ChatAgentConfig>>(r.config_json, {});
+      return {
+        ...createDefaultChatAgentConfig(r.user_id),
+        ...parsed,
+        userId: r.user_id,
+        updatedAt: r.updated_at || parsed.updatedAt || new Date().toISOString(),
+      };
+    })
+    .filter((c) => Boolean(c.userId));
+
+  const chatAgentProducts: ChatAgentProduct[] = chatAgentProductsRes.results
+    .map((r) => {
+      const parsed = safeParseJson<Partial<ChatAgentProduct>>(r.product_json, {});
+      if (!parsed.name) return null;
+      return {
+        id: r.id,
+        userId: r.user_id,
+        name: String(parsed.name),
+        price: typeof parsed.price === 'number' && Number.isFinite(parsed.price) ? parsed.price : null,
+        currency: typeof parsed.currency === 'string' && parsed.currency.trim() ? parsed.currency.trim().toUpperCase() : 'BDT',
+        colors: Array.isArray(parsed.colors) ? parsed.colors.map(String).filter(Boolean) : [],
+        description: typeof parsed.description === 'string' ? parsed.description : '',
+        details: typeof parsed.details === 'string' ? parsed.details : '',
+        stockStatus:
+          parsed.stockStatus === 'out_of_stock' || parsed.stockStatus === 'preorder'
+            ? parsed.stockStatus
+            : 'in_stock',
+        imageUrl: typeof parsed.imageUrl === 'string' && parsed.imageUrl.trim() ? parsed.imageUrl.trim() : null,
+        productUrl: typeof parsed.productUrl === 'string' && parsed.productUrl.trim() ? parsed.productUrl.trim() : null,
+        sourceUrl: typeof parsed.sourceUrl === 'string' && parsed.sourceUrl.trim() ? parsed.sourceUrl.trim() : null,
+        enabled: parsed.enabled !== false,
+        createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : r.updated_at,
+        updatedAt: r.updated_at,
+      } satisfies ChatAgentProduct;
+    })
+    .filter((p): p is ChatAgentProduct => p !== null);
+
   const hydrated: DatabaseSchema = {
     users,
     connections,
@@ -1449,6 +1516,8 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     workspaceSettings,
     auditLogs,
     webhookEvents,
+    chatAgentConfigs,
+    chatAgentProducts,
     adminCredential,
     siteConfig,
   };
@@ -1562,6 +1631,12 @@ function buildRowMaps(db: DatabaseSchema) {
     ),
     auditLogs: new Map((db.auditLogs ?? []).map((a) => [a.id, JSON.stringify(a)])),
     webhookEvents: new Map((db.webhookEvents ?? []).map((e) => [e.id, JSON.stringify(e)])),
+    chatAgentConfigs: new Map(
+      (db.chatAgentConfigs ?? []).map((c) => [c.userId, JSON.stringify(c)])
+    ),
+    chatAgentProducts: new Map(
+      (db.chatAgentProducts ?? []).map((p) => [p.id, JSON.stringify(p)])
+    ),
     adminCredential: db.adminCredential ? JSON.stringify(db.adminCredential) : null,
     siteConfig: JSON.stringify(db.siteConfig),
   };
@@ -1882,6 +1957,7 @@ async function persistDiffToD1(
         internalNotes: c.internalNotes ?? [],
         lastInboundAt: c.lastInboundAt ?? null,
         lastDirection: c.lastDirection,
+        aiAgentPaused: Boolean(c.aiAgentPaused),
       });
       statements.push({
         sql: `INSERT OR REPLACE INTO inbox_conversations (id, user_id, channel_id, platform, external_user_id, sender_name, sender_handle, status, unread_count, last_message_text, last_message_at, meta_json, created_at, updated_at)
@@ -1935,7 +2011,14 @@ async function persistDiffToD1(
         m.text,
         m.deliveryStatus,
         m.errorMessage ?? null,
-        m.attachment ? JSON.stringify({ attachment: m.attachment }) : null,
+        m.attachment || m.sentByAiAgent || m.matchedProductId || m.orderId
+          ? JSON.stringify({
+              ...(m.attachment ? { attachment: m.attachment } : {}),
+              ...(m.sentByAiAgent ? { sentByAiAgent: true } : {}),
+              ...(m.matchedProductId ? { matchedProductId: m.matchedProductId } : {}),
+              ...(m.orderId ? { orderId: m.orderId } : {}),
+            })
+          : null,
         m.createdAt
       );
     }
@@ -2536,6 +2619,40 @@ async function persistDiffToD1(
     }
   }
 
+  // Chat agent configs diff
+  const afterAgentCfgs = new Map((db.chatAgentConfigs ?? []).map((c) => [c.userId, c]));
+  const deletedAgentCfgIds: string[] = [];
+  for (const [uid] of before.chatAgentConfigs) {
+    if (!afterAgentCfgs.has(uid)) deletedAgentCfgIds.push(uid);
+  }
+  pushBulkDeleteStatements(statements, 'chat_agent_configs', 'user_id', deletedAgentCfgIds);
+  for (const c of db.chatAgentConfigs ?? []) {
+    if (before.chatAgentConfigs.get(c.userId) !== JSON.stringify(c)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO chat_agent_configs (user_id, config_json, updated_at)
+         VALUES (?, ?, ?)`,
+        params: [c.userId, JSON.stringify(c), c.updatedAt || new Date().toISOString()],
+      });
+    }
+  }
+
+  // Chat agent products diff
+  const afterAgentProds = new Map((db.chatAgentProducts ?? []).map((p) => [p.id, p]));
+  const deletedAgentProdIds: string[] = [];
+  for (const [id] of before.chatAgentProducts) {
+    if (!afterAgentProds.has(id)) deletedAgentProdIds.push(id);
+  }
+  pushBulkDeleteStatements(statements, 'chat_agent_products', 'id', deletedAgentProdIds);
+  for (const p of db.chatAgentProducts ?? []) {
+    if (before.chatAgentProducts.get(p.id) !== JSON.stringify(p)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO chat_agent_products (id, user_id, product_json, updated_at)
+         VALUES (?, ?, ?, ?)`,
+        params: [p.id, p.userId, JSON.stringify(p), p.updatedAt || new Date().toISOString()],
+      });
+    }
+  }
+
   // Site config diff
   const afterConfig = JSON.stringify(db.siteConfig);
   if (afterConfig !== before.siteConfig) {
@@ -2701,6 +2818,37 @@ export function getWorkspaceSettingsForUser(
   const row = (db.workspaceSettings ?? []).find((w) => w.userId === userId);
   if (!row) return createDefaultWorkspaceSettings(userId);
   return row;
+}
+
+export function createDefaultChatAgentConfig(userId: string): ChatAgentConfig {
+  return {
+    userId,
+    enabled: false,
+    agentName: 'Sales Assistant',
+    storeName: '',
+    language: 'auto',
+    tone: 'friendly',
+    customInstructions:
+      'Greet customers warmly. Answer questions clearly using only verified product details and prices. When a customer asks about a product, share its price, colors, and details. Guide them smoothly to confirm an order by collecting: Name, Delivery Address, Quantity, and Color (plus optional Phone number).',
+    deliveryInfo: '',
+    websiteUrl: '',
+    autoSendImages: true,
+    autoConfirmOrders: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getChatAgentConfigForUser(
+  db: DatabaseSchema,
+  userId: string
+): ChatAgentConfig {
+  const row = (db.chatAgentConfigs ?? []).find((c) => c.userId === userId);
+  if (!row) return createDefaultChatAgentConfig(userId);
+  return {
+    ...createDefaultChatAgentConfig(userId),
+    ...row,
+    userId,
+  };
 }
 
 export function appendAuditLog(

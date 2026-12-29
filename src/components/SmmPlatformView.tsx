@@ -2,6 +2,7 @@ import React from 'react';
 import {
   BarChart3,
   Bell,
+  Bot,
   CalendarDays,
   Contact2,
   Images,
@@ -25,6 +26,7 @@ import { SmmAiAssistantView } from './SmmAiAssistantView';
 import { SmmAnalyticsView } from './SmmAnalyticsView';
 import { SmmCalendarView } from './SmmCalendarView';
 import { SmmCampaignsView } from './SmmCampaignsView';
+import { SmmChatAgentView } from './SmmChatAgentView';
 import { SmmCommentsView } from './SmmCommentsView';
 import { SmmCrmView } from './SmmCrmView';
 import { SmmDashboardView } from './SmmDashboardView';
@@ -42,6 +44,7 @@ export type SmmTabId =
   | 'calendar'
   | 'media'
   | 'inbox'
+  | 'ai-agent'
   | 'comments'
   | 'crm'
   | 'quick-replies'
@@ -119,6 +122,13 @@ export const SMM_TABS: {
     description: 'All connected social media messages in one place',
     group: 'Engagement',
     icon: Inbox,
+  },
+  {
+    id: 'ai-agent',
+    label: 'AI Chat Agent',
+    description: 'Train your own sales agent with products, website or Facebook Page & auto-confirm orders',
+    group: 'Engagement',
+    icon: Bot,
   },
   {
     id: 'comments',
@@ -264,6 +274,17 @@ export function SmmPlatformView({
         <UnifiedInboxView
           token={token}
           onUnreadCountChange={onUnreadCountChange}
+        />
+      )}
+
+      {activeTab === 'ai-agent' && (
+        <SmmChatAgentView
+          token={token}
+          onNavigateTab={(tab) => {
+            if (SMM_TABS.some((t) => t.id === tab)) {
+              onTabChange(tab as SmmTabId);
+            }
+          }}
         />
       )}
 
