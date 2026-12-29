@@ -253,17 +253,21 @@ export function SmmAnalyticsView({ token }: { token: string }) {
               <div className="mt-3 flex h-36 items-end gap-2 overflow-x-auto pb-2">
                 {report.dailySeries.map((day) => {
                   const total = day.messages + day.comments + day.postsPublished + day.orders;
-                  const pct = Math.max(6, Math.round((total / maxDaily) * 100));
+                  const pct = total === 0 ? 0 : Math.max(8, Math.round((total / maxDaily) * 100));
                   return (
                     <div key={day.date} className="flex min-w-[44px] flex-col items-center gap-1">
                       <span className="text-[10px] font-semibold tabular-nums text-slate-600">
                         {total}
                       </span>
-                      <div
-                        className="w-7 rounded-t-md bg-blue-600 transition-all"
-                        style={{ height: `${pct}%` }}
-                        title={`${day.date}: ${day.messages} msgs, ${day.comments} comments, ${day.postsPublished} posts, ${day.orders} orders`}
-                      />
+                      <div className="flex h-24 w-7 items-end rounded-t-md bg-slate-100 overflow-hidden">
+                        {pct > 0 && (
+                          <div
+                            className="w-full rounded-t-md bg-blue-600 transition-all"
+                            style={{ height: `${pct}%` }}
+                            title={`${day.date}: ${day.messages} msgs, ${day.comments} comments, ${day.postsPublished} posts, ${day.orders} orders`}
+                          />
+                        )}
+                      </div>
                       <span className="text-[10px] text-slate-400">{day.date.slice(5)}</span>
                     </div>
                   );

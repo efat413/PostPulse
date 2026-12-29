@@ -4028,6 +4028,42 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             auth: 'Admin Bearer',
             purpose: 'Inspect live sanitized backend state',
           },
+          {
+            method: 'GET',
+            path: '/api/inbox/search',
+            auth: 'User Bearer',
+            purpose: 'Deep full-text search across inbox messages, phone numbers, customers, notes & tags',
+          },
+          {
+            method: 'GET',
+            path: '/api/smm/analytics',
+            auth: 'User Bearer',
+            purpose: 'Verified analytics & CSV/Excel/PDF reporting across real workspace records',
+          },
+          {
+            method: 'POST',
+            path: '/api/smm/ai/assist',
+            auth: 'User Bearer',
+            purpose: 'Drafts-only AI assistant for captions, replies, sentiment & translations',
+          },
+          {
+            method: 'POST',
+            path: '/api/smm/ai/seo-caption',
+            auth: 'User Bearer',
+            purpose: 'SEO caption generator & modifier with optional Google Search keyword grounding',
+          },
+          {
+            method: 'GET',
+            path: '/api/smm/settings/overview',
+            auth: 'User Bearer',
+            purpose: 'Inspect D1 configuration status, API readiness, retention & audit logs',
+          },
+          {
+            method: 'GET',
+            path: '/api/smm/settings/backup',
+            auth: 'User Bearer',
+            purpose: 'Export sanitized workspace backup snapshot as JSON',
+          },
         ],
         siteConfig: db.siteConfig,
       });
@@ -4291,8 +4327,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         if (clean.length <= 110) return clean;
         let idx = needleLower ? clean.toLowerCase().indexOf(needleLower) : -1;
         if (idx < 0 && qDigits.length >= 4) {
-          const digitTarget = normalizedPhoneTail && normalizedPhoneTail.length >= 6 ? normalizedPhoneTail : qDigits;
-          const m = clean.match(new RegExp(digitTarget.split('').join('[^\\d]*')));
+          const digitTarget = (
+            normalizedPhoneTail && normalizedPhoneTail.length >= 6 ? normalizedPhoneTail : qDigits
+          ).slice(0, 15);
+          const m = clean.match(new RegExp(digitTarget.split('').join('[^\\d]{0,3}')));
           if (m && typeof m.index === 'number') idx = m.index;
         }
         if (idx < 0) return `${clean.slice(0, 108)}…`;

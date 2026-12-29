@@ -161,6 +161,9 @@ export function BackendAdminView({
       const res = await api.loginAdmin({ email, password });
       setAdminToken(res.adminToken);
       setPassword('');
+      setPingItems(null);
+      setPingCheckedAt(null);
+      setPingError(null);
       await loadOverview(res.adminToken);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Admin authentication failed.');
@@ -452,12 +455,30 @@ export function BackendAdminView({
     },
   ];
 
+  const activeNavItem = adminNavItems.find((item) => item.id === tab) ?? adminNavItems[0];
+  const formattedUptime = (() => {
+    const total = Math.max(0, overview.runtime.uptimeSeconds || 0);
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hrs > 0) return `${hrs}h ${mins}m`;
+    if (mins > 0) return `${mins}m ${secs}s`;
+    return `${secs}s`;
+  })();
+
   return (
     <div className="space-y-6 min-w-0">
-      {/* Admin Command Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      {/* Executive Admin Command Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="min-w-0 space-y-1">
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <span>Admin Console</span>
+            <span aria-hidden="true">/</span>
+            <span className="font-medium text-slate-900 dark:text-slate-100">
+              {activeNavItem.label}
+            </span>
+          </div>
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
             Platform Administration
           </h2>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
@@ -567,56 +588,79 @@ export function BackendAdminView({
       </div>
 
       {/* Desktop Two-Pane Admin Workspace */}
-      <div className="grid grid-cols-1 xl:grid-cols-[224px_minmax(0,1fr)] gap-6 items-start">
-        <aside className="hidden xl:block sticky top-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 space-y-1">
-          {adminNavItems.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setTab(item.id);
-                  setError(null);
-                  setCmsNotice(null);
-                  setCmsError(null);
-                }}
-                className={`w-full px-3 py-2.5 rounded-lg text-left transition-colors flex items-start gap-2.5 ${
-                  active
-                    ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0 mt-0.5 opacity-90" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold truncate">{item.label}</span>
-                    {item.count && (
-                      <span
-                        className={`font-mono tabular-nums text-[11px] ${
-                          active
-                            ? 'text-white/80'
-                            : item.alert
-                              ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                              : 'text-slate-400'
-                        }`}
-                      >
-                        {item.count}
-                      </span>
-                    )}
+      <div className="grid grid-cols-1 xl:grid-cols-[248px_minmax(0,1fr)] gap-6 items-start">
+        <aside className="hidden xl:flex flex-col sticky top-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 gap-3">
+          <nav className="space-y-1" aria-label="Admin sections">
+            {adminNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(item.id);
+                    setError(null);
+                    setCmsNotice(null);
+                    setCmsError(null);
+                  }}
+                  className={`w-full px-3 py-2.5 rounded-lg text-left transition-colors flex items-start gap-2.5 ${
+                    active
+                      ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0 mt-0.5 opacity-90" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold truncate">{item.label}</span>
+                      {item.count && (
+                        <span
+                          className={`font-mono tabular-nums text-[11px] ${
+                            active
+                              ? 'text-white/80'
+                              : item.alert
+                                ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className={`text-[11px] truncate mt-0.5 ${
+                        active ? 'text-white/75' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {item.meta}
+                    </div>
                   </div>
-                  <div
-                    className={`text-[11px] truncate mt-0.5 ${
-                      active ? 'text-white/75' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {item.meta}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })}
+          </nav>
+
+          <dl className="pt-3 border-t border-slate-200 dark:border-slate-800 px-2 space-y-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-slate-500 dark:text-slate-400">Database</dt>
+              <dd className="font-mono text-slate-800 dark:text-slate-200">
+                {overview.runtime.database?.connected ? 'D1 Live' : 'Fallback'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-slate-500 dark:text-slate-400">Uptime</dt>
+              <dd className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                {formattedUptime}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-slate-500 dark:text-slate-400">Routes</dt>
+              <dd className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                {overview.routes.length}
+              </dd>
+            </div>
+          </dl>
         </aside>
 
         <div className="min-w-0 space-y-6">

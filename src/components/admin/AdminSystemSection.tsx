@@ -17,6 +17,7 @@ import {
   type RemoteDeletePlatformResult,
   type SystemKeyPingItem,
 } from '../../types';
+import { PingLatencyChart } from './AdminCharts';
 
 export type SystemSubView = 'database' | 'runtime' | 'routes';
 type TableName = 'posts' | 'users' | 'connections' | 'schedules' | 'logs';
@@ -797,6 +798,7 @@ export function AdminSystemSection({
                     </div>
                   ))}
                 </div>
+                <PingLatencyChart items={pingItems} />
               </div>
             )}
           </div>
@@ -886,7 +888,15 @@ export function AdminSystemSection({
               <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                 <dt className="text-slate-500">Server Uptime</dt>
                 <dd className="font-mono tabular-nums text-slate-900">
-                  {overview.runtime.uptimeSeconds}s
+                  {(() => {
+                    const total = Math.max(0, overview.runtime.uptimeSeconds || 0);
+                    const hrs = Math.floor(total / 3600);
+                    const mins = Math.floor((total % 3600) / 60);
+                    const secs = total % 60;
+                    if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
+                    if (mins > 0) return `${mins}m ${secs}s`;
+                    return `${secs}s`;
+                  })()}
                 </dd>
               </div>
               <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
@@ -1010,7 +1020,7 @@ export function AdminSystemSection({
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-4 sm:px-6 py-4 border-b border-slate-200">
             <h3 className="text-sm font-semibold text-slate-900">
-              Registered Express Backend Endpoints ({overview.routes.length})
+              Registered Backend API Endpoints ({overview.routes.length})
             </h3>
           </div>
 

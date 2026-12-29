@@ -240,12 +240,13 @@ function highlightMatchedText(
   if (!regex.test(text)) {
     const qDigits = q.replace(/\D/g, '');
     if (qDigits.length >= 5) {
-      const tail =
+      const tail = (
         qDigits.startsWith('880') && qDigits.length >= 11
           ? qDigits.slice(3)
           : qDigits.startsWith('0') && qDigits.length >= 10
             ? qDigits.slice(1)
-            : qDigits;
+            : qDigits
+      ).slice(0, 15);
       regex = new RegExp(`(${tail.split('').join('[^\\d]{0,3}')})`, 'gi');
     } else {
       regex = null;

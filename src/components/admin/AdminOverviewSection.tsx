@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { formatShortTime } from '../../lib/api';
 import type { AdminBackendOverview, SystemKeyPingItem, UserApprovalStatus } from '../../types';
-import { AdminCharts } from './AdminCharts';
+import { AdminCharts, PingLatencyChart } from './AdminCharts';
 import type { SystemSubView } from './AdminSystemSection';
 
 export type AdminSectionTab = 'overview' | 'members' | 'cms' | 'system' | 'deploy';
@@ -61,23 +61,27 @@ export function AdminOverviewSection({
   return (
     <div className="space-y-6 min-w-0">
       {/* 4-Column Hairline KPI Summary Strip */}
-      <div className="border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 overflow-hidden">
+      <div className="border border-slate-200 dark:border-slate-800 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 dark:bg-slate-800 overflow-hidden">
         <button
           type="button"
           onClick={() => onNavigateTab('members')}
-          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors min-w-0"
         >
-          <div className="text-xs font-medium text-slate-500">Pending Approvals</div>
-          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Pending Approvals
+          </div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
             <span
               className={`text-2xl font-semibold font-mono tabular-nums ${
-                overview.counts.pendingUsers > 0 ? 'text-amber-700' : 'text-slate-900'
+                overview.counts.pendingUsers > 0
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-slate-900 dark:text-slate-100'
               }`}
             >
               {overview.counts.pendingUsers}
             </span>
-            <span className="text-xs text-slate-500">
-              {overview.counts.users} total accounts
+            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {overview.counts.pendingUsers > 0 ? 'Needs review' : `${overview.counts.users} total`}
             </span>
           </div>
         </button>
@@ -85,28 +89,32 @@ export function AdminOverviewSection({
         <button
           type="button"
           onClick={() => onNavigateTab('members')}
-          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors min-w-0"
         >
-          <div className="text-xs font-medium text-slate-500">Approved Members</div>
-          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Approved Members
+          </div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
               {approvedMembersCount}
             </span>
-            <span className="text-xs text-slate-500">Active access</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">Active access</span>
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateTab('system')}
-          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors min-w-0"
         >
-          <div className="text-xs font-medium text-slate-500">Posts &amp; Rules</div>
-          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Posts &amp; Rules
+          </div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
               {overview.counts.posts}
             </span>
-            <span className="text-xs text-slate-500 font-mono tabular-nums">
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               {activeSchedulesCount} active rules
             </span>
           </div>
@@ -115,21 +123,25 @@ export function AdminOverviewSection({
         <button
           type="button"
           onClick={() => onNavigateTab('system', 'runtime')}
-          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors min-w-0"
+          className="bg-white dark:bg-slate-900 p-4 sm:p-5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors min-w-0"
         >
-          <div className="text-xs font-medium text-slate-500">AI Failover Keys</div>
-          <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            AI Failover Keys
+          </div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
             <span
               className={`text-2xl font-semibold font-mono tabular-nums ${
                 overview.runtime.geminiKeySlotsConfigured > 0
-                  ? 'text-emerald-700'
-                  : 'text-red-700'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-red-700 dark:text-red-400'
               }`}
             >
               {overview.runtime.geminiKeySlotsConfigured}
             </span>
-            <span className="text-xs text-slate-500">
-              {overview.siteConfig.niches.length} niches live
+            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {overview.runtime.geminiKeySlotsConfigured > 0
+                ? `${overview.siteConfig.niches.length} niches live`
+                : 'Unconfigured'}
             </span>
           </div>
         </button>
@@ -531,6 +543,7 @@ export function AdminOverviewSection({
                 </div>
               ))}
             </div>
+            <PingLatencyChart items={pingItems} />
           </div>
         )}
       </div>
