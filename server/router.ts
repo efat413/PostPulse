@@ -897,7 +897,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const envPass = getEnv('ADMIN_PASSCODE')?.trim() ?? '';
       if (
         (envEmail && email === envEmail) ||
-        (db.adminCredential && db.adminCredential.email === email)
+        (db.adminCredential && db.adminCredential.email.trim().toLowerCase() === email)
       ) {
         return jsonResponse(
           { error: 'Unable to register with this email address. Please use another email or sign in.' },
@@ -974,9 +974,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const envEmail = getEnv('ADMIN_EMAIL')?.trim().toLowerCase() ?? '';
       const db = await refreshDbFromD1();
 
+      const claimedAdminEmail = db.adminCredential?.email?.trim().toLowerCase() ?? '';
       const isEnvAdminMatch =
         envPass.length > 0 &&
-        (envEmail.length > 0 ? email === envEmail : !db.adminCredential || email === db.adminCredential.email) &&
+        (envEmail.length > 0 ? email === envEmail : !claimedAdminEmail || email === claimedAdminEmail) &&
         verifyEnvPasscode(password, envPass);
 
       if (isEnvAdminMatch) {
@@ -988,13 +989,13 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       const isEnvAdminEmail = envEmail.length > 0 && email === envEmail;
       const isClaimedAdminEmail =
-        !isEnvAdminEmail && db.adminCredential !== null && email === db.adminCredential.email;
+        !isEnvAdminEmail && claimedAdminEmail.length > 0 && email === claimedAdminEmail;
 
       if (isEnvAdminEmail || isClaimedAdminEmail) {
         let adminVerified = false;
         if (envPass.length > 0) {
           adminVerified = verifyEnvPasscode(password, envPass);
-        } else if (db.adminCredential && email === db.adminCredential.email) {
+        } else if (db.adminCredential && email === claimedAdminEmail) {
           adminVerified = verifyPassword(password, db.adminCredential.passwordHash);
         }
 
@@ -1005,7 +1006,7 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           return jsonResponse({ token, user: toPublicUser(adminUser), adminToken });
         }
 
-        if (envPass.length > 0 || (db.adminCredential && email === db.adminCredential.email)) {
+        if (envPass.length > 0 || (db.adminCredential && email === claimedAdminEmail)) {
           return jsonResponse({ error: 'Invalid email or password.' }, 401);
         }
       }
@@ -3169,12 +3170,12 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       const db = await refreshDbFromD1();
       const matchedAdminCred =
         db.adminCredential !== null &&
-        db.adminCredential.email === email &&
+        db.adminCredential.email.trim().toLowerCase() === email &&
         verifyPassword(password, db.adminCredential.passwordHash);
 
       const matchedAdminUser = db.users.find(
         (u) =>
-          u.email === email &&
+          u.email.trim().toLowerCase() === email &&
           u.role === 'admin' &&
           u.approvalStatus === 'approved' &&
           Boolean(u.passwordHash) &&

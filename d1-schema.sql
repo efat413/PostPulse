@@ -186,6 +186,9 @@ CREATE TABLE IF NOT EXISTS saved_replies (
   title TEXT NOT NULL,
   text TEXT NOT NULL,
   shortcut TEXT,
+  category TEXT NOT NULL DEFAULT 'custom',
+  is_favorite INTEGER NOT NULL DEFAULT 0,
+  variables_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

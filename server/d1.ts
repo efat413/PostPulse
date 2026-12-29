@@ -545,6 +545,9 @@ const SCHEMA_STATEMENTS: string[] = [
     title TEXT NOT NULL,
     text TEXT NOT NULL,
     shortcut TEXT,
+    category TEXT NOT NULL DEFAULT 'custom',
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    variables_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -870,10 +873,24 @@ export async function ensureD1Schema(): Promise<void> {
       }
     }
     if (extraAlters.length > 0) {
-      await d1Batch(extraAlters).catch(() => {});
+      try {
+        await d1Batch(extraAlters);
+      } catch (err) {
+        console.warn('D1 extra column batch migration failed, retrying individually:', err);
+        for (const alter of extraAlters) {
+          try {
+            await d1Query(alter.sql, alter.params ?? []);
+          } catch (singleErr) {
+            const msg = singleErr instanceof Error ? singleErr.message : String(singleErr);
+            if (!/duplicate column/i.test(msg)) {
+              console.error(`D1 migration failed for "${alter.sql}":`, singleErr);
+            }
+          }
+        }
+      }
     }
-  } catch {
-    // Fall back to full schema initialization if sqlite_master check is unavailable
+  } catch (err) {
+    console.warn('D1 table inspection failed, proceeding with full schema init:', err);
   }
 
   if (!tablesAlreadyExist) {
