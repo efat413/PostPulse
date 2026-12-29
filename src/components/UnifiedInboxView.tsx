@@ -247,9 +247,12 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
   const [sendingReply, setSendingReply] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [quickReplyOpen, setQuickReplyOpen] = useState(false);
+  const [quickReplySearch, setQuickReplySearch] = useState('');
   const [newSavedTitle, setNewSavedTitle] = useState('');
   const [newSavedText, setNewSavedText] = useState('');
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [aiDrafting, setAiDrafting] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachType, setAttachType] = useState<InboxAttachmentType>('image');
   const [attachUrl, setAttachUrl] = useState('');
@@ -711,6 +714,94 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
   const enabledChannelsCount = (overview?.channels ?? []).filter((c) => c.enabled).length;
   const staffOptions = overview?.staffOptions ?? [];
   const savedReplies = overview?.savedReplies ?? [];
+
+  const filteredSortedReplies = useMemo(() => {
+    const q = quickReplySearch.trim().toLowerCase();
+    return [...savedReplies]
+      .filter((sr) => {
+        if (!q) return true;
+        return (
+          sr.title.toLowerCase().includes(q) ||
+          sr.text.toLowerCase().includes(q) ||
+          (sr.shortcut ?? '').toLowerCase().includes(q) ||
+          (sr.category ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)));
+  }, [savedReplies, quickReplySearch]);
+
+  function applyReplyVariables(template: string, conv: InboxConversation | null): string {
+    if (!conv) return template;
+    const customerName = conv.senderName || 'there';
+    const platformName = INBOX_PLATFORM_META[conv.platform].shortName;
+    const handle = conv.senderHandle || conv.senderName || '';
+    return template
+      .replace(/\{\{\s*(customer_name|name)\s*\}\}/gi, customerName)
+      .replace(/\{\{\s*platform\s*\}\}/gi, platformName)
+      .replace(/\{\{\s*(handle|username)\s*\}\}/gi, handle);
+  }
+
+  async function handleGenerateAiDraft() {
+    if (!activeConversation) return;
+    setAiDrafting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const recentContext = messages
+        .slice(-6)
+        .map((m) => `${m.direction === 'inbound' ? 'Customer' : 'Agent'}: ${m.text}`)
+        .join('\n');
+      const lastInbound =
+        [...messages].reverse().find((m) => m.direction === 'inbound')?.text ||
+        activeConversation.lastMessageText ||
+        '';
+      const res = await api.runSmmAiAssist(token, {
+        task: 'reply_suggestions',
+        platform: activeConversation.platform,
+        prompt: `Draft one polite, concise reply for customer "${activeConversation.senderName}". Latest message: "${lastInbound}"`,
+        context: recentContext || undefined,
+      });
+      const suggestion = res.result.items?.[0] || res.result.summary;
+      if (!suggestion) {
+        setError('AI did not return a draft suggestion. Please try again.');
+        return;
+      }
+      setReplyText(suggestion);
+      setNotice('AI draft inserted for your review. Verify any details before sending.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to generate AI reply draft. Ensure a Gemini API key is configured.'
+      );
+    } finally {
+      setAiDrafting(false);
+    }
+  }
+
+  async function handleEscalateToTask() {
+    if (!activeConversation) return;
+    setCreatingTask(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const platformName = INBOX_PLATFORM_META[activeConversation.platform].shortName;
+      await api.createSmmTask(token, {
+        title: `Follow up: ${activeConversation.senderName} (${platformName})`,
+        description: activeConversation.lastMessageText?.slice(0, 400) || undefined,
+        taskType: 'conversation',
+        targetType: 'conversation',
+        targetId: activeConversation.id,
+        assignedToName: activeConversation.assignedTo || null,
+        priority: activeConversation.priority,
+      });
+      setNotice(`Task created in Team & Staff for ${activeConversation.senderName}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create team task.');
+    } finally {
+      setCreatingTask(false);
+    }
+  }
 
   const activeCaps = activeConversation
     ? INBOX_PLATFORM_CAPABILITIES[activeConversation.platform]
@@ -1238,6 +1329,19 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
 
                       <button
                         type="button"
+                        disabled={creatingTask}
+                        onClick={() => void handleEscalateToTask()}
+                        title="Create follow-up task in Team & Staff"
+                        className="px-2 py-1 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg border border-slate-200 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span className="hidden md:inline">
+                          {creatingTask ? 'Saving...' : 'Create Task'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         disabled={convActionBusy}
                         onClick={() =>
                           void handleUpdateConv(
@@ -1411,17 +1515,28 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                           )}
 
                           {quickReplyOpen && (
-                            <div className="space-y-2 max-h-44 overflow-y-auto">
-                              <div className="text-[11px] font-semibold text-slate-700">
-                                Saved / Quick Replies ({savedReplies.length})
+                            <div className="space-y-2 max-h-56 overflow-y-auto">
+                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+                                <div className="text-[11px] font-semibold text-slate-700">
+                                  Quick Replies ({filteredSortedReplies.length}/{savedReplies.length}) · Auto-fills variables
+                                </div>
+                                <input
+                                  type="search"
+                                  value={quickReplySearch}
+                                  onChange={(e) => setQuickReplySearch(e.target.value)}
+                                  placeholder="Search title, shortcut, category..."
+                                  className="px-2 py-1 text-[11px] bg-white border border-slate-300 rounded-md sm:w-52"
+                                />
                               </div>
-                              {savedReplies.length === 0 ? (
+                              {filteredSortedReplies.length === 0 ? (
                                 <div className="text-[11px] text-slate-500">
-                                  No saved replies yet. Add one below for instant reuse.
+                                  {savedReplies.length === 0
+                                    ? 'No saved replies yet. Add one below for instant reuse.'
+                                    : 'No templates match your search.'}
                                 </div>
                               ) : (
                                 <div className="space-y-1">
-                                  {savedReplies.map((sr) => (
+                                  {filteredSortedReplies.map((sr) => (
                                     <div
                                       key={sr.id}
                                       className="flex items-start justify-between gap-2 bg-white border border-slate-200 rounded-lg p-2"
@@ -1429,16 +1544,24 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          setReplyText(sr.text);
+                                          setReplyText(applyReplyVariables(sr.text, activeConversation));
                                           setQuickReplyOpen(false);
                                         }}
                                         className="text-left flex-1 min-w-0"
                                       >
-                                        <div className="text-xs font-semibold text-slate-900 truncate">
-                                          {sr.title}
+                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 truncate">
+                                          <span className="truncate">
+                                            {sr.isFavorite ? '★ ' : ''}
+                                            {sr.title}
+                                          </span>
+                                          {(sr.shortcut || sr.category) && (
+                                            <span className="text-[10px] font-normal text-slate-500 shrink-0">
+                                              {[sr.shortcut, sr.category].filter(Boolean).join(' · ')}
+                                            </span>
+                                          )}
                                         </div>
                                         <div className="text-[11px] text-slate-500 truncate">
-                                          {sr.text}
+                                          {applyReplyVariables(sr.text, activeConversation)}
                                         </div>
                                       </button>
                                       <button
@@ -1585,6 +1708,16 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                           >
                             <Paperclip className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">Attach</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={aiDrafting}
+                            onClick={() => void handleGenerateAiDraft()}
+                            className="px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 text-xs inline-flex items-center gap-1 ml-auto"
+                            title="Insert AI draft reply (review required before sending)"
+                          >
+                            <Sparkles className={`w-3.5 h-3.5 text-blue-600 ${aiDrafting ? 'animate-pulse' : ''}`} />
+                            <span>{aiDrafting ? 'Drafting...' : 'AI Draft'}</span>
                           </button>
                         </div>
 
