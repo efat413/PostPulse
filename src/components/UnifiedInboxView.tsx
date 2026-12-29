@@ -48,6 +48,8 @@ import {
   type InboxOverview,
   type InboxPlatform,
   type InboxPriority,
+  type InboxSearchMatch,
+  type InboxSearchScope,
   type InboxSupportedPlatform,
   type MessagingChannelSummary,
 } from '../types';
@@ -210,6 +212,67 @@ function matchesTimeFilter(
   return true;
 }
 
+const SEARCH_SCOPES: { id: InboxSearchScope; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'messages', label: 'Messages' },
+  { id: 'phone', label: 'Phone / #' },
+  { id: 'customer', label: 'Customer' },
+  { id: 'notes', label: 'Notes / Tags' },
+];
+
+const MATCH_SOURCE_LABEL: Record<InboxSearchMatch['matchedIn'], string> = {
+  message: 'Message',
+  phone: 'Phone',
+  customer: 'Customer',
+  notes: 'Note',
+  tags: 'Tag',
+};
+
+function highlightMatchedText(
+  text: string,
+  rawQuery: string,
+  isOutbound: boolean
+): React.ReactNode {
+  const q = rawQuery.trim();
+  if (!text || q.length < 2) return text;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let regex: RegExp | null = new RegExp(`(${escaped})`, 'gi');
+  if (!regex.test(text)) {
+    const qDigits = q.replace(/\D/g, '');
+    if (qDigits.length >= 5) {
+      const tail =
+        qDigits.startsWith('880') && qDigits.length >= 11
+          ? qDigits.slice(3)
+          : qDigits.startsWith('0') && qDigits.length >= 10
+            ? qDigits.slice(1)
+            : qDigits;
+      regex = new RegExp(`(${tail.split('').join('[^\\d]{0,3}')})`, 'gi');
+    } else {
+      regex = null;
+    }
+  }
+  if (!regex) return text;
+  regex.lastIndex = 0;
+  const parts = text.split(regex);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) => {
+    const isHit = idx % 2 === 1;
+    if (!isHit) return <React.Fragment key={idx}>{part}</React.Fragment>;
+    return (
+      <mark
+        key={idx}
+        className={
+          isOutbound
+            ? 'bg-amber-300 text-slate-900 rounded px-0.5'
+            : 'bg-amber-200 text-slate-900 rounded px-0.5'
+        }
+      >
+        {part}
+      </mark>
+    );
+  });
+}
+
 interface UnifiedInboxViewProps {
   token: string;
   onUnreadCountChange?: (count: number) => void;
@@ -233,6 +296,9 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | InboxPriority>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<InboxSearchScope>('all');
+  const [deepSearchMatches, setDeepSearchMatches] = useState<InboxSearchMatch[]>([]);
+  const [deepSearchLoading, setDeepSearchLoading] = useState(false);
 
   // Active thread
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
@@ -396,9 +462,52 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     }
   }, [activeConversation, attachType]);
 
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setDeepSearchMatches([]);
+      setDeepSearchLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDeepSearchLoading(true);
+    const timer = window.setTimeout(() => {
+      void api
+        .searchInboxMessages(token, q, searchScope)
+        .then((res) => {
+          if (!cancelled) {
+            setDeepSearchMatches(res.matches ?? []);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setDeepSearchMatches([]);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setDeepSearchLoading(false);
+          }
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [token, searchQuery, searchScope]);
+
+  const deepMatchByConvId = useMemo(() => {
+    const map = new Map<string, InboxSearchMatch>();
+    for (const m of deepSearchMatches) {
+      map.set(m.conversationId, m);
+    }
+    return map;
+  }, [deepSearchMatches]);
+
   const filteredConversations = useMemo(() => {
     const list = overview?.conversations ?? [];
     const q = searchQuery.trim().toLowerCase();
+    const qDigits = searchQuery.replace(/\D/g, '');
     const filtered = list.filter((c) => {
       if (platformFilter !== 'all' && c.platform !== platformFilter) return false;
       if (statusFilter === 'unread' && (c.unreadCount || 0) === 0) return false;
@@ -415,7 +524,18 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
       if (priorityFilter !== 'all' && (c.priority ?? 'normal') !== priorityFilter) return false;
       if (!matchesTimeFilter(c.lastMessageAt, timeFilter, customStart, customEnd)) return false;
       if (q) {
-        const hay = `${c.senderName} ${c.senderHandle ?? ''} ${c.lastMessageText} ${c.channelLabel ?? ''} ${(c.tags ?? []).join(' ')} ${c.assignedTo ?? ''}`.toLowerCase();
+        if (deepMatchByConvId.has(c.id)) return true;
+        if (q.length >= 2 && searchScope === 'messages') return false;
+        if (searchScope === 'phone') {
+          if (qDigits.length < 4) return false;
+          const convHay = `${c.senderName} ${c.senderHandle ?? ''} ${c.externalUserId ?? ''} ${c.lastMessageText}`.replace(/\D/g, '');
+          return convHay.includes(qDigits);
+        }
+        if (searchScope === 'notes') {
+          const noteHay = `${(c.tags ?? []).join(' ')} ${(c.internalNotes ?? []).map((n) => n.text).join(' ')}`.toLowerCase();
+          return noteHay.includes(q);
+        }
+        const hay = `${c.senderName} ${c.senderHandle ?? ''} ${c.externalUserId ?? ''} ${c.lastMessageText} ${c.channelLabel ?? ''} ${(c.tags ?? []).join(' ')} ${c.assignedTo ?? ''} ${(c.internalNotes ?? []).map((n) => n.text).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -435,6 +555,8 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
     customStart,
     customEnd,
     searchQuery,
+    searchScope,
+    deepMatchByConvId,
     sortOrder,
   ]);
 
@@ -991,16 +1113,51 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                   <span>{INBOX_PLATFORM_META[p].shortName}</span>
                 </button>
               ))}
-              <div className="ml-auto relative flex-1 sm:flex-none sm:w-56 min-w-[160px]">
+              <div className="ml-auto relative flex-1 sm:flex-none sm:w-64 min-w-[180px]">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search name, text, tag..."
-                  className="w-full pl-8 pr-2.5 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="Search name, phone, address, text..."
+                  className="w-full pl-8 pr-7 py-1 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="p-0.5 text-slate-400 hover:text-slate-700 absolute right-1.5 top-1/2 -translate-y-1/2 rounded"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500 mr-0.5">Search in:</span>
+              {SEARCH_SCOPES.map((sc) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setSearchScope(sc.id)}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded-md border transition-colors ${
+                    searchScope === sc.id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {sc.label}
+                </button>
+              ))}
+              {searchQuery.trim().length >= 2 && (
+                <span className="text-[11px] text-slate-500 ml-1">
+                  {deepSearchLoading
+                    ? 'Searching message history...'
+                    : `${deepSearchMatches.length} deep match${deepSearchMatches.length === 1 ? '' : 'es'}`}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1191,6 +1348,15 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                           <div className="text-xs text-slate-500 truncate mt-0.5">
                             {conv.lastMessageText}
                           </div>
+                          {searchQuery.trim().length >= 2 && deepMatchByConvId.has(conv.id) && (() => {
+                            const m = deepMatchByConvId.get(conv.id)!;
+                            return (
+                              <div className="mt-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] text-amber-800 truncate">
+                                <span className="font-semibold">{MATCH_SOURCE_LABEL[m.matchedIn]}:</span>{' '}
+                                {highlightMatchedText(m.snippet, searchQuery, false)}
+                              </div>
+                            );
+                          })()}
 
                           <div className="mt-1.5 flex items-center gap-1 flex-wrap">
                             {isUnread && (
@@ -1461,7 +1627,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                                     </div>
                                   )}
                                   <div className="whitespace-pre-wrap break-words text-xs sm:text-sm">
-                                    {msg.text}
+                                    {highlightMatchedText(msg.text, searchQuery, isOut)}
                                   </div>
                                   <div
                                     className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums ${

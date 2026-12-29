@@ -1816,4 +1816,31 @@ export interface SecurityOverviewSnapshot {
   auditLogs: AuditLogRecord[];
 }
 
+export type InboxSearchScope = 'all' | 'messages' | 'phone' | 'customer' | 'notes';
 
+export interface InboxSearchMatch {
+  conversationId: string;
+  matchedIn: 'message' | 'customer' | 'notes' | 'tags' | 'phone';
+  snippet: string;
+  messageId?: string;
+  matchedAt?: string;
+}
+
+export type SeoCaptionMode = 'generate' | 'modify';
+
+export interface SeoCaptionSource {
+  url: string;
+  title?: string;
+}
+
+export interface SeoCaptionResponse {
+  mode: SeoCaptionMode;
+  summary: string;
+  caption: string;
+  hashtags: string[];
+  keywords: string[];
+  sources: SeoCaptionSource[];
+  groundedWithSearch: boolean;
+  disclaimer: string;
+  generatedAt: string;
+}

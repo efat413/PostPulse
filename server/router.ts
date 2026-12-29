@@ -19,7 +19,10 @@ import {
   type InboxInternalNote,
   type InboxOverview,
   type InboxPriority,
+  type InboxSearchMatch,
+  type InboxSearchScope,
   type InboxSupportedPlatform,
+  type SeoCaptionMode,
   type MediaFolderRecord,
   type MediaItemRecord,
   type MessagingChannelSummary,
@@ -149,7 +152,11 @@ import {
   replyToOfficialComment,
   setOfficialCommentHidden,
 } from './smmComments.ts';
-import { SMM_AI_TASKS, runSmmAiAssist } from './smmAi.ts';
+import {
+  SMM_AI_TASKS,
+  generateSeoCaptionWithGrounding,
+  runSmmAiAssist,
+} from './smmAi.ts';
 import {
   ALL_STAFF_PERMISSIONS,
   buildAnalyticsReport,
@@ -4239,6 +4246,157 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       return jsonResponse(overview);
     }
 
+    if (method === 'GET' && pathname === '/api/inbox/search') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const userId = auth.user.id;
+      const rawQ = (url.searchParams.get('q') ?? '').trim();
+      if (rawQ.length < 2) {
+        return jsonResponse({ matches: [] as InboxSearchMatch[] });
+      }
+      const rawScope = (url.searchParams.get('scope') ?? 'all').trim().toLowerCase();
+      const scope: InboxSearchScope =
+        rawScope === 'messages' ||
+        rawScope === 'phone' ||
+        rawScope === 'customer' ||
+        rawScope === 'notes'
+          ? rawScope
+          : 'all';
+
+      const qLower = rawQ.toLowerCase();
+      const qDigits = rawQ.replace(/\D/g, '');
+      const normalizedPhoneTail =
+        qDigits.length >= 6
+          ? qDigits.startsWith('880') && qDigits.length >= 11
+            ? qDigits.slice(3)
+            : qDigits.startsWith('0') && qDigits.length >= 10
+              ? qDigits.slice(1)
+              : qDigits
+          : '';
+      const usePhoneMatch = scope === 'phone' || (qDigits.length >= 5 && qDigits.length >= rawQ.replace(/[\s+\-()]/g, '').length * 0.7);
+
+      const matchesPhone = (text: string): boolean => {
+        if (!qDigits || qDigits.length < 4) return false;
+        const textDigits = text.replace(/\D/g, '');
+        if (!textDigits) return false;
+        if (textDigits.includes(qDigits)) return true;
+        if (normalizedPhoneTail && normalizedPhoneTail.length >= 6 && textDigits.includes(normalizedPhoneTail)) {
+          return true;
+        }
+        return false;
+      };
+
+      const makeSnippet = (text: string, needleLower: string): string => {
+        const clean = text.replace(/\s+/g, ' ').trim();
+        if (clean.length <= 110) return clean;
+        let idx = needleLower ? clean.toLowerCase().indexOf(needleLower) : -1;
+        if (idx < 0 && qDigits.length >= 4) {
+          const digitTarget = normalizedPhoneTail && normalizedPhoneTail.length >= 6 ? normalizedPhoneTail : qDigits;
+          const m = clean.match(new RegExp(digitTarget.split('').join('[^\\d]*')));
+          if (m && typeof m.index === 'number') idx = m.index;
+        }
+        if (idx < 0) return `${clean.slice(0, 108)}…`;
+        const start = Math.max(0, idx - 34);
+        const end = Math.min(clean.length, idx + Math.max(needleLower.length, 20) + 56);
+        return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
+      };
+
+      const db = await refreshDbFromD1();
+      const userConvs = (db.inboxConversations ?? []).filter((c) => c.userId === userId);
+      const convMap = new Map(userConvs.map((c) => [c.id, c]));
+      const bestByConv = new Map<string, InboxSearchMatch>();
+
+      const recordMatch = (candidate: InboxSearchMatch) => {
+        const existing = bestByConv.get(candidate.conversationId);
+        if (!existing) {
+          bestByConv.set(candidate.conversationId, candidate);
+          return;
+        }
+        if ((candidate.matchedAt ?? '') > (existing.matchedAt ?? '')) {
+          bestByConv.set(candidate.conversationId, candidate);
+        }
+      };
+
+      for (const c of userConvs) {
+        if (scope === 'all' || scope === 'customer' || scope === 'phone') {
+          const customerHay = `${c.senderName} ${c.senderHandle ?? ''} ${c.externalUserId ?? ''} ${c.channelLabel ?? ''} ${c.assignedTo ?? ''}`;
+          const hitText = customerHay.toLowerCase().includes(qLower);
+          const hitPhone = usePhoneMatch && matchesPhone(customerHay);
+          if (scope === 'phone' ? hitPhone : hitText || hitPhone) {
+            recordMatch({
+              conversationId: c.id,
+              matchedIn: hitPhone ? 'phone' : 'customer',
+              snippet: makeSnippet(
+                [c.senderName, c.senderHandle, c.externalUserId].filter(Boolean).join(' · '),
+                qLower
+              ),
+              matchedAt: c.lastMessageAt,
+            });
+          }
+        }
+
+        if (scope === 'all' || scope === 'notes') {
+          for (const tag of c.tags ?? []) {
+            if (tag.toLowerCase().includes(qLower)) {
+              recordMatch({
+                conversationId: c.id,
+                matchedIn: 'tags',
+                snippet: `#${tag}`,
+                matchedAt: c.lastMessageAt,
+              });
+              break;
+            }
+          }
+          for (const note of c.internalNotes ?? []) {
+            const noteHay = `${note.text} ${note.author ?? ''}`;
+            const hitNote = noteHay.toLowerCase().includes(qLower) || (usePhoneMatch && matchesPhone(noteHay));
+            if (hitNote) {
+              recordMatch({
+                conversationId: c.id,
+                matchedIn: 'notes',
+                snippet: makeSnippet(note.text, qLower),
+                matchedAt: note.createdAt,
+              });
+              break;
+            }
+          }
+        }
+      }
+
+      if (scope === 'all' || scope === 'messages' || scope === 'phone') {
+        const userMsgs = (db.inboxMessages ?? [])
+          .filter((m) => m.userId === userId && convMap.has(m.conversationId))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+        for (const m of userMsgs) {
+          const hay = `${m.text ?? ''} ${m.attachment?.label ?? ''}`;
+          if (!hay.trim()) continue;
+          const hitPhone = usePhoneMatch && matchesPhone(hay);
+          const hitText = hay.toLowerCase().includes(qLower);
+          if (scope === 'phone' ? hitPhone : hitText || hitPhone) {
+            const existing = bestByConv.get(m.conversationId);
+            if (!existing || existing.matchedIn !== 'message' || (m.createdAt > (existing.matchedAt ?? ''))) {
+              if (!existing || existing.matchedIn !== 'phone' || hitPhone) {
+                bestByConv.set(m.conversationId, {
+                  conversationId: m.conversationId,
+                  matchedIn: hitPhone ? 'phone' : 'message',
+                  snippet: makeSnippet(hay, qLower),
+                  messageId: m.id,
+                  matchedAt: m.createdAt,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const matches = Array.from(bestByConv.values())
+        .sort((a, b) => (b.matchedAt ?? '').localeCompare(a.matchedAt ?? ''))
+        .slice(0, 100);
+
+      return jsonResponse({ matches });
+    }
+
     if (method === 'POST' && pathname === '/api/inbox/channels') {
       const auth = await requireUserFromRequest(request);
       if ('response' in auth) return auth.response;
@@ -7200,6 +7358,62 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             : 502;
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'AI request failed.' },
+          statusCode
+        );
+      }
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/ai/seo-caption') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const access = resolveWorkspaceAccess(db, auth.user);
+      if (!hasPermission(access, 'use_ai_assistant')) {
+        return jsonResponse({ error: 'You do not have permission to use AI Assistant.' }, 403);
+      }
+      const body = await readJsonBody(request);
+      const mode: SeoCaptionMode = body.mode === 'modify' ? 'modify' : 'generate';
+      const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
+      const headline = typeof body.headline === 'string' ? body.headline.trim() : '';
+      const productDetails = typeof body.productDetails === 'string' ? body.productDetails.trim() : '';
+      const existingCaption = typeof body.existingCaption === 'string' ? body.existingCaption.trim() : '';
+
+      if (!instruction && !headline && !productDetails && !existingCaption) {
+        return jsonResponse(
+          { error: 'Provide a headline, product details, existing caption, or instruction.' },
+          400
+        );
+      }
+
+      const rawLang = typeof body.language === 'string' ? body.language.trim() : 'auto';
+      const language: 'auto' | 'bn' | 'en' | 'banglish' =
+        rawLang === 'bn' || rawLang === 'en' || rawLang === 'banglish' ? rawLang : 'auto';
+      const platforms = Array.isArray(body.platforms)
+        ? body.platforms.map((p) => String(p ?? '').trim()).filter(Boolean).slice(0, 12)
+        : [];
+
+      try {
+        const result = await generateSeoCaptionWithGrounding(db, access.workspaceOwnerId, {
+          mode,
+          instruction: instruction || undefined,
+          headline: headline || undefined,
+          productDetails: productDetails || undefined,
+          existingCaption: existingCaption || undefined,
+          platforms,
+          language,
+          tone: typeof body.tone === 'string' ? body.tone.slice(0, 40) : undefined,
+          ctaText: typeof body.ctaText === 'string' ? body.ctaText.slice(0, 120) : undefined,
+          linkUrl: typeof body.linkUrl === 'string' ? body.linkUrl.slice(0, 300) : undefined,
+          useWebSearch: Boolean(body.useWebSearch),
+        });
+        return jsonResponse({ result });
+      } catch (err) {
+        const statusCode =
+          typeof (err as { statusCode?: number })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'SEO caption request failed.' },
           statusCode
         );
       }

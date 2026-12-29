@@ -1,5 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
-import type { SmmAiResponse, SmmAiTaskType } from '../src/types.ts';
+import type {
+  SeoCaptionMode,
+  SeoCaptionResponse,
+  SeoCaptionSource,
+  SmmAiResponse,
+  SmmAiTaskType,
+} from '../src/types.ts';
 import { decryptCredentials } from './crypto.ts';
 import { getConfiguredGeminiKeys } from './gemini.ts';
 import type { DatabaseSchema } from './store.ts';
@@ -205,3 +211,341 @@ export async function runSmmAiAssist(
   outErr.statusCode = 502;
   throw outErr;
 }
+
+export interface SeoCaptionInput {
+  mode: SeoCaptionMode;
+  instruction?: string;
+  headline?: string;
+  productDetails?: string;
+  existingCaption?: string;
+  platforms?: string[];
+  language?: 'auto' | 'bn' | 'en' | 'banglish';
+  tone?: string;
+  ctaText?: string;
+  linkUrl?: string;
+  useWebSearch?: boolean;
+}
+
+const SEO_CAPTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    keywords: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+    hashtags: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+    caption: { type: 'string' },
+  },
+  required: ['summary', 'keywords', 'hashtags', 'caption'],
+} as const;
+
+function normalizeHashtagList(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    for (const token of raw.split(/[\s,;]+/)) {
+      const cleaned = token
+        .trim()
+        .replace(/^[•\-*]+/, '')
+        .replace(/[.,;:!?()[\]{}]+$/g, '');
+      if (!cleaned) continue;
+      const tag = cleaned.startsWith('#') ? cleaned : `#${cleaned}`;
+      if (tag.length < 2 || tag.length > 48) continue;
+      const key = tag.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(tag);
+      if (out.length >= 18) return out;
+    }
+  }
+  return out;
+}
+
+function normalizeKeywordList(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const cleaned = raw
+      .trim()
+      .replace(/^[•\-*\d.)]+\s*/, '')
+      .replace(/^["'`]+|["'`]+$/g, '');
+    if (!cleaned || cleaned.length > 60) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 14) return out;
+  }
+  return out;
+}
+
+function extractLabeledSections(rawText: string): {
+  summary: string;
+  keywords: string[];
+  hashtags: string[];
+  caption: string;
+} {
+  const labelPattern = /^\s*(?:#{1,4}\s*)?(?:\*{1,2})?(SUMMARY|KEYWORDS|HASHTAGS|CAPTION)(?:\*{1,2})?\s*:\s*(.*)$/i;
+  const buckets: Record<'SUMMARY' | 'KEYWORDS' | 'HASHTAGS' | 'CAPTION', string[]> = {
+    SUMMARY: [],
+    KEYWORDS: [],
+    HASHTAGS: [],
+    CAPTION: [],
+  };
+  let current: 'SUMMARY' | 'KEYWORDS' | 'HASHTAGS' | 'CAPTION' | null = null;
+
+  for (const line of rawText.replace(/\r\n/g, '\n').split('\n')) {
+    const match = line.match(labelPattern);
+    if (match) {
+      current = match[1].toUpperCase() as 'SUMMARY' | 'KEYWORDS' | 'HASHTAGS' | 'CAPTION';
+      const rest = (match[2] ?? '').trim();
+      if (rest) buckets[current].push(rest);
+      continue;
+    }
+    if (current) {
+      buckets[current].push(line);
+    }
+  }
+
+  const summary = buckets.SUMMARY.join(' ').trim();
+  const rawKeywords = buckets.KEYWORDS.join('\n')
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const rawHashtags = buckets.HASHTAGS.join(' ');
+  const caption = buckets.CAPTION.join('\n').trim() || rawText.trim();
+
+  const hashtags = normalizeHashtagList(
+    rawHashtags ? [rawHashtags] : caption.match(/#[\p{L}\p{N}_]+/gu) ?? []
+  );
+
+  return {
+    summary: summary || 'SEO-friendly draft caption generated for human review.',
+    keywords: normalizeKeywordList(rawKeywords),
+    hashtags,
+    caption,
+  };
+}
+
+function extractInteractionTextAndSources(interaction: unknown): {
+  text: string;
+  sources: SeoCaptionSource[];
+} {
+  const raw = interaction as {
+    output_text?: string;
+    steps?: Array<{
+      type?: string;
+      content?: Array<{
+        type?: string;
+        text?: string;
+        annotations?: Array<{
+          type?: string;
+          url?: string;
+          title?: string;
+        }>;
+      }>;
+    }>;
+  };
+
+  const textParts: string[] = [];
+  const sourceMap = new Map<string, SeoCaptionSource>();
+
+  for (const step of raw.steps ?? []) {
+    if (step.type !== 'model_output') continue;
+    for (const block of step.content ?? []) {
+      if (block.type === 'text' && typeof block.text === 'string') {
+        textParts.push(block.text);
+      }
+      for (const ann of block.annotations ?? []) {
+        if (ann.type === 'url_citation' && typeof ann.url === 'string') {
+          try {
+            const parsed = new URL(ann.url);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+              if (!sourceMap.has(ann.url)) {
+                sourceMap.set(ann.url, {
+                  url: ann.url,
+                  title:
+                    typeof ann.title === 'string' && ann.title.trim()
+                      ? ann.title.trim()
+                      : parsed.hostname,
+                });
+              }
+            }
+          } catch {
+            // Skip malformed URLs
+          }
+        }
+      }
+    }
+  }
+
+  const outputText =
+    typeof raw.output_text === 'string' && raw.output_text.trim()
+      ? raw.output_text.trim()
+      : textParts.join('\n').trim();
+
+  return {
+    text: outputText,
+    sources: Array.from(sourceMap.values()).slice(0, 8),
+  };
+}
+
+export async function generateSeoCaptionWithGrounding(
+  db: DatabaseSchema,
+  userId: string,
+  input: SeoCaptionInput
+): Promise<SeoCaptionResponse> {
+  const keys = resolveAiKeysForUser(db, userId);
+  if (keys.length === 0) {
+    const err = new Error(
+      'AI Caption Generator requires a configured GEMINI_API_KEY on the server or a personal Gemini key saved in your account settings.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const useWebSearch = Boolean(input.useWebSearch);
+  const mode: SeoCaptionMode = input.mode === 'modify' ? 'modify' : 'generate';
+
+  const languageRule =
+    input.language === 'bn'
+      ? 'Write the caption primarily in natural, clear Bengali (Bangla).'
+      : input.language === 'en'
+        ? 'Write the caption in natural, clear English.'
+        : input.language === 'banglish'
+          ? 'Write the caption in natural, friendly Banglish (Bengali written in Latin letters) suitable for Bangladesh social media.'
+          : 'Match the language of the user instruction or existing caption (if Bengali, respond in Bengali; if mixed/Banglish, keep it natural).';
+
+  const systemInstruction = [
+    'You are an experienced e-commerce & social media SEO copywriter.',
+    'Strict safety & accuracy rules:',
+    '1. Drafts ONLY for human review. Never imply automatic posting or guaranteed reach/sales.',
+    '2. NEVER invent product prices, discounts, stock quantities, warranty periods, delivery charges, phone numbers, or courier times.',
+    '3. If a detail is missing from the user input, either omit it gracefully or mark it as "[verify]".',
+    '4. Integrate relevant, high-intent product/topic keywords naturally into the first two lines (hook) and body — avoid robotic keyword stuffing.',
+    `5. ${languageRule}`,
+    useWebSearch
+      ? [
+          '6. Use Google Search to research real, currently relevant product terms, buyer search keywords, and common phrasing for the exact product/topic described.',
+          '7. Output MUST use these exact labeled sections in order (no extra markdown wrapper):',
+          'SUMMARY: <1 short sentence summarizing the SEO angle and researched keywords>',
+          'KEYWORDS: <comma-separated list of 6 to 12 natural SEO keywords>',
+          'HASHTAGS: <space-separated list of 8 to 14 relevant hashtags starting with #>',
+          'CAPTION:',
+          '<ready-to-review social media caption with a crisp hook, scannable value bullets/lines, and polite CTA — do not paste hashtags repeatedly inside the body>',
+        ].join('\n')
+      : '6. Return clean JSON matching the schema with summary, keywords (6-12), hashtags (8-14 starting with #), and caption.',
+  ].join('\n');
+
+  const userParts = [
+    `Mode: ${mode === 'modify' ? 'Modify and SEO-optimize the existing caption while preserving factual details' : 'Generate a brand new SEO-friendly social media caption'}`,
+    input.platforms && input.platforms.length > 0
+      ? `Target Platforms: ${input.platforms.join(', ')}`
+      : null,
+    input.tone ? `Tone: ${input.tone}` : null,
+    input.headline ? `Headline / Post Title: ${input.headline.slice(0, 300)}` : null,
+    input.productDetails
+      ? `Product Details / Context:\n${input.productDetails.slice(0, 2000)}`
+      : null,
+    input.existingCaption
+      ? `Existing Caption:\n${input.existingCaption.slice(0, 3500)}`
+      : null,
+    input.instruction
+      ? `Product Type / Special Instructions:\n${input.instruction.slice(0, 2000)}`
+      : null,
+    input.ctaText ? `Preferred CTA: ${input.ctaText.slice(0, 120)}` : null,
+    input.linkUrl ? `Reference Link (do not alter URL): ${input.linkUrl.slice(0, 300)}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  let lastError: unknown = null;
+  for (const apiKey of keys) {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: userParts,
+        system_instruction: systemInstruction,
+        store: false,
+        ...(useWebSearch
+          ? { tools: [{ type: 'google_search' as const }] }
+          : {
+              response_format: {
+                type: 'text' as const,
+                mime_type: 'application/json',
+                schema: SEO_CAPTION_SCHEMA,
+              },
+            }),
+      });
+
+      const { text: rawText, sources } = extractInteractionTextAndSources(interaction);
+      if (!rawText) {
+        throw new Error('Empty response returned from Gemini.');
+      }
+
+      let summary = '';
+      let keywords: string[] = [];
+      let hashtags: string[] = [];
+      let caption = '';
+
+      if (useWebSearch) {
+        const parsed = extractLabeledSections(rawText);
+        summary = parsed.summary;
+        keywords = parsed.keywords;
+        hashtags = parsed.hashtags;
+        caption = parsed.caption;
+      } else {
+        const parsed = JSON.parse(rawText) as {
+          summary?: string;
+          keywords?: string[];
+          hashtags?: string[];
+          caption?: string;
+        };
+        summary =
+          typeof parsed.summary === 'string' && parsed.summary.trim()
+            ? parsed.summary.trim()
+            : 'SEO-friendly draft caption generated.';
+        keywords = normalizeKeywordList(Array.isArray(parsed.keywords) ? parsed.keywords.map(String) : []);
+        hashtags = normalizeHashtagList(Array.isArray(parsed.hashtags) ? parsed.hashtags.map(String) : []);
+        caption = typeof parsed.caption === 'string' ? parsed.caption.trim() : '';
+      }
+
+      if (!caption) {
+        throw new Error('AI returned an empty caption draft.');
+      }
+
+      return {
+        mode,
+        summary,
+        caption,
+        hashtags,
+        keywords,
+        sources,
+        groundedWithSearch: useWebSearch,
+        disclaimer:
+          'Draft only — verify product details, prices, stock, and delivery terms before publishing.',
+        generatedAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  const message =
+    lastError instanceof Error ? lastError.message : 'Failed to generate SEO caption.';
+  const outErr = new Error(`SEO Caption request failed: ${message}`) as Error & {
+    statusCode?: number;
+  };
+  outErr.statusCode = 502;
+  throw outErr;
+}
+

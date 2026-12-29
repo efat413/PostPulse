@@ -29,7 +29,11 @@ import type {
   InboxMessage,
   InboxOverview,
   InboxPriority,
+  InboxSearchMatch,
+  InboxSearchScope,
   InboxSupportedPlatform,
+  SeoCaptionMode,
+  SeoCaptionResponse,
   MessagingChannelSummary,
   PlatformId,
   PlatformPublishResult,
@@ -514,6 +518,13 @@ export const api = {
   },
   getInboxOverview(token: string) {
     return requestJson<InboxOverview>('/api/inbox/overview', { token });
+  },
+  searchInboxMessages(token: string, query: string, scope: InboxSearchScope = 'all') {
+    const params = new URLSearchParams({ q: query, scope });
+    return requestJson<{ matches: InboxSearchMatch[] }>(
+      `/api/inbox/search?${params.toString()}`,
+      { token }
+    );
   },
   createInboxChannel(
     token: string,
@@ -1298,6 +1309,28 @@ export const api = {
     }
   ) {
     return requestJson<{ result: SmmAiResponse }>('/api/smm/ai/assist', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  generateSeoCaption(
+    token: string,
+    payload: {
+      mode: SeoCaptionMode;
+      instruction?: string;
+      headline?: string;
+      productDetails?: string;
+      existingCaption?: string;
+      platforms?: string[];
+      language?: 'auto' | 'bn' | 'en' | 'banglish';
+      tone?: string;
+      ctaText?: string;
+      linkUrl?: string;
+      useWebSearch?: boolean;
+    }
+  ) {
+    return requestJson<{ result: SeoCaptionResponse }>('/api/smm/ai/seo-caption', {
       method: 'POST',
       token,
       body: JSON.stringify(payload),
