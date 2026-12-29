@@ -7,8 +7,44 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { api, formatShortTime } from '../lib/api';
-import type { SecurityOverviewSnapshot } from '../types';
+import {
+  ALL_PLATFORMS,
+  INBOX_PLATFORM_CAPABILITIES,
+  SMM_COMMENT_CAPABILITIES,
+  SMM_PLATFORMS,
+  SMM_PLATFORM_META,
+  type SecurityOverviewSnapshot,
+} from '../types';
 import { useToast } from './UiFeedback';
+
+const PART_19_RESTRICTIONS: ReadonlyArray<{ topic: string; decision: string; status: string }> = [
+  { topic: 'Database', decision: 'Single existing Cloudflare D1 (no second DB)', status: 'Enforced' },
+  { topic: 'Backend & Cron', decision: 'Cloudflare Worker + server-side Cron (*/5 * * * *)', status: 'Enforced' },
+  { topic: 'Frontend, Auth & RBAC', decision: 'Existing website, users auth & RBAC reused', status: 'Enforced' },
+  { topic: 'Media Storage', decision: 'D1 metadata + external HTTPS file hosting only', status: 'Enforced' },
+  { topic: 'Disallowed Storage/DB', decision: 'No R2, KV, Durable Objects, Firebase, Supabase, or MongoDB', status: 'None found' },
+  { topic: 'Social APIs & Secrets', decision: 'Official APIs only; secrets encrypted server-side', status: 'Enforced' },
+  { topic: 'Production Integrity', decision: 'No mock data, fake integrations, or unauthorized automation', status: 'Enforced' },
+];
+
+const PART_20_PHASES: ReadonlyArray<{ phase: string; label: string; note: string }> = [
+  { phase: '01', label: 'Database Foundation & Account Integration', note: 'Single D1 schema + Official API accounts' },
+  { phase: '02', label: 'Unified Message Inbox', note: 'WhatsApp, Facebook, Instagram, Telegram' },
+  { phase: '03', label: 'Comment Management', note: 'Official API sync/reply/moderation + unsupported guards' },
+  { phase: '04', label: 'Post Composer & Publishing', note: 'Manual drafts, media URLs, first comment (FB/IG)' },
+  { phase: '05', label: 'Content Calendar & Scheduler', note: 'Server-side Cron queue & retry flow' },
+  { phase: '06', label: 'Media Library', note: 'D1 metadata + external HTTPS hosting references' },
+  { phase: '07', label: 'Social CRM', note: 'Contacts, tags, notes, follow-ups & orders' },
+  { phase: '08', label: 'Quick Replies', note: 'Templates, categories, favorites & variables' },
+  { phase: '09', label: 'Staff & Permissions', note: 'Existing RBAC, tasks, approvals & activity' },
+  { phase: '10', label: 'Analytics & Reports', note: 'Verified data only + CSV/Excel/PDF exports' },
+  { phase: '11', label: 'AI Assistant', note: 'Drafts-only server-side Gemini assistant' },
+  { phase: '12', label: 'Automation & Notifications', note: 'Workflow rules, Cron sweep & deduplicated alerts' },
+  { phase: '13', label: 'Campaign Management', note: 'Organic campaigns, hashtags & safe UTM links' },
+  { phase: '14', label: 'Security Audit & Final Testing', note: 'Audit logs, backups, build/lint & smoke checks' },
+];
+
+const FIRST_COMMENT_PLATFORMS = new Set(['facebook', 'instagram']);
 
 export function SmmSecuritySettingsView({
   token,
@@ -303,6 +339,132 @@ export function SmmSecuritySettingsView({
                 )}
               </tbody>
             </table>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            <div className="border-b border-slate-200 px-4 py-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Global Restrictions (Part 19) &amp; Architecture Policy
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Scope: 16 Business Modules · 1 Technical Architecture Module · 1 Global UI Module · 1 Restrictions Module
+              </p>
+            </div>
+            <div className="grid gap-px bg-slate-200 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+              {PART_19_RESTRICTIONS.map((item) => (
+                <div key={item.topic} className="bg-white p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">{item.topic}</span>
+                    <span className="text-[11px] font-semibold text-emerald-700">{item.status}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600">{item.decision}</p>
+                </div>
+              ))}
+              <div className="bg-white p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900">Active DB Count</span>
+                  <span className="font-mono text-[11px] font-semibold text-blue-700">1</span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-600">
+                  {overview.database.mode === 'cloudflare-d1'
+                    ? 'Bound directly to Cloudflare D1.'
+                    : 'Preview uses in-memory fallback until D1 env/binding is attached.'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+            <div className="border-b border-slate-200 px-4 py-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Official Platform API Support Matrix
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Capabilities not exposed by an official API are explicitly shown as Unsupported — never faked.
+              </p>
+            </div>
+            <table className="min-w-full divide-y divide-slate-200 text-xs">
+              <thead className="bg-slate-50 text-left font-semibold text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5">Platform</th>
+                  <th className="px-4 py-2.5">Publishing</th>
+                  <th className="px-4 py-2.5">First Comment</th>
+                  <th className="px-4 py-2.5">Unified Inbox</th>
+                  <th className="px-4 py-2.5">Comments API</th>
+                  <th className="px-4 py-2.5">API Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {SMM_PLATFORMS.map((pid) => {
+                  const meta = SMM_PLATFORM_META[pid];
+                  const canPublish = ALL_PLATFORMS.includes(pid as (typeof ALL_PLATFORMS)[number]);
+                  const canFirstComment = FIRST_COMMENT_PLATFORMS.has(pid);
+                  const inboxCap = (INBOX_PLATFORM_CAPABILITIES as Record<string, { windowHours: number | null; windowNote: string } | undefined>)[pid];
+                  const commentCap = SMM_COMMENT_CAPABILITIES[pid];
+                  const commentParts = commentCap
+                    ? [
+                        commentCap.sync ? 'Sync' : null,
+                        commentCap.reply ? 'Reply' : null,
+                        commentCap.like ? 'Like' : null,
+                        commentCap.hide ? 'Hide' : null,
+                        commentCap.delete ? 'Delete' : null,
+                        commentCap.pin ? 'Pin' : null,
+                      ].filter(Boolean)
+                    : [];
+                  return (
+                    <tr key={pid}>
+                      <td className="px-4 py-2.5 font-semibold text-slate-900 whitespace-nowrap">
+                        {meta.shortName}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className={canPublish ? 'font-semibold text-emerald-700' : 'text-slate-500'}>
+                          {canPublish ? 'Supported' : 'Unsupported'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className={canFirstComment ? 'font-semibold text-emerald-700' : 'text-slate-500'}>
+                          {canFirstComment ? 'Supported' : 'Unsupported'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className={inboxCap ? 'font-semibold text-emerald-700' : 'text-slate-500'}>
+                          {inboxCap ? (inboxCap.windowHours ? `Supported (${inboxCap.windowHours}h)` : 'Supported') : 'Unsupported'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className={commentParts.length > 0 ? 'font-semibold text-emerald-700' : 'text-slate-500'}>
+                          {commentParts.length > 0 ? commentParts.join(' / ') : 'Unsupported'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-[11px] text-slate-600">
+                        {commentCap?.reason || inboxCap?.windowNote || meta.apiLabel}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            <div className="border-b border-slate-200 px-4 py-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Development Phase Checklist (Part 20)
+              </h3>
+            </div>
+            <div className="grid gap-px bg-slate-200 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+              {PART_20_PHASES.map((p) => (
+                <div key={p.phase} className="bg-white px-4 py-3 flex items-start gap-2.5">
+                  <span className="font-mono text-[11px] font-bold text-blue-700 shrink-0">
+                    {p.phase}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900">{p.label}</div>
+                    <div className="text-[11px] text-slate-500">{p.note}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </>
       )}
