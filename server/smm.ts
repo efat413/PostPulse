@@ -1295,11 +1295,13 @@ export function buildSmmDashboardOverview(
     (p) => p.userId === userId
   );
   const upcomingScheduledPosts = userCustomPosts
-    .filter((p) => p.status === 'scheduled' && p.scheduledAt)
+    .filter((p) => (p.status === 'scheduled' || p.status === 'queued') && p.scheduledAt)
     .sort((a, b) => (a.scheduledAt || '').localeCompare(b.scheduledAt || ''))
     .slice(0, 6);
 
-  const scheduledPosts = userCustomPosts.filter((p) => p.status === 'scheduled').length;
+  const scheduledPosts = userCustomPosts.filter(
+    (p) => p.status === 'scheduled' || p.status === 'queued'
+  ).length;
   const publishedPosts = userCustomPosts.filter(
     (p) =>
       (p.status === 'published' || p.status === 'partial') &&

@@ -59,6 +59,7 @@ import {
   verifyPassword,
 } from './crypto.ts';
 import {
+  computeNextQueueSlotIso,
   dispatchCustomPost,
   validateCustomPostInput,
 } from './customPosts.ts';
@@ -4780,7 +4781,9 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           ? 'publish_now'
           : body.mode === 'schedule'
             ? 'schedule'
-            : 'draft';
+            : body.mode === 'queue'
+              ? 'queue'
+              : 'draft';
 
       if (mode === 'schedule' && !validation.scheduledAt) {
         return jsonResponse(
@@ -4803,18 +4806,50 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
 
       const nowIso = new Date().toISOString();
       const postId = `cpost_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const queueSlotIso =
+        mode === 'queue'
+          ? computeNextQueueSlotIso(db.customPosts ?? [], auth.user.id)
+          : null;
+      const queueOrder =
+        mode === 'queue'
+          ? (db.customPosts ?? []).filter(
+              (p) => p.userId === auth.user.id && p.status === 'queued'
+            ).length + 1
+          : null;
+
       const record: CustomPostRecord = {
         id: postId,
         userId: auth.user.id,
         title: validation.title,
         caption: validation.caption,
         platformCaptions: validation.platformCaptions,
+        hashtags: validation.hashtags,
+        mentions: validation.mentions,
+        platformHashtags: validation.platformHashtags,
         mediaType: validation.mediaType,
         mediaUrl: validation.mediaUrl,
+        mediaUrls: validation.mediaUrls,
+        platformMediaUrls: validation.platformMediaUrls,
+        thumbnailUrl: validation.thumbnailUrl,
         linkUrl: validation.linkUrl,
+        productLinkUrl: validation.productLinkUrl,
+        ctaText: validation.ctaText,
+        firstComment: validation.firstComment,
+        firstCommentResults: [],
+        queueOrder,
         targetConnectionIds: validTargets,
-        status: mode === 'schedule' ? 'scheduled' : 'draft',
-        scheduledAt: mode === 'schedule' ? validation.scheduledAt : null,
+        status:
+          mode === 'schedule'
+            ? 'scheduled'
+            : mode === 'queue'
+              ? 'queued'
+              : 'draft',
+        scheduledAt:
+          mode === 'schedule'
+            ? validation.scheduledAt
+            : mode === 'queue'
+              ? queueSlotIso
+              : null,
         timezone: validation.timezone,
         publishedAt: null,
         results: [],
@@ -4855,6 +4890,78 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       return jsonResponse({ customPost: published });
     }
 
+    const customPostDuplicateMatch =
+      /^\/api\/custom-posts\/([a-zA-Z0-9_-]{3,80})\/duplicate$/.exec(pathname);
+    if (method === 'POST' && customPostDuplicateMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const postId = customPostDuplicateMatch[1];
+      const db = await refreshDbFromD1();
+      const existing = (db.customPosts ?? []).find(
+        (p) => p.id === postId && p.userId === auth.user.id
+      );
+      if (!existing) {
+        return jsonResponse({ error: 'Custom post not found.' }, 404);
+      }
+      const nowIso = new Date().toISOString();
+      const copyId = `cpost_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const copy: CustomPostRecord = {
+        ...structuredClone(existing),
+        id: copyId,
+        title: existing.title ? `${existing.title.slice(0, 110)} (Copy)` : 'Untitled Post (Copy)',
+        status: 'draft',
+        scheduledAt: null,
+        publishedAt: null,
+        queueOrder: null,
+        results: [],
+        firstCommentResults: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await saveDb((draft) => {
+        draft.customPosts ??= [];
+        draft.customPosts.unshift(copy);
+      });
+      return jsonResponse({ customPost: copy }, 201);
+    }
+
+    const customPostCancelMatch =
+      /^\/api\/custom-posts\/([a-zA-Z0-9_-]{3,80})\/cancel$/.exec(pathname);
+    if (method === 'POST' && customPostCancelMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const postId = customPostCancelMatch[1];
+      let updated: CustomPostRecord | null = null;
+      let notFound = false;
+      let invalidState = false;
+      await saveDb((draft) => {
+        const target = (draft.customPosts ?? []).find(
+          (p) => p.id === postId && p.userId === auth.user.id
+        );
+        if (!target) {
+          notFound = true;
+          return;
+        }
+        if (target.status !== 'scheduled' && target.status !== 'queued') {
+          invalidState = true;
+          return;
+        }
+        target.status = 'cancelled';
+        target.scheduledAt = null;
+        target.queueOrder = null;
+        target.updatedAt = new Date().toISOString();
+        updated = structuredClone(target);
+      });
+      if (notFound) return jsonResponse({ error: 'Custom post not found.' }, 404);
+      if (invalidState) {
+        return jsonResponse(
+          { error: 'Only scheduled or queued posts can be cancelled.' },
+          400
+        );
+      }
+      return jsonResponse({ customPost: updated });
+    }
+
     const customPostItemMatch = /^\/api\/custom-posts\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
     if (method === 'PATCH' && customPostItemMatch) {
       const auth = await requireUserFromRequest(request);
@@ -4876,9 +4983,27 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           body.platformCaptions !== undefined
             ? body.platformCaptions
             : existing.platformCaptions,
+        hashtags: body.hashtags !== undefined ? body.hashtags : existing.hashtags,
+        mentions: body.mentions !== undefined ? body.mentions : existing.mentions,
+        platformHashtags:
+          body.platformHashtags !== undefined
+            ? body.platformHashtags
+            : existing.platformHashtags,
         mediaType: body.mediaType !== undefined ? body.mediaType : existing.mediaType,
         mediaUrl: body.mediaUrl !== undefined ? body.mediaUrl : existing.mediaUrl,
+        mediaUrls: body.mediaUrls !== undefined ? body.mediaUrls : existing.mediaUrls,
+        platformMediaUrls:
+          body.platformMediaUrls !== undefined
+            ? body.platformMediaUrls
+            : existing.platformMediaUrls,
+        thumbnailUrl:
+          body.thumbnailUrl !== undefined ? body.thumbnailUrl : existing.thumbnailUrl,
         linkUrl: body.linkUrl !== undefined ? body.linkUrl : existing.linkUrl,
+        productLinkUrl:
+          body.productLinkUrl !== undefined ? body.productLinkUrl : existing.productLinkUrl,
+        ctaText: body.ctaText !== undefined ? body.ctaText : existing.ctaText,
+        firstComment:
+          body.firstComment !== undefined ? body.firstComment : existing.firstComment,
         targetConnectionIds:
           body.targetConnectionIds !== undefined
             ? body.targetConnectionIds
@@ -4909,16 +5034,36 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         target.title = validation.title;
         target.caption = validation.caption;
         target.platformCaptions = validation.platformCaptions;
+        target.hashtags = validation.hashtags;
+        target.mentions = validation.mentions;
+        target.platformHashtags = validation.platformHashtags;
         target.mediaType = validation.mediaType;
         target.mediaUrl = validation.mediaUrl;
+        target.mediaUrls = validation.mediaUrls;
+        target.platformMediaUrls = validation.platformMediaUrls;
+        target.thumbnailUrl = validation.thumbnailUrl;
         target.linkUrl = validation.linkUrl;
+        target.productLinkUrl = validation.productLinkUrl;
+        target.ctaText = validation.ctaText;
+        target.firstComment = validation.firstComment;
         target.targetConnectionIds = validTargets;
         target.scheduledAt = validation.scheduledAt;
         target.timezone = validation.timezone;
-        if (body.status === 'draft' || body.status === 'scheduled') {
+        if (body.status === 'queued') {
+          target.status = 'queued';
+          target.scheduledAt =
+            validation.scheduledAt ||
+            computeNextQueueSlotIso(draft.customPosts ?? [], auth.user.id);
+        } else if (body.status === 'draft' || body.status === 'cancelled') {
           target.status = body.status;
-          if (body.status === 'draft') target.scheduledAt = null;
-        } else if (validation.scheduledAt && target.status === 'draft') {
+          target.scheduledAt = null;
+          target.queueOrder = null;
+        } else if (body.status === 'scheduled') {
+          target.status = 'scheduled';
+        } else if (
+          validation.scheduledAt &&
+          (target.status === 'draft' || target.status === 'cancelled')
+        ) {
           target.status = 'scheduled';
         }
         target.updatedAt = new Date().toISOString();

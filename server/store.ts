@@ -599,7 +599,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
       params: [],
     },
     {
-      sql: 'SELECT id, user_id, title, caption, platform_captions_json, media_type, media_url, link_url, target_connection_ids_json, status, scheduled_at, timezone, published_at, results_json, created_at, updated_at FROM custom_posts ORDER BY created_at DESC LIMIT 300',
+      sql: 'SELECT id, user_id, title, caption, platform_captions_json, media_type, media_url, link_url, target_connection_ids_json, status, scheduled_at, timezone, published_at, results_json, meta_json, created_at, updated_at FROM custom_posts ORDER BY created_at DESC LIMIT 300',
       params: [],
     },
     {
@@ -624,7 +624,7 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     { results: Array<{ id: string; user_id: string; channel_id: string; platform: string; external_user_id: string; sender_name: string; sender_handle: string | null; status: string; unread_count: number; last_message_text: string; last_message_at: string; meta_json: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; conversation_id: string; channel_id: string; platform: string; direction: string; external_message_id: string | null; text: string; delivery_status: string; error_message: string | null; meta_json: string | null; created_at: string }> },
     { results: Array<{ id: string; user_id: string; title: string; text: string; shortcut: string | null; created_at: string; updated_at: string }> },
-    { results: Array<{ id: string; user_id: string; title: string | null; caption: string; platform_captions_json: string | null; media_type: string; media_url: string | null; link_url: string | null; target_connection_ids_json: string; status: string; scheduled_at: string | null; timezone: string | null; published_at: string | null; results_json: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; title: string | null; caption: string; platform_captions_json: string | null; media_type: string; media_url: string | null; link_url: string | null; target_connection_ids_json: string; status: string; scheduled_at: string | null; timezone: string | null; published_at: string | null; results_json: string; meta_json: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; enabled: number; is_active: number; health_status: string; token_status: string; token_expires_at: string | null; permission_status: string; permissions_json: string; profile_json: string; metrics_json: string; settings_json: string; last_synced_at: string | null; last_error: string | null; created_at: string; updated_at: string }> },
     { results: Array<{ id: string; user_id: string; account_id: string; platform: string; post_external_id: string; post_title: string | null; external_comment_id: string; author_name: string; text: string; replied: number; reply_count: number; meta_json: string | null; commented_at: string; synced_at: string }> },
   ];
@@ -868,31 +868,55 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     updatedAt: r.updated_at,
   }));
 
-  const customPosts: CustomPostRecord[] = customPostsRes.results.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    title: r.title ?? undefined,
-    caption: r.caption,
-    platformCaptions: safeParseJson(r.platform_captions_json, {}),
-    mediaType:
-      r.media_type === 'image' || r.media_type === 'video' ? r.media_type : 'none',
-    mediaUrl: r.media_url ?? undefined,
-    linkUrl: r.link_url ?? undefined,
-    targetConnectionIds: safeParseJson<string[]>(r.target_connection_ids_json, []),
-    status:
-      r.status === 'scheduled' ||
-      r.status === 'published' ||
-      r.status === 'partial' ||
-      r.status === 'failed'
-        ? r.status
-        : 'draft',
-    scheduledAt: r.scheduled_at ?? null,
-    timezone: r.timezone ?? undefined,
-    publishedAt: r.published_at ?? null,
-    results: safeParseJson(r.results_json, []),
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-  }));
+  const customPosts: CustomPostRecord[] = customPostsRes.results.map((r) => {
+    const meta = safeParseJson<Partial<CustomPostRecord>>(r.meta_json, {});
+    const statusRaw = r.status;
+    const status =
+      statusRaw === 'queued' ||
+      statusRaw === 'scheduled' ||
+      statusRaw === 'published' ||
+      statusRaw === 'partial' ||
+      statusRaw === 'failed' ||
+      statusRaw === 'cancelled'
+        ? statusRaw
+        : 'draft';
+    const mediaTypeRaw = r.media_type;
+    const mediaType =
+      mediaTypeRaw === 'image' ||
+      mediaTypeRaw === 'carousel' ||
+      mediaTypeRaw === 'video'
+        ? mediaTypeRaw
+        : 'none';
+    return {
+      id: r.id,
+      userId: r.user_id,
+      title: r.title ?? undefined,
+      caption: r.caption,
+      platformCaptions: safeParseJson(r.platform_captions_json, {}),
+      hashtags: typeof meta.hashtags === 'string' ? meta.hashtags : undefined,
+      mentions: typeof meta.mentions === 'string' ? meta.mentions : undefined,
+      platformHashtags: meta.platformHashtags ?? {},
+      mediaType,
+      mediaUrl: r.media_url ?? undefined,
+      mediaUrls: Array.isArray(meta.mediaUrls) ? meta.mediaUrls : r.media_url ? [r.media_url] : [],
+      platformMediaUrls: meta.platformMediaUrls ?? {},
+      thumbnailUrl: typeof meta.thumbnailUrl === 'string' ? meta.thumbnailUrl : undefined,
+      linkUrl: r.link_url ?? undefined,
+      productLinkUrl: typeof meta.productLinkUrl === 'string' ? meta.productLinkUrl : undefined,
+      ctaText: typeof meta.ctaText === 'string' ? meta.ctaText : undefined,
+      firstComment: typeof meta.firstComment === 'string' ? meta.firstComment : undefined,
+      firstCommentResults: Array.isArray(meta.firstCommentResults) ? meta.firstCommentResults : [],
+      queueOrder: typeof meta.queueOrder === 'number' ? meta.queueOrder : null,
+      targetConnectionIds: safeParseJson<string[]>(r.target_connection_ids_json, []),
+      status,
+      scheduledAt: r.scheduled_at ?? null,
+      timezone: r.timezone ?? undefined,
+      publishedAt: r.published_at ?? null,
+      results: safeParseJson(r.results_json, []),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  });
 
   const smmAccounts: StoredSmmAccount[] = smmAccountsRes.results.map((r) => ({
     id: r.id,
@@ -1518,9 +1542,22 @@ async function persistDiffToD1(
   pushBulkDeleteStatements(statements, 'custom_posts', 'id', deletedCustomPostIds);
   for (const p of db.customPosts ?? []) {
     if (before.customPosts.get(p.id) !== JSON.stringify(p)) {
+      const meta = {
+        hashtags: p.hashtags,
+        mentions: p.mentions,
+        platformHashtags: p.platformHashtags ?? {},
+        mediaUrls: p.mediaUrls ?? (p.mediaUrl ? [p.mediaUrl] : []),
+        platformMediaUrls: p.platformMediaUrls ?? {},
+        thumbnailUrl: p.thumbnailUrl,
+        productLinkUrl: p.productLinkUrl,
+        ctaText: p.ctaText,
+        firstComment: p.firstComment,
+        firstCommentResults: p.firstCommentResults ?? [],
+        queueOrder: p.queueOrder ?? null,
+      };
       statements.push({
-        sql: `INSERT OR REPLACE INTO custom_posts (id, user_id, title, caption, platform_captions_json, media_type, media_url, link_url, target_connection_ids_json, status, scheduled_at, timezone, published_at, results_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT OR REPLACE INTO custom_posts (id, user_id, title, caption, platform_captions_json, media_type, media_url, link_url, target_connection_ids_json, status, scheduled_at, timezone, published_at, results_json, meta_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
           p.id,
           p.userId,
@@ -1536,6 +1573,7 @@ async function persistDiffToD1(
           p.timezone ?? null,
           p.publishedAt ?? null,
           JSON.stringify(p.results ?? []),
+          JSON.stringify(meta),
           p.createdAt,
           p.updatedAt,
         ],

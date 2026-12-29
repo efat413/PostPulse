@@ -1,4 +1,6 @@
 import type {
+  CustomPostFirstCommentResult,
+  CustomPostMediaType,
   CustomPostRecord,
   CustomPostStatus,
   CustomPostTargetResult,
@@ -15,33 +17,110 @@ import {
 import { appendLog, refreshDbFromD1, saveDb, type StoredConnection } from './store.ts';
 
 const runningCustomPostIds = new Set<string>();
+const MAX_CAROUSEL_IMAGES = 10;
+
+export const FIRST_COMMENT_SUPPORTED_PLATFORMS: ReadonlySet<PlatformId> = new Set([
+  'facebook',
+  'instagram',
+]);
+
+export function composePostTextForPlatform(
+  post: Pick<
+    CustomPostRecord,
+    | 'caption'
+    | 'platformCaptions'
+    | 'hashtags'
+    | 'platformHashtags'
+    | 'mentions'
+    | 'ctaText'
+    | 'linkUrl'
+    | 'productLinkUrl'
+  >,
+  platform: PlatformId
+): string {
+  const override = post.platformCaptions?.[platform]?.trim();
+  const baseCaption = override || post.caption.trim();
+  const parts: string[] = [baseCaption];
+
+  const mentions = post.mentions?.trim();
+  if (mentions && !baseCaption.includes(mentions)) {
+    parts.push(mentions);
+  }
+
+  const cta = post.ctaText?.trim();
+  if (cta && !baseCaption.toLowerCase().includes(cta.toLowerCase())) {
+    parts.push(cta);
+  }
+
+  const linkUrl = post.linkUrl?.trim();
+  if (linkUrl && !parts.join('\n').includes(linkUrl)) {
+    parts.push(linkUrl);
+  }
+
+  const productLinkUrl = post.productLinkUrl?.trim();
+  if (productLinkUrl && !parts.join('\n').includes(productLinkUrl)) {
+    parts.push(`Product: ${productLinkUrl}`);
+  }
+
+  const platformHash = post.platformHashtags?.[platform]?.trim();
+  const hashtags = platformHash || post.hashtags?.trim();
+  if (hashtags) {
+    const joined = parts.join('\n');
+    const missingTags = hashtags
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .map((t) => (t.startsWith('#') ? t : `#${t}`))
+      .filter((t) => !joined.toLowerCase().includes(t.toLowerCase()));
+    if (missingTags.length > 0) {
+      parts.push(missingTags.join(' '));
+    }
+  }
+
+  return parts.join('\n\n').trim();
+}
+
+function resolveMediaUrlsForPlatform(
+  post: CustomPostRecord,
+  platform: PlatformId
+): string[] {
+  const overrideList = post.platformMediaUrls?.[platform];
+  if (Array.isArray(overrideList) && overrideList.length > 0) {
+    return overrideList.filter(Boolean).slice(0, MAX_CAROUSEL_IMAGES);
+  }
+  if (Array.isArray(post.mediaUrls) && post.mediaUrls.length > 0) {
+    return post.mediaUrls.filter(Boolean).slice(0, MAX_CAROUSEL_IMAGES);
+  }
+  if (post.mediaUrl?.trim()) {
+    return [post.mediaUrl.trim()];
+  }
+  return [];
+}
 
 function buildBundleForCustomPost(
   post: CustomPostRecord,
   platform: PlatformId,
-  includeVideoLinkFallback = false
+  firstImageUrl?: string,
+  videoLinkFallbackUrl?: string
 ): GeneratedContentBundle {
-  const override = post.platformCaptions?.[platform]?.trim();
-  const baseCaption = override || post.caption.trim();
-  const linkUrl = post.linkUrl?.trim() || '';
+  const composed = composePostTextForPlatform(post, platform);
   const videoFallback =
-    includeVideoLinkFallback && post.mediaType === 'video' && post.mediaUrl?.trim()
-      ? `\n\n${post.mediaUrl.trim()}`
+    videoLinkFallbackUrl && !composed.includes(videoLinkFallbackUrl)
+      ? `\n\n${videoLinkFallbackUrl}`
       : '';
-  const linkSuffix =
-    linkUrl && !baseCaption.includes(linkUrl) ? `\n\n${linkUrl}` : '';
-  const fullText = `${baseCaption}${linkSuffix}${videoFallback}`.trim();
+  const fullText = `${composed}${videoFallback}`.trim();
 
-  const title = post.title?.trim() || baseCaption.split('\n')[0]?.slice(0, 90) || 'Custom Post';
+  const title = post.title?.trim() || composed.split('\n')[0]?.slice(0, 90) || 'Custom Post';
 
   return {
     seoTitle: title,
-    seoSlug: title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 60) || 'custom-post',
-    metaDescription: baseCaption.slice(0, 155),
+    seoSlug:
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'custom-post',
+    metaDescription: composed.slice(0, 155),
     bloggerArticleText: fullText,
     bloggerTags: [],
     blueskyPost: fullText.slice(0, 300),
@@ -55,9 +134,251 @@ function buildBundleForCustomPost(
     telegramPost: fullText.slice(0, 4096),
     socialTeaser: fullText.slice(0, 280),
     researchSummary: '',
-    imageUrl: post.mediaType === 'image' ? post.mediaUrl?.trim() || undefined : undefined,
-    smartLinkUrl: linkUrl || undefined,
+    imageUrl: firstImageUrl,
+    smartLinkUrl: post.linkUrl?.trim() || post.productLinkUrl?.trim() || undefined,
   };
+}
+
+async function publishCarouselToFacebookPage(
+  connection: StoredConnection,
+  caption: string,
+  imageUrls: string[]
+): Promise<CustomPostTargetResult> {
+  const nowIso = new Date().toISOString();
+  const creds = decryptCredentials(connection.encryptedCredentials);
+  const pageId = creds?.pageId?.trim() || '';
+  const token = creds?.pageAccessToken?.trim() || '';
+  if (!pageId || !token) {
+    return {
+      connectionId: connection.id,
+      platform: 'facebook',
+      accountLabel: connection.accountLabel,
+      status: 'failed',
+      message: 'Facebook Page ID or Page Access Token missing. Reconnect in Connections.',
+      publishedAt: nowIso,
+    };
+  }
+
+  try {
+    const mediaFbids: string[] = [];
+    for (const imgUrl of imageUrls.slice(0, MAX_CAROUSEL_IMAGES)) {
+      const uploadRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: imgUrl,
+            published: false,
+            access_token: token,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        }
+      );
+      const uploadData = (await uploadRes.json().catch(() => null)) as {
+        id?: string;
+        error?: { message?: string };
+      } | null;
+      if (!uploadRes.ok || !uploadData?.id) {
+        return {
+          connectionId: connection.id,
+          platform: 'facebook',
+          accountLabel: connection.accountLabel,
+          status: uploadRes.status === 429 ? 'rate_limited' : 'failed',
+          message:
+            uploadData?.error?.message ||
+            `Facebook carousel photo upload failed (HTTP ${uploadRes.status}).`,
+          publishedAt: nowIso,
+        };
+      }
+      mediaFbids.push(uploadData.id);
+    }
+
+    const feedRes = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: caption,
+          attached_media: mediaFbids.map((id) => ({ media_fbid: id })),
+          access_token: token,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      }
+    );
+    const feedData = (await feedRes.json().catch(() => null)) as {
+      id?: string;
+      error?: { message?: string };
+    } | null;
+    if (!feedRes.ok || !feedData?.id) {
+      return {
+        connectionId: connection.id,
+        platform: 'facebook',
+        accountLabel: connection.accountLabel,
+        status: feedRes.status === 429 ? 'rate_limited' : 'failed',
+        message:
+          feedData?.error?.message ||
+          `Facebook multi-image post failed (HTTP ${feedRes.status}).`,
+        publishedAt: nowIso,
+      };
+    }
+    return {
+      connectionId: connection.id,
+      platform: 'facebook',
+      accountLabel: connection.accountLabel,
+      status: 'success',
+      remoteId: feedData.id,
+      remoteUrl: `https://www.facebook.com/${encodeURIComponent(feedData.id)}`,
+      message: `Published ${mediaFbids.length}-image post to Facebook Page "${connection.accountLabel}".`,
+      publishedAt: nowIso,
+    };
+  } catch (err) {
+    return {
+      connectionId: connection.id,
+      platform: 'facebook',
+      accountLabel: connection.accountLabel,
+      status: 'failed',
+      message: err instanceof Error ? err.message : 'Network error publishing FB multi-image post.',
+      publishedAt: nowIso,
+    };
+  }
+}
+
+async function publishCarouselToInstagram(
+  connection: StoredConnection,
+  caption: string,
+  imageUrls: string[]
+): Promise<CustomPostTargetResult> {
+  const nowIso = new Date().toISOString();
+  const creds = decryptCredentials(connection.encryptedCredentials);
+  const igUserId = creds?.igUserId?.trim() || '';
+  const token = creds?.accessToken?.trim() || '';
+  if (!igUserId || !token) {
+    return {
+      connectionId: connection.id,
+      platform: 'instagram',
+      accountLabel: connection.accountLabel,
+      status: 'failed',
+      message: 'Instagram Account ID or access token missing. Reconnect in Connections.',
+      publishedAt: nowIso,
+    };
+  }
+
+  try {
+    const childIds: string[] = [];
+    for (const imgUrl of imageUrls.slice(0, MAX_CAROUSEL_IMAGES)) {
+      const childRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            image_url: imgUrl,
+            is_carousel_item: true,
+            access_token: token,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        }
+      );
+      const childData = (await childRes.json().catch(() => null)) as {
+        id?: string;
+        error?: { message?: string };
+      } | null;
+      if (!childRes.ok || !childData?.id) {
+        return {
+          connectionId: connection.id,
+          platform: 'instagram',
+          accountLabel: connection.accountLabel,
+          status: childRes.status === 429 ? 'rate_limited' : 'failed',
+          message:
+            childData?.error?.message ||
+            `Instagram carousel item upload failed (HTTP ${childRes.status}).`,
+          publishedAt: nowIso,
+        };
+      }
+      childIds.push(childData.id);
+    }
+
+    const parentRes = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          media_type: 'CAROUSEL',
+          children: childIds.join(','),
+          caption: caption.slice(0, 2200),
+          access_token: token,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      }
+    );
+    const parentData = (await parentRes.json().catch(() => null)) as {
+      id?: string;
+      error?: { message?: string };
+    } | null;
+    if (!parentRes.ok || !parentData?.id) {
+      return {
+        connectionId: connection.id,
+        platform: 'instagram',
+        accountLabel: connection.accountLabel,
+        status: parentRes.status === 429 ? 'rate_limited' : 'failed',
+        message:
+          parentData?.error?.message ||
+          `Instagram carousel container creation failed (HTTP ${parentRes.status}).`,
+        publishedAt: nowIso,
+      };
+    }
+
+    const pubRes = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media_publish`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          creation_id: parentData.id,
+          access_token: token,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      }
+    );
+    const pubData = (await pubRes.json().catch(() => null)) as {
+      id?: string;
+      error?: { message?: string };
+    } | null;
+    if (!pubRes.ok || !pubData?.id) {
+      return {
+        connectionId: connection.id,
+        platform: 'instagram',
+        accountLabel: connection.accountLabel,
+        status: 'failed',
+        message:
+          pubData?.error?.message ||
+          `Instagram carousel publish failed (HTTP ${pubRes.status}).`,
+        publishedAt: nowIso,
+      };
+    }
+
+    return {
+      connectionId: connection.id,
+      platform: 'instagram',
+      accountLabel: connection.accountLabel,
+      status: 'success',
+      remoteId: pubData.id,
+      message: `Published ${childIds.length}-image carousel to Instagram "${connection.accountLabel}".`,
+      publishedAt: nowIso,
+    };
+  } catch (err) {
+    return {
+      connectionId: connection.id,
+      platform: 'instagram',
+      accountLabel: connection.accountLabel,
+      status: 'failed',
+      message: err instanceof Error ? err.message : 'Network error publishing Instagram carousel.',
+      publishedAt: nowIso,
+    };
+  }
 }
 
 async function publishVideoToFacebookPage(
@@ -133,7 +454,8 @@ async function publishVideoToFacebookPage(
 async function publishVideoToInstagram(
   connection: StoredConnection,
   caption: string,
-  videoUrl: string
+  videoUrl: string,
+  thumbnailUrl?: string
 ): Promise<CustomPostTargetResult> {
   const nowIso = new Date().toISOString();
   const creds = decryptCredentials(connection.encryptedCredentials);
@@ -151,17 +473,22 @@ async function publishVideoToInstagram(
   }
 
   try {
+    const payload: Record<string, unknown> = {
+      media_type: 'REELS',
+      video_url: videoUrl,
+      caption: caption.slice(0, 2200),
+      access_token: token,
+    };
+    if (thumbnailUrl) {
+      payload.cover_url = thumbnailUrl;
+    }
+
     const createRes = await fetch(
       `https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          media_type: 'REELS',
-          video_url: videoUrl,
-          caption: caption.slice(0, 2200),
-          access_token: token,
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(20_000),
       }
     );
@@ -175,13 +502,14 @@ async function publishVideoToInstagram(
         platform: 'instagram',
         accountLabel: connection.accountLabel,
         status: createRes.status === 429 ? 'rate_limited' : 'failed',
-        message: createData?.error?.message || `Instagram Reel container failed (HTTP ${createRes.status}).`,
+        message:
+          createData?.error?.message ||
+          `Instagram Reel container failed (HTTP ${createRes.status}).`,
         publishedAt: nowIso,
       };
     }
 
     const creationId = createData.id;
-    // Brief status polling so Meta finishes ingesting smaller video URLs
     let ready = false;
     for (let attempt = 0; attempt < 6; attempt += 1) {
       await new Promise((r) => setTimeout(r, 3000));
@@ -241,7 +569,8 @@ async function publishVideoToInstagram(
         platform: 'instagram',
         accountLabel: connection.accountLabel,
         status: 'failed',
-        message: pubData?.error?.message || `Instagram Reel publish failed (HTTP ${pubRes.status}).`,
+        message:
+          pubData?.error?.message || `Instagram Reel publish failed (HTTP ${pubRes.status}).`,
         publishedAt: nowIso,
       };
     }
@@ -252,7 +581,7 @@ async function publishVideoToInstagram(
       accountLabel: connection.accountLabel,
       status: 'success',
       remoteId: pubData.id,
-      message: `Published Reel video to Instagram "${connection.accountLabel}".`,
+      message: `Published Reel video to Instagram "${connection.accountLabel}".${thumbnailUrl ? ' Cover thumbnail attached.' : ''}`,
       publishedAt: nowIso,
     };
   } catch (err) {
@@ -270,7 +599,8 @@ async function publishVideoToInstagram(
 async function publishVideoToTelegram(
   connection: StoredConnection,
   caption: string,
-  videoUrl: string
+  videoUrl: string,
+  thumbnailUrl?: string
 ): Promise<CustomPostTargetResult> {
   const nowIso = new Date().toISOString();
   const creds = decryptCredentials(connection.encryptedCredentials);
@@ -288,16 +618,21 @@ async function publishVideoToTelegram(
   }
 
   try {
+    const payload: Record<string, unknown> = {
+      chat_id: chatId,
+      video: videoUrl,
+      caption: caption.slice(0, 1024),
+    };
+    if (thumbnailUrl) {
+      payload.thumbnail = thumbnailUrl;
+    }
+
     const res = await fetch(
       `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendVideo`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          video: videoUrl,
-          caption: caption.slice(0, 1024),
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(25_000),
       }
     );
@@ -338,15 +673,126 @@ async function publishVideoToTelegram(
   }
 }
 
+async function postFirstComment(
+  connection: StoredConnection,
+  remotePostId: string,
+  commentText: string
+): Promise<CustomPostFirstCommentResult> {
+  const nowIso = new Date().toISOString();
+  if (!FIRST_COMMENT_SUPPORTED_PLATFORMS.has(connection.platform)) {
+    return {
+      connectionId: connection.id,
+      platform: connection.platform,
+      accountLabel: connection.accountLabel,
+      status: 'unsupported',
+      message: 'Official connector does not support automatic first comment.',
+      createdAt: nowIso,
+    };
+  }
+
+  const creds = decryptCredentials(connection.encryptedCredentials);
+  const token =
+    connection.platform === 'facebook'
+      ? creds?.pageAccessToken?.trim() || ''
+      : creds?.accessToken?.trim() || '';
+  if (!token) {
+    return {
+      connectionId: connection.id,
+      platform: connection.platform,
+      accountLabel: connection.accountLabel,
+      status: 'failed',
+      message: 'Missing access token for first comment.',
+      createdAt: nowIso,
+    };
+  }
+
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(remotePostId)}/comments`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: commentText.slice(0, 2200),
+          access_token: token,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      }
+    );
+    const data = (await res.json().catch(() => null)) as {
+      id?: string;
+      error?: { message?: string };
+    } | null;
+    if (!res.ok || !data?.id) {
+      return {
+        connectionId: connection.id,
+        platform: connection.platform,
+        accountLabel: connection.accountLabel,
+        status: 'failed',
+        message: data?.error?.message || `First comment failed (HTTP ${res.status}).`,
+        createdAt: nowIso,
+      };
+    }
+    return {
+      connectionId: connection.id,
+      platform: connection.platform,
+      accountLabel: connection.accountLabel,
+      status: 'success',
+      remoteId: data.id,
+      message: 'First comment posted via Official API.',
+      createdAt: nowIso,
+    };
+  } catch (err) {
+    return {
+      connectionId: connection.id,
+      platform: connection.platform,
+      accountLabel: connection.accountLabel,
+      status: 'failed',
+      message: err instanceof Error ? err.message : 'Network error posting first comment.',
+      createdAt: nowIso,
+    };
+  }
+}
+
+export function computeNextQueueSlotIso(posts: CustomPostRecord[], userId: string): string {
+  const twoHoursMs = 2 * 60 * 60 * 1000;
+  let latestMs = Date.now();
+  for (const p of posts) {
+    if (p.userId !== userId) continue;
+    if (p.status !== 'scheduled' && p.status !== 'queued') continue;
+    if (!p.scheduledAt) continue;
+    const ts = new Date(p.scheduledAt).getTime();
+    if (Number.isFinite(ts) && ts > latestMs) {
+      latestMs = ts;
+    }
+  }
+  const rawNext = latestMs + twoHoursMs;
+  const rounded = new Date(rawNext);
+  rounded.setMinutes(0, 0, 0);
+  if (rounded.getTime() <= Date.now() + 5 * 60 * 1000) {
+    rounded.setTime(rounded.getTime() + 60 * 60 * 1000);
+  }
+  return rounded.toISOString();
+}
+
 export function validateCustomPostInput(input: Record<string, unknown>):
   | {
       ok: true;
       title?: string;
       caption: string;
       platformCaptions: Partial<Record<PlatformId, string>>;
-      mediaType: 'none' | 'image' | 'video';
+      hashtags?: string;
+      mentions?: string;
+      platformHashtags: Partial<Record<PlatformId, string>>;
+      mediaType: CustomPostMediaType;
       mediaUrl?: string;
+      mediaUrls: string[];
+      platformMediaUrls: Partial<Record<PlatformId, string[]>>;
+      thumbnailUrl?: string;
       linkUrl?: string;
+      productLinkUrl?: string;
+      ctaText?: string;
+      firstComment?: string;
       targetConnectionIds: string[];
       scheduledAt: string | null;
       timezone?: string;
@@ -362,12 +808,71 @@ export function validateCustomPostInput(input: Record<string, unknown>):
       ? input.title.trim().slice(0, 120)
       : undefined;
 
-  const mediaType =
-    input.mediaType === 'image' || input.mediaType === 'video' ? input.mediaType : 'none';
+  const hashtags =
+    typeof input.hashtags === 'string' && input.hashtags.trim()
+      ? input.hashtags.trim().slice(0, 500)
+      : undefined;
+
+  const mentions =
+    typeof input.mentions === 'string' && input.mentions.trim()
+      ? input.mentions.trim().slice(0, 400)
+      : undefined;
+
+  const ctaText =
+    typeof input.ctaText === 'string' && input.ctaText.trim()
+      ? input.ctaText.trim().slice(0, 180)
+      : undefined;
+
+  const firstComment =
+    typeof input.firstComment === 'string' && input.firstComment.trim()
+      ? input.firstComment.trim().slice(0, 2200)
+      : undefined;
+
+  const mediaType: CustomPostMediaType =
+    input.mediaType === 'image' ||
+    input.mediaType === 'carousel' ||
+    input.mediaType === 'video'
+      ? input.mediaType
+      : 'none';
 
   let mediaUrl: string | undefined;
-  if (mediaType !== 'none') {
-    const rawMedia = typeof input.mediaUrl === 'string' ? input.mediaUrl.trim() : '';
+  let mediaUrls: string[] = [];
+
+  if (mediaType === 'carousel') {
+    const rawList = Array.isArray(input.mediaUrls) ? input.mediaUrls : [];
+    const cleaned: string[] = [];
+    for (const item of rawList) {
+      if (typeof item !== 'string' || !item.trim()) continue;
+      const parsed = validatePublicHttpsUrl(item.trim());
+      if (!parsed) {
+        return {
+          ok: false,
+          error: 'Every carousel image URL must be a valid public HTTPS link.',
+        };
+      }
+      cleaned.push(parsed.toString());
+    }
+    if (cleaned.length < 2) {
+      return {
+        ok: false,
+        error: 'Carousel posts require at least 2 public HTTPS image URLs.',
+      };
+    }
+    if (cleaned.length > MAX_CAROUSEL_IMAGES) {
+      return {
+        ok: false,
+        error: `Carousel supports up to ${MAX_CAROUSEL_IMAGES} images.`,
+      };
+    }
+    mediaUrls = cleaned;
+    mediaUrl = cleaned[0];
+  } else if (mediaType === 'image' || mediaType === 'video') {
+    const rawMedia =
+      typeof input.mediaUrl === 'string' && input.mediaUrl.trim()
+        ? input.mediaUrl.trim()
+        : Array.isArray(input.mediaUrls) && typeof input.mediaUrls[0] === 'string'
+          ? input.mediaUrls[0].trim()
+          : '';
     const parsed = validatePublicHttpsUrl(rawMedia);
     if (!parsed) {
       return {
@@ -376,15 +881,37 @@ export function validateCustomPostInput(input: Record<string, unknown>):
       };
     }
     mediaUrl = parsed.toString();
+    mediaUrls = [mediaUrl];
+  }
+
+  let thumbnailUrl: string | undefined;
+  if (typeof input.thumbnailUrl === 'string' && input.thumbnailUrl.trim()) {
+    const parsedThumb = validatePublicHttpsUrl(input.thumbnailUrl.trim());
+    if (!parsedThumb) {
+      return {
+        ok: false,
+        error: 'Thumbnail URL must be a valid public HTTPS image URL.',
+      };
+    }
+    thumbnailUrl = parsedThumb.toString();
   }
 
   let linkUrl: string | undefined;
   if (typeof input.linkUrl === 'string' && input.linkUrl.trim()) {
     const parsedLink = validatePublicWebUrl(input.linkUrl.trim());
     if (!parsedLink) {
-      return { ok: false, error: 'Optional link URL must be a valid public HTTP/HTTPS address.' };
+      return { ok: false, error: 'Website link URL must be a valid public HTTP/HTTPS address.' };
     }
     linkUrl = parsedLink.toString();
+  }
+
+  let productLinkUrl: string | undefined;
+  if (typeof input.productLinkUrl === 'string' && input.productLinkUrl.trim()) {
+    const parsedProduct = validatePublicWebUrl(input.productLinkUrl.trim());
+    if (!parsedProduct) {
+      return { ok: false, error: 'Product link URL must be a valid public HTTP/HTTPS address.' };
+    }
+    productLinkUrl = parsedProduct.toString();
   }
 
   const targetIdsRaw = Array.isArray(input.targetConnectionIds)
@@ -427,14 +954,54 @@ export function validateCustomPostInput(input: Record<string, unknown>):
     }
   }
 
+  const platformHashtags: Partial<Record<PlatformId, string>> = {};
+  if (input.platformHashtags && typeof input.platformHashtags === 'object') {
+    for (const [k, v] of Object.entries(input.platformHashtags as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) {
+        platformHashtags[k as PlatformId] = v.trim().slice(0, 500);
+      }
+    }
+  }
+
+  const platformMediaUrls: Partial<Record<PlatformId, string[]>> = {};
+  if (input.platformMediaUrls && typeof input.platformMediaUrls === 'object') {
+    for (const [k, v] of Object.entries(input.platformMediaUrls as Record<string, unknown>)) {
+      if (!Array.isArray(v)) continue;
+      const validList: string[] = [];
+      for (const rawUrl of v) {
+        if (typeof rawUrl !== 'string' || !rawUrl.trim()) continue;
+        const parsed = validatePublicHttpsUrl(rawUrl.trim());
+        if (!parsed) {
+          return {
+            ok: false,
+            error: `Platform media URL for "${k}" must be a valid public HTTPS link.`,
+          };
+        }
+        validList.push(parsed.toString());
+      }
+      if (validList.length > 0) {
+        platformMediaUrls[k as PlatformId] = validList.slice(0, MAX_CAROUSEL_IMAGES);
+      }
+    }
+  }
+
   return {
     ok: true,
     title,
     caption,
     platformCaptions,
+    hashtags,
+    mentions,
+    platformHashtags,
     mediaType,
     mediaUrl,
+    mediaUrls,
+    platformMediaUrls,
+    thumbnailUrl,
     linkUrl,
+    productLinkUrl,
+    ctaText,
+    firstComment,
     targetConnectionIds,
     scheduledAt,
     timezone,
@@ -454,9 +1021,35 @@ export async function dispatchCustomPost(postId: string): Promise<CustomPostReco
 
     const userConnections = db.connections.filter((c) => c.userId === post.userId);
     const sharedImageCache: ImageByteCache = new Map();
+
+    // Preserve already-succeeded target results to prevent duplicate publishing on retry.
+    const existingSuccessByConn = new Map<string, CustomPostTargetResult>();
+    for (const prev of post.results ?? []) {
+      if (prev.status === 'success') {
+        existingSuccessByConn.set(prev.connectionId, prev);
+      }
+    }
+    const existingCommentByConn = new Map<string, CustomPostFirstCommentResult>();
+    for (const prev of post.firstCommentResults ?? []) {
+      if (prev.status === 'success') {
+        existingCommentByConn.set(prev.connectionId, prev);
+      }
+    }
+
     const results: CustomPostTargetResult[] = [];
+    const firstCommentResults: CustomPostFirstCommentResult[] = [];
+    let skippedAlreadyPublished = 0;
 
     for (const connId of post.targetConnectionIds) {
+      const alreadyOk = existingSuccessByConn.get(connId);
+      if (alreadyOk) {
+        results.push(alreadyOk);
+        const existingCmt = existingCommentByConn.get(connId);
+        if (existingCmt) firstCommentResults.push(existingCmt);
+        skippedAlreadyPublished += 1;
+        continue;
+      }
+
       const conn = userConnections.find((c) => c.id === connId);
       const nowIso = new Date().toISOString();
 
@@ -484,57 +1077,110 @@ export async function dispatchCustomPost(postId: string): Promise<CustomPostReco
         continue;
       }
 
-      const captionForPlatform = post.platformCaptions?.[conn.platform]?.trim() || post.caption.trim();
-      const captionWithLink =
-        post.linkUrl && !captionForPlatform.includes(post.linkUrl)
-          ? `${captionForPlatform}\n\n${post.linkUrl}`
-          : captionForPlatform;
+      const composedText = composePostTextForPlatform(post, conn.platform);
+      const mediaUrls = resolveMediaUrlsForPlatform(post, conn.platform);
+      let targetResult: CustomPostTargetResult;
 
-      if (post.mediaType === 'video' && post.mediaUrl) {
+      if (post.mediaType === 'video' && mediaUrls[0]) {
         if (conn.platform === 'facebook') {
-          results.push(await publishVideoToFacebookPage(conn, captionWithLink, post.mediaUrl));
-          continue;
+          targetResult = await publishVideoToFacebookPage(conn, composedText, mediaUrls[0]);
+        } else if (conn.platform === 'instagram') {
+          targetResult = await publishVideoToInstagram(
+            conn,
+            composedText,
+            mediaUrls[0],
+            post.thumbnailUrl
+          );
+        } else if (conn.platform === 'telegram') {
+          targetResult = await publishVideoToTelegram(
+            conn,
+            composedText,
+            mediaUrls[0],
+            post.thumbnailUrl
+          );
+        } else {
+          const content = buildBundleForCustomPost(post, conn.platform, undefined, mediaUrls[0]);
+          const outcome = await publishWithFailover({
+            platform: conn.platform,
+            connections: [conn],
+            content,
+            sources: [],
+            imageCache: sharedImageCache,
+          });
+          targetResult = {
+            connectionId: conn.id,
+            platform: conn.platform,
+            accountLabel: conn.accountLabel,
+            status: outcome.result.status,
+            remoteId: outcome.result.remoteId,
+            remoteUrl: outcome.result.remoteUrl,
+            message:
+              outcome.result.status === 'success'
+                ? `${outcome.result.message} (video link included)`
+                : outcome.result.message,
+            publishedAt: outcome.result.publishedAt,
+          };
         }
-        if (conn.platform === 'instagram') {
-          results.push(await publishVideoToInstagram(conn, captionWithLink, post.mediaUrl));
-          continue;
+      } else if (mediaUrls.length >= 2 && (post.mediaType === 'carousel' || post.mediaType === 'image')) {
+        if (conn.platform === 'facebook') {
+          targetResult = await publishCarouselToFacebookPage(conn, composedText, mediaUrls);
+        } else if (conn.platform === 'instagram') {
+          targetResult = await publishCarouselToInstagram(conn, composedText, mediaUrls);
+        } else {
+          const content = buildBundleForCustomPost(post, conn.platform, mediaUrls[0]);
+          const outcome = await publishWithFailover({
+            platform: conn.platform,
+            connections: [conn],
+            content,
+            sources: [],
+            imageCache: sharedImageCache,
+          });
+          targetResult = {
+            connectionId: conn.id,
+            platform: conn.platform,
+            accountLabel: conn.accountLabel,
+            status: outcome.result.status,
+            remoteId: outcome.result.remoteId,
+            remoteUrl: outcome.result.remoteUrl,
+            message:
+              outcome.result.status === 'success'
+                ? `${outcome.result.message} (first image sent; multi-image carousel not supported on this connector)`
+                : outcome.result.message,
+            publishedAt: outcome.result.publishedAt,
+          };
         }
-        if (conn.platform === 'telegram') {
-          results.push(await publishVideoToTelegram(conn, captionWithLink, post.mediaUrl));
-          continue;
-        }
+      } else {
+        const firstImage = post.mediaType === 'image' || post.mediaType === 'carousel' ? mediaUrls[0] : undefined;
+        const content = buildBundleForCustomPost(post, conn.platform, firstImage);
+        const outcome = await publishWithFailover({
+          platform: conn.platform,
+          connections: [conn],
+          content,
+          sources: [],
+          imageCache: sharedImageCache,
+        });
+        targetResult = {
+          connectionId: conn.id,
+          platform: conn.platform,
+          accountLabel: conn.accountLabel,
+          status: outcome.result.status,
+          remoteId: outcome.result.remoteId,
+          remoteUrl: outcome.result.remoteUrl,
+          message: outcome.result.message,
+          publishedAt: outcome.result.publishedAt,
+        };
       }
 
-      const content = buildBundleForCustomPost(
-        post,
-        conn.platform,
-        post.mediaType === 'video' && Boolean(post.mediaUrl)
-      );
-      const outcome = await publishWithFailover({
-        platform: conn.platform,
-        connections: [conn],
-        content,
-        sources: [],
-        imageCache: sharedImageCache,
-      });
+      results.push(targetResult);
 
-      results.push({
-        connectionId: conn.id,
-        platform: conn.platform,
-        accountLabel: conn.accountLabel,
-        status: outcome.result.status,
-        remoteId: outcome.result.remoteId,
-        remoteUrl: outcome.result.remoteUrl,
-        message:
-          post.mediaType === 'video' &&
-          outcome.result.status === 'success' &&
-          conn.platform !== 'facebook' &&
-          conn.platform !== 'instagram' &&
-          conn.platform !== 'telegram'
-            ? `${outcome.result.message} (video link included)`
-            : outcome.result.message,
-        publishedAt: outcome.result.publishedAt,
-      });
+      if (targetResult.status === 'success' && post.firstComment?.trim() && targetResult.remoteId) {
+        const commentRes = await postFirstComment(
+          conn,
+          targetResult.remoteId,
+          post.firstComment.trim()
+        );
+        firstCommentResults.push(commentRes);
+      }
     }
 
     const successes = results.filter((r) => r.status === 'success').length;
@@ -556,7 +1202,8 @@ export async function dispatchCustomPost(postId: string): Promise<CustomPostReco
       if (!target) return;
       target.status = nextStatus;
       target.results = results;
-      target.publishedAt = successes > 0 ? finishedIso : target.publishedAt;
+      target.firstCommentResults = firstCommentResults;
+      target.publishedAt = successes > 0 ? target.publishedAt || finishedIso : target.publishedAt;
       target.updatedAt = finishedIso;
       updatedPost = structuredClone(target);
 
@@ -565,7 +1212,7 @@ export async function dispatchCustomPost(postId: string): Promise<CustomPostReco
         type: 'publish',
         platform: 'system',
         status: successes > 0 && failures === 0 ? 'success' : successes > 0 ? 'warning' : 'error',
-        message: `Custom post "${target.title || target.caption.slice(0, 48)}" dispatched (${successes} succeeded, ${failures} failed).`,
+        message: `Custom post "${target.title || target.caption.slice(0, 48)}" dispatched (${successes} succeeded, ${failures} failed${skippedAlreadyPublished > 0 ? `, ${skippedAlreadyPublished} kept without re-posting` : ''}).`,
       });
     });
 
@@ -579,7 +1226,7 @@ export async function runDueCustomPosts(): Promise<number> {
   const db = await refreshDbFromD1();
   const nowMs = Date.now();
   const due = (db.customPosts ?? []).filter((p) => {
-    if (p.status !== 'scheduled' || !p.scheduledAt) return false;
+    if ((p.status !== 'scheduled' && p.status !== 'queued') || !p.scheduledAt) return false;
     const ts = new Date(p.scheduledAt).getTime();
     return Number.isFinite(ts) && ts <= nowMs;
   });

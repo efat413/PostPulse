@@ -613,11 +613,20 @@ export const api = {
       title?: string;
       caption: string;
       platformCaptions?: Partial<Record<PlatformId, string>>;
+      hashtags?: string;
+      mentions?: string;
+      platformHashtags?: Partial<Record<PlatformId, string>>;
       mediaType: CustomPostMediaType;
       mediaUrl?: string;
+      mediaUrls?: string[];
+      platformMediaUrls?: Partial<Record<PlatformId, string[]>>;
+      thumbnailUrl?: string;
       linkUrl?: string;
+      productLinkUrl?: string;
+      ctaText?: string;
+      firstComment?: string;
       targetConnectionIds: string[];
-      mode: 'draft' | 'schedule' | 'publish_now';
+      mode: 'draft' | 'queue' | 'schedule' | 'publish_now';
       scheduledAt?: string | null;
       timezone?: string;
     }
@@ -635,13 +644,22 @@ export const api = {
       title?: string;
       caption?: string;
       platformCaptions?: Partial<Record<PlatformId, string>>;
+      hashtags?: string;
+      mentions?: string;
+      platformHashtags?: Partial<Record<PlatformId, string>>;
       mediaType?: CustomPostMediaType;
       mediaUrl?: string;
+      mediaUrls?: string[];
+      platformMediaUrls?: Partial<Record<PlatformId, string[]>>;
+      thumbnailUrl?: string;
       linkUrl?: string;
+      productLinkUrl?: string;
+      ctaText?: string;
+      firstComment?: string;
       targetConnectionIds?: string[];
       scheduledAt?: string | null;
       timezone?: string;
-      status?: 'draft' | 'scheduled';
+      status?: 'draft' | 'queued' | 'scheduled' | 'cancelled';
     }
   ) {
     return requestJson<{ customPost: CustomPostRecord }>(`/api/custom-posts/${id}`, {
@@ -652,6 +670,18 @@ export const api = {
   },
   publishCustomPostNow(token: string, id: string) {
     return requestJson<{ customPost: CustomPostRecord }>(`/api/custom-posts/${id}/publish`, {
+      method: 'POST',
+      token,
+    });
+  },
+  duplicateCustomPost(token: string, id: string) {
+    return requestJson<{ customPost: CustomPostRecord }>(`/api/custom-posts/${id}/duplicate`, {
+      method: 'POST',
+      token,
+    });
+  },
+  cancelCustomPost(token: string, id: string) {
+    return requestJson<{ customPost: CustomPostRecord }>(`/api/custom-posts/${id}/cancel`, {
       method: 'POST',
       token,
     });

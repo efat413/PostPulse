@@ -207,6 +207,7 @@ CREATE TABLE IF NOT EXISTS custom_posts (
   timezone TEXT,
   published_at TEXT,
   results_json TEXT NOT NULL,
+  meta_json TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

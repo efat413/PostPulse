@@ -564,6 +564,7 @@ const SCHEMA_STATEMENTS: string[] = [
     timezone TEXT,
     published_at TEXT,
     results_json TEXT NOT NULL,
+    meta_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -620,7 +621,7 @@ export async function ensureD1Schema(): Promise<void> {
   let tablesAlreadyExist = false;
   let colNames: Set<string> | null = null;
   try {
-    const [existingTables, scheduleCols, convCols, msgCols, commentCols] = await d1QueryMulti([
+    const [existingTables, scheduleCols, convCols, msgCols, commentCols, customPostCols] = await d1QueryMulti([
       {
         sql: `SELECT name FROM sqlite_master
          WHERE type = 'table'
@@ -631,6 +632,7 @@ export async function ensureD1Schema(): Promise<void> {
       { sql: 'PRAGMA table_info(inbox_conversations)', params: [] },
       { sql: 'PRAGMA table_info(inbox_messages)', params: [] },
       { sql: 'PRAGMA table_info(smm_comments)', params: [] },
+      { sql: 'PRAGMA table_info(custom_posts)', params: [] },
     ]);
     if (existingTables.results.length >= 16) {
       tablesAlreadyExist = true;
@@ -653,6 +655,9 @@ export async function ensureD1Schema(): Promise<void> {
     }
     if (commentCols.results.length > 0 && !readCols(commentCols).has('meta_json')) {
       extraAlters.push({ sql: 'ALTER TABLE smm_comments ADD COLUMN meta_json TEXT', params: [] });
+    }
+    if (customPostCols.results.length > 0 && !readCols(customPostCols).has('meta_json')) {
+      extraAlters.push({ sql: 'ALTER TABLE custom_posts ADD COLUMN meta_json TEXT', params: [] });
     }
     if (extraAlters.length > 0) {
       await d1Batch(extraAlters).catch(() => {});

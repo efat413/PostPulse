@@ -776,8 +776,15 @@ export const INBOX_PLATFORM_META: Record<
   },
 };
 
-export type CustomPostMediaType = 'none' | 'image' | 'video';
-export type CustomPostStatus = 'draft' | 'scheduled' | 'published' | 'partial' | 'failed';
+export type CustomPostMediaType = 'none' | 'image' | 'carousel' | 'video';
+export type CustomPostStatus =
+  | 'draft'
+  | 'queued'
+  | 'scheduled'
+  | 'published'
+  | 'partial'
+  | 'failed'
+  | 'cancelled';
 
 export interface CustomPostTargetResult {
   connectionId: string;
@@ -790,15 +797,36 @@ export interface CustomPostTargetResult {
   publishedAt: string;
 }
 
+export interface CustomPostFirstCommentResult {
+  connectionId: string;
+  platform: PlatformId;
+  accountLabel: string;
+  status: 'success' | 'failed' | 'unsupported';
+  remoteId?: string;
+  message: string;
+  createdAt: string;
+}
+
 export interface CustomPostRecord {
   id: string;
   userId: string;
   title?: string;
   caption: string;
   platformCaptions?: Partial<Record<PlatformId, string>>;
+  hashtags?: string;
+  mentions?: string;
+  platformHashtags?: Partial<Record<PlatformId, string>>;
   mediaType: CustomPostMediaType;
   mediaUrl?: string;
+  mediaUrls?: string[];
+  platformMediaUrls?: Partial<Record<PlatformId, string[]>>;
+  thumbnailUrl?: string;
   linkUrl?: string;
+  productLinkUrl?: string;
+  ctaText?: string;
+  firstComment?: string;
+  firstCommentResults?: CustomPostFirstCommentResult[];
+  queueOrder?: number | null;
   targetConnectionIds: string[];
   status: CustomPostStatus;
   scheduledAt: string | null;
