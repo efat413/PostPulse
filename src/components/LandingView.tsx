@@ -442,7 +442,7 @@ export function LandingView({ siteConfig, onOpenAuth }: LandingViewProps) {
                   >
                     <div className="min-w-0">
                       <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-900">
-                        <PlatformIcon platform={pid} className="w-4 h-4" />
+                        <PlatformIcon platform={pid} className="w-5 h-5" colored />
                       </div>
                       <h3 className="mt-3.5 text-sm font-semibold text-slate-900 break-words">
                         {meta.name}

@@ -132,7 +132,7 @@ export function AutomationPipelineBox() {
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-px bg-slate-200 border-t border-slate-200">
         {DISPATCH_TARGETS.map((target) => (
           <div key={target.id} className="bg-slate-50/60 p-4 sm:px-5 flex items-center gap-3 min-w-0">
-            <PlatformIcon platform={target.id} className="w-4 h-4 text-blue-600 shrink-0" />
+            <PlatformIcon platform={target.id} className="w-4 h-4 shrink-0" colored />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-slate-900 break-words">{target.name}</div>
               <div className="text-[11px] text-slate-500 break-words">{target.format}</div>

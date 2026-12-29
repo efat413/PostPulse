@@ -1397,7 +1397,7 @@ export function ResearchStudio({
                           onChange={() => toggleTargetPlatform(p)}
                           className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 disabled:opacity-40 shrink-0"
                         />
-                        <PlatformIcon platform={p} className="w-4 h-4 text-slate-700 shrink-0" />
+                        <PlatformIcon platform={p} className="w-4 h-4 shrink-0" colored />
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-slate-900 break-words">
                             {PLATFORM_META[p].shortName}

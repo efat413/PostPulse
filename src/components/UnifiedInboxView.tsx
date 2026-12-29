@@ -56,6 +56,7 @@ import {
   type MessagingChannelSummary,
 } from '../types';
 import { PlatformIcon } from './PlatformIcon';
+import { SmmPlatformGlyph } from './SmmPlatformBadge';
 import { QuickOrderModal, type QuickOrderTarget } from './QuickOrderModal';
 
 const BOOKMARK_TAG = 'bookmarked';
@@ -79,33 +80,7 @@ function InboxPlatformBadge({
   if (platform === 'facebook' || platform === 'instagram' || platform === 'telegram') {
     return <PlatformIcon platform={platform} className={className} />;
   }
-  if (platform === 'whatsapp') {
-    return (
-      <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-        <path
-          d="M12 3.2a8.8 8.8 0 0 0-7.6 13.2L3.2 21l4.8-1.2A8.8 8.8 0 1 0 12 3.2Z"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M9.4 8.7c-.2-.4-.4-.4-.6-.4h-.5c-.2 0-.5.1-.7.4-.2.3-.9.9-.9 2.1s.9 2.4 1 2.6c.1.2 1.8 2.8 4.4 3.8 2.2.8 2.6.7 3.1.6.5 0 1.5-.6 1.7-1.2.2-.6.2-1.1.1-1.2 0-.1-.2-.2-.5-.3l-1.5-.7c-.2-.1-.4-.1-.6.1-.2.3-.7.9-.9 1-.2.2-.3.2-.6.1-.3-.1-1.2-.4-2.3-1.4-.9-.8-1.4-1.7-1.6-2-.1-.3 0-.4.1-.6l.4-.5c.1-.2.2-.3.3-.5 0-.2 0-.4-.1-.5l-.7-1.6Z"
-          fill="currentColor"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-      <path
-        d="M14 4v9.2a3.8 3.8 0 1 1-3-3.7v2.3a1.6 1.6 0 1 0 1 1.5V4h2c.4 1.9 1.9 3.4 3.8 3.8v2.1a6.4 6.4 0 0 1-3.8-1.4"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <SmmPlatformGlyph platform={platform} className={className} />;
 }
 
 const PLATFORM_TINT: Record<InboxPlatform, string> = {

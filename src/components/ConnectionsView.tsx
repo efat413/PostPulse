@@ -499,8 +499,8 @@ export function ConnectionsView({
               <div className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-800 shrink-0">
-                      <PlatformIcon platform={platform} className="w-5 h-5" />
+                    <div className="w-10 h-10 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-800 shrink-0">
+                      <PlatformIcon platform={platform} className="w-5 h-5" colored />
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-slate-900 break-words">
