@@ -213,6 +213,11 @@ export function SmmPlatformView({
           onGoToAccounts={() => onTabChange('accounts')}
           onGoToCustomPosts={() => onTabChange('custom-posts')}
           onGoToInbox={() => onTabChange('inbox')}
+          onNavigateTab={(tab) => {
+            if (SMM_TABS.some((t) => t.id === tab)) {
+              onTabChange(tab as SmmTabId);
+            }
+          }}
         />
       )}
 

@@ -272,6 +272,77 @@ export function SmmAnalyticsView({ token }: { token: string }) {
             </div>
           )}
 
+          {report.platformComparison.length > 0 && (() => {
+            const maxCompare = Math.max(
+              1,
+              ...report.platformComparison.map((p) => p.messages + p.publishedPosts + p.failedPosts)
+            );
+            return (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Platform Activity Comparison (Real Records)
+                  </h3>
+                  <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" />
+                      Messages
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 inline-block" />
+                      Published
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />
+                      Failed
+                    </span>
+                  </div>
+                </div>
+                <div className="space-y-2.5">
+                  {report.platformComparison.map((p) => {
+                    const total = p.messages + p.publishedPosts + p.failedPosts;
+                    const msgPct = Math.round((p.messages / maxCompare) * 100);
+                    const pubPct = Math.round((p.publishedPosts / maxCompare) * 100);
+                    const failPct = Math.round((p.failedPosts / maxCompare) * 100);
+                    return (
+                      <div key={p.platform} className="grid grid-cols-[88px_1fr_56px] items-center gap-3 text-xs">
+                        <span className="font-semibold uppercase text-slate-700 truncate">
+                          {p.platform}
+                        </span>
+                        <div className="h-3 w-full bg-slate-100 rounded-md overflow-hidden flex">
+                          {msgPct > 0 && (
+                            <div
+                              className="h-full bg-blue-600"
+                              style={{ width: `${msgPct}%` }}
+                              title={`${p.platform}: ${p.messages} messages`}
+                            />
+                          )}
+                          {pubPct > 0 && (
+                            <div
+                              className="h-full bg-emerald-600"
+                              style={{ width: `${pubPct}%` }}
+                              title={`${p.platform}: ${p.publishedPosts} published`}
+                            />
+                          )}
+                          {failPct > 0 && (
+                            <div
+                              className="h-full bg-rose-500"
+                              style={{ width: `${failPct}%` }}
+                              title={`${p.platform}: ${p.failedPosts} failed`}
+                            />
+                          )}
+                        </div>
+                        <span className="text-right font-mono tabular-nums text-slate-600">
+                          {total}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
             <div className="border-b border-slate-200 px-4 py-3 text-sm font-bold text-slate-900">
               Platform Comparison

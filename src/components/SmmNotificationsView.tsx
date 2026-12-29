@@ -57,28 +57,38 @@ export function SmmNotificationsView({
   }, [load]);
 
   const markRead = async (id: string) => {
-    await api.markNotificationRead(token, id);
-    setItems((prev) => {
-      const next = prev.map((n) => (n.id === id ? { ...n, isRead: true } : n));
-      onUnreadChange?.(next.filter((n) => !n.isRead).length);
-      return next;
-    });
+    try {
+      await api.markNotificationRead(token, id);
+      setItems((prev) => {
+        const next = prev.map((n) => (n.id === id ? { ...n, isRead: true } : n));
+        onUnreadChange?.(next.filter((n) => !n.isRead).length);
+        return next;
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to mark notification read.', 'error');
+    }
   };
 
   const markAllRead = async () => {
-    await api.markAllNotificationsRead(token);
-    setItems((prev) => prev.map((n) => ({ ...n, isRead: true })));
-    onUnreadChange?.(0);
-    notify('All notifications marked as read.', 'success');
+    try {
+      await api.markAllNotificationsRead(token);
+      setItems((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      onUnreadChange?.(0);
+      notify('All notifications marked as read.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to mark all notifications read.', 'error');
+    }
   };
 
   const togglePref = async (key: NotificationCategory) => {
     if (!prefs) return;
+    const previous = prefs;
     const next = { ...prefs, [key]: !prefs[key] };
     setPrefs(next);
     try {
       await api.updateNotificationPreferences(token, next);
     } catch (err) {
+      setPrefs(previous);
       notify(err instanceof Error ? err.message : 'Failed to save preference.', 'error');
     }
   };

@@ -108,8 +108,13 @@ export function SmmCampaignsView({ token }: { token: string }) {
   };
 
   const updateStatus = async (id: string, status: CampaignStatus) => {
-    await api.updateSmmCampaign(token, id, { status });
-    await load();
+    try {
+      await api.updateSmmCampaign(token, id, { status });
+      notify(`Campaign marked ${status}.`, 'success');
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update campaign status.', 'error');
+    }
   };
 
   const confirmDelete = async () => {
@@ -119,6 +124,8 @@ export function SmmCampaignsView({ token }: { token: string }) {
       if (selectedId === deleteTarget.id) setSelectedId(null);
       notify('Campaign deleted.', 'success');
       await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to delete campaign.', 'error');
     } finally {
       setDeleteTarget(null);
     }

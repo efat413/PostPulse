@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { formatShortTime } from '../../lib/api';
 import type { AdminBackendOverview, SystemKeyPingItem, UserApprovalStatus } from '../../types';
+import { AdminCharts } from './AdminCharts';
 import type { SystemSubView } from './AdminSystemSection';
 
 export type AdminSectionTab = 'overview' | 'members' | 'cms' | 'system' | 'deploy';
@@ -133,6 +134,12 @@ export function AdminOverviewSection({
           </div>
         </button>
       </div>
+
+      {/* Real-Data Operational Charts */}
+      <AdminCharts
+        overview={overview}
+        onNavigateTab={(nextTab) => onNavigateTab(nextTab)}
+      />
 
       {/* Priority Member Approval Queue */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

@@ -410,30 +410,86 @@ export function BackendAdminView({
     );
   }
 
+  const adminNavItems = [
+    {
+      id: 'overview' as const,
+      label: 'Overview',
+      meta: 'Charts & health',
+      icon: LayoutGrid,
+      count: undefined as string | undefined,
+    },
+    {
+      id: 'members' as const,
+      label: 'Members',
+      meta:
+        overview.counts.pendingUsers > 0
+          ? `${overview.counts.pendingUsers} pending review`
+          : 'Directory & access',
+      icon: Users,
+      count: String(overview.counts.users),
+      alert: overview.counts.pendingUsers > 0,
+    },
+    {
+      id: 'cms' as const,
+      label: 'Site & Niches',
+      meta: `${overview.siteConfig.niches.length} live niches`,
+      icon: SlidersHorizontal,
+      count: undefined as string | undefined,
+    },
+    {
+      id: 'system' as const,
+      label: 'Data & System',
+      meta: overview.runtime.database?.connected ? 'Cloudflare D1' : 'Preview fallback',
+      icon: Database,
+      count: String(overview.counts.posts),
+    },
+    {
+      id: 'deploy' as const,
+      label: 'Deployment',
+      meta: 'Worker & Wrangler',
+      icon: CloudUpload,
+      count: undefined as string | undefined,
+    },
+  ];
+
   return (
     <div className="space-y-6 min-w-0">
-      {/* Top Admin Command Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0">
-          <div className="text-xs text-slate-500 break-words">
-            Admin Console · <span className="font-mono text-slate-700 break-all">{overview.adminEmail}</span>
-          </div>
-          <h2 className="mt-1 text-base sm:text-lg font-semibold text-slate-900 break-words">
-            Platform Administration &amp; Site Management
+      {/* Admin Command Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="min-w-0 space-y-1">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            Platform Administration
           </h2>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
+              {overview.adminEmail}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {overview.runtime.database?.connected ? 'D1 Connected' : 'D1 Unconfigured'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">
+              {overview.runtime.geminiKeySlotsConfigured} AI key slot(s)
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">
+              {overview.counts.pendingUsers} pending
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {onOpenWorkspace && (
             <button
               type="button"
               disabled={launchingWorkspace}
               onClick={handleLaunchWorkspace}
-              className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <LayoutDashboard className="w-3.5 h-3.5" />
               <span>
-                {launchingWorkspace ? 'Opening Studio...' : 'Open Publishing Studio'}
+                {launchingWorkspace ? 'Opening...' : 'Publishing Studio'}
               </span>
             </button>
           )}
@@ -441,7 +497,7 @@ export function BackendAdminView({
             type="button"
             disabled={busy}
             onClick={() => loadOverview(adminToken)}
-            className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
@@ -464,9 +520,9 @@ export function BackendAdminView({
                 // Ignore storage errors
               }
             }}
-            className="px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg transition-colors whitespace-nowrap"
+            className="px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
-            Lock Console
+            Lock
           </button>
         </div>
       </div>
@@ -477,25 +533,11 @@ export function BackendAdminView({
         </div>
       )}
 
-      {/* Clean 5-Section Admin Navigation */}
-      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-full sm:w-fit max-w-full">
-        {(
-          [
-            { id: 'overview', label: 'Overview', icon: LayoutGrid },
-            {
-              id: 'members',
-              label:
-                overview.counts.pendingUsers > 0
-                  ? `Members (${overview.counts.pendingUsers} pending)`
-                  : 'Members',
-              icon: Users,
-            },
-            { id: 'cms', label: 'Site & Niches', icon: SlidersHorizontal },
-            { id: 'system', label: 'Data & System', icon: Database },
-            { id: 'deploy', label: 'Deployment', icon: CloudUpload },
-          ] as const
-        ).map((item) => {
+      {/* Mobile Horizontal Segmented Nav */}
+      <div className="flex xl:hidden items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/80 rounded-xl overflow-x-auto max-w-full">
+        {adminNavItems.map((item) => {
           const Icon = item.icon;
+          const active = tab === item.id;
           return (
             <button
               key={item.id}
@@ -506,86 +548,147 @@ export function BackendAdminView({
                 setCmsNotice(null);
                 setCmsError(null);
               }}
-              className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap ${
-                tab === item.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+              className={`px-3 py-2 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                active
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{item.label}</span>
+              {item.alert && (
+                <span className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                  ({overview.counts.pendingUsers})
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
-      {tab === 'overview' && (
-        <AdminOverviewSection
-          overview={overview}
-          approvalBusyId={approvalBusyId}
-          launchingWorkspace={launchingWorkspace}
-          hasWorkspaceLauncher={Boolean(onOpenWorkspace)}
-          pingScope={pingScope}
-          pingItems={pingItems}
-          pingCheckedAt={pingCheckedAt}
-          pingError={pingError}
-          onPingKeys={handlePingKeys}
-          onApprovalChange={handleApprovalChange}
-          onNavigateTab={(nextTab, nextSubView) => {
-            setTab(nextTab);
-            if (nextSubView) {
-              setSystemSubView(nextSubView);
-            }
-            setError(null);
-          }}
-          onOpenWorkspace={handleLaunchWorkspace}
-        />
-      )}
+      {/* Desktop Two-Pane Admin Workspace */}
+      <div className="grid grid-cols-1 xl:grid-cols-[224px_minmax(0,1fr)] gap-6 items-start">
+        <aside className="hidden xl:block sticky top-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 space-y-1">
+          {adminNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setTab(item.id);
+                  setError(null);
+                  setCmsNotice(null);
+                  setCmsError(null);
+                }}
+                className={`w-full px-3 py-2.5 rounded-lg text-left transition-colors flex items-start gap-2.5 ${
+                  active
+                    ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0 mt-0.5 opacity-90" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold truncate">{item.label}</span>
+                    {item.count && (
+                      <span
+                        className={`font-mono tabular-nums text-[11px] ${
+                          active
+                            ? 'text-white/80'
+                            : item.alert
+                              ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={`text-[11px] truncate mt-0.5 ${
+                      active ? 'text-white/75' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {item.meta}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </aside>
 
-      {tab === 'members' && (
-        <AdminMembersSection
-          users={overview.tables.users}
-          approvalBusyId={approvalBusyId}
-          resetBusy={resetBusy}
-          userActionNotice={userActionNotice}
-          onDismissNotice={() => setUserActionNotice(null)}
-          onApprovalChange={handleApprovalChange}
-          onResetPasswordSubmit={handleResetUserPassword}
-        />
-      )}
+        <div className="min-w-0 space-y-6">
+          {tab === 'overview' && (
+            <AdminOverviewSection
+              overview={overview}
+              approvalBusyId={approvalBusyId}
+              launchingWorkspace={launchingWorkspace}
+              hasWorkspaceLauncher={Boolean(onOpenWorkspace)}
+              pingScope={pingScope}
+              pingItems={pingItems}
+              pingCheckedAt={pingCheckedAt}
+              pingError={pingError}
+              onPingKeys={handlePingKeys}
+              onApprovalChange={handleApprovalChange}
+              onNavigateTab={(nextTab, nextSubView) => {
+                setTab(nextTab);
+                if (nextSubView) {
+                  setSystemSubView(nextSubView);
+                }
+                setError(null);
+              }}
+              onOpenWorkspace={handleLaunchWorkspace}
+            />
+          )}
 
-      {tab === 'cms' && cmsForm && (
-        <AdminCmsSection
-          cmsForm={cmsForm}
-          highlightsText={highlightsText}
-          nichesText={nichesText}
-          cmsSaving={cmsSaving}
-          cmsNotice={cmsNotice}
-          cmsError={cmsError}
-          onUpdateCmsForm={setCmsForm}
-          onUpdateHighlightsText={setHighlightsText}
-          onUpdateNichesText={setNichesText}
-          onSaveCms={handleSaveCms}
-          onResetCms={handleResetCms}
-        />
-      )}
+          {tab === 'members' && (
+            <AdminMembersSection
+              users={overview.tables.users}
+              approvalBusyId={approvalBusyId}
+              resetBusy={resetBusy}
+              userActionNotice={userActionNotice}
+              onDismissNotice={() => setUserActionNotice(null)}
+              onApprovalChange={handleApprovalChange}
+              onResetPasswordSubmit={handleResetUserPassword}
+            />
+          )}
 
-      {tab === 'system' && (
-        <AdminSystemSection
-          overview={overview}
-          adminToken={adminToken}
-          subView={systemSubView}
-          onSubViewChange={setSystemSubView}
-          pingScope={pingScope}
-          pingItems={pingItems}
-          pingCheckedAt={pingCheckedAt}
-          pingError={pingError}
-          onPingKeys={handlePingKeys}
-          onRefreshOverview={() => loadOverview(adminToken)}
-        />
-      )}
+          {tab === 'cms' && cmsForm && (
+            <AdminCmsSection
+              cmsForm={cmsForm}
+              highlightsText={highlightsText}
+              nichesText={nichesText}
+              cmsSaving={cmsSaving}
+              cmsNotice={cmsNotice}
+              cmsError={cmsError}
+              onUpdateCmsForm={setCmsForm}
+              onUpdateHighlightsText={setHighlightsText}
+              onUpdateNichesText={setNichesText}
+              onSaveCms={handleSaveCms}
+              onResetCms={handleResetCms}
+            />
+          )}
 
-      {tab === 'deploy' && <AdminDeploySection />}
+          {tab === 'system' && (
+            <AdminSystemSection
+              overview={overview}
+              adminToken={adminToken}
+              subView={systemSubView}
+              onSubViewChange={setSystemSubView}
+              pingScope={pingScope}
+              pingItems={pingItems}
+              pingCheckedAt={pingCheckedAt}
+              pingError={pingError}
+              onPingKeys={handlePingKeys}
+              onRefreshOverview={() => loadOverview(adminToken)}
+            />
+          )}
+
+          {tab === 'deploy' && <AdminDeploySection />}
+        </div>
+      </div>
     </div>
   );
 }

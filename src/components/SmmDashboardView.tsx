@@ -31,6 +31,7 @@ interface SmmDashboardViewProps {
   onGoToAccounts: () => void;
   onGoToCustomPosts: () => void;
   onGoToInbox: () => void;
+  onNavigateTab?: (tab: string) => void;
 }
 
 const RANGE_OPTIONS: { id: SmmDashboardRange; label: string; hint: string }[] = [
@@ -57,6 +58,7 @@ export function SmmDashboardView({
   onGoToAccounts,
   onGoToCustomPosts,
   onGoToInbox,
+  onNavigateTab,
 }: SmmDashboardViewProps) {
   const [range, setRange] = useState<SmmDashboardRange>('weekly');
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
@@ -368,6 +370,37 @@ export function SmmDashboardView({
             })}
           </div>
 
+          {onNavigateTab && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
+                Quick Jump
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'calendar', label: 'Calendar' },
+                  { id: 'comments', label: 'Comments' },
+                  { id: 'crm', label: 'CRM' },
+                  { id: 'quick-replies', label: 'Quick Replies' },
+                  { id: 'analytics', label: 'Analytics' },
+                  { id: 'ai-assistant', label: 'AI Assistant' },
+                  { id: 'workflows', label: 'Workflows' },
+                  { id: 'campaigns', label: 'Campaigns' },
+                  { id: 'notifications', label: 'Notifications' },
+                  { id: 'settings', label: 'Settings' },
+                ].map((link) => (
+                  <button
+                    key={link.id}
+                    type="button"
+                    onClick={() => onNavigateTab(link.id)}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {link.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Platform-wise Statistics Table */}
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -578,9 +611,20 @@ export function SmmDashboardView({
                   <MessageSquareText className="w-4 h-4 text-blue-600" />
                   <span>Recent Comments</span>
                 </div>
-                <span className="text-[11px] text-slate-400">
-                  {overview?.commentsAvailable ? 'Official API Synced' : 'Not Available'}
-                </span>
+                <div className="flex items-center gap-3">
+                  <span className="text-[11px] text-slate-500">
+                    {overview?.commentsAvailable ? 'Official API Synced' : 'Not Available'}
+                  </span>
+                  {onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('comments')}
+                      className="text-xs font-medium text-blue-600 hover:underline whitespace-nowrap"
+                    >
+                      Open Comments
+                    </button>
+                  )}
+                </div>
               </div>
               {(overview?.recentComments ?? []).length === 0 ? (
                 <div className="p-6 text-xs text-slate-500 text-center">
