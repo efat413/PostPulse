@@ -26,8 +26,23 @@ import { AdminMembersSection } from './admin/AdminMembersSection';
 import { AdminOverviewSection, type AdminSectionTab } from './admin/AdminOverviewSection';
 import { AdminSystemSection, type SystemSubView } from './admin/AdminSystemSection';
 
+export interface AdminConsoleMeta {
+  pendingUsers: number;
+  totalUsers: number;
+  postsCount: number;
+  nichesCount: number;
+  dbConnected: boolean;
+  uptimeSeconds: number;
+  routesCount: number;
+  geminiSlots: number;
+}
+
 interface BackendAdminViewProps {
   initialAdminToken?: string | null;
+  activeTab?: AdminSectionTab;
+  hideSidebar?: boolean;
+  onTabChange?: (tab: AdminSectionTab) => void;
+  onMetaChange?: (meta: AdminConsoleMeta | null) => void;
   onBack?: () => void;
   onSiteConfigUpdated?: (config: SiteConfig) => void;
   onOpenWorkspace?: (userToken: string, adminUser: UserProfile, adminToken: string) => void;
@@ -35,6 +50,10 @@ interface BackendAdminViewProps {
 
 export function BackendAdminView({
   initialAdminToken = null,
+  activeTab,
+  hideSidebar = false,
+  onTabChange,
+  onMetaChange,
   onBack,
   onSiteConfigUpdated,
   onOpenWorkspace,
@@ -52,7 +71,7 @@ export function BackendAdminView({
   const [userActionNotice, setUserActionNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<AdminSectionTab>(() => {
+  const [internalTab, setInternalTab] = useState<AdminSectionTab>(() => {
     try {
       const saved = window.localStorage.getItem('postpulse_admin_tab_v1') as AdminSectionTab | null;
       if (saved && ['overview', 'members', 'cms', 'system', 'deploy'].includes(saved)) {
@@ -63,6 +82,14 @@ export function BackendAdminView({
     }
     return 'overview';
   });
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: AdminSectionTab) => {
+    if (onTabChange) {
+      onTabChange(next);
+    } else {
+      setInternalTab(next);
+    }
+  };
   const [systemSubView, setSystemSubView] = useState<SystemSubView>(() => {
     try {
       const saved = window.localStorage.getItem('postpulse_admin_subview_v1') as SystemSubView | null;
@@ -90,6 +117,24 @@ export function BackendAdminView({
       // Ignore storage errors
     }
   }, [systemSubView]);
+
+  useEffect(() => {
+    if (!onMetaChange) return;
+    if (!overview) {
+      onMetaChange(null);
+      return;
+    }
+    onMetaChange({
+      pendingUsers: overview.counts.pendingUsers,
+      totalUsers: overview.counts.users,
+      postsCount: overview.counts.posts,
+      nichesCount: overview.siteConfig.niches.length,
+      dbConnected: Boolean(overview.runtime.database?.connected),
+      uptimeSeconds: overview.runtime.uptimeSeconds || 0,
+      routesCount: overview.routes.length,
+      geminiSlots: overview.runtime.geminiKeySlotsConfigured,
+    });
+  }, [overview, onMetaChange]);
 
   const [cmsForm, setCmsForm] = useState<SiteConfig | null>(null);
   const [highlightsText, setHighlightsText] = useState('');
@@ -554,114 +599,123 @@ export function BackendAdminView({
         </div>
       )}
 
-      {/* Mobile Horizontal Segmented Nav */}
-      <div className="flex xl:hidden items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/80 rounded-xl overflow-x-auto max-w-full">
-        {adminNavItems.map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setTab(item.id);
-                setError(null);
-                setCmsNotice(null);
-                setCmsError(null);
-              }}
-              className={`px-3 py-2 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                active
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>{item.label}</span>
-              {item.alert && (
-                <span className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                  ({overview.counts.pendingUsers})
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {!hideSidebar && (
+        <div className="flex xl:hidden items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/80 rounded-xl overflow-x-auto max-w-full">
+          {adminNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setTab(item.id);
+                  setError(null);
+                  setCmsNotice(null);
+                  setCmsError(null);
+                }}
+                className={`px-3 py-2 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{item.label}</span>
+                {item.alert && (
+                  <span className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                    ({overview.counts.pendingUsers})
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Desktop Two-Pane Admin Workspace */}
-      <div className="grid grid-cols-1 xl:grid-cols-[248px_minmax(0,1fr)] gap-6 items-start">
-        <aside className="hidden xl:flex flex-col sticky top-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 gap-3">
-          <nav className="space-y-1" aria-label="Admin sections">
-            {adminNavItems.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setTab(item.id);
-                    setError(null);
-                    setCmsNotice(null);
-                    setCmsError(null);
-                  }}
-                  className={`w-full px-3 py-2.5 rounded-lg text-left transition-colors flex items-start gap-2.5 ${
-                    active
-                      ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0 mt-0.5 opacity-90" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold truncate">{item.label}</span>
-                      {item.count && (
-                        <span
-                          className={`font-mono tabular-nums text-[11px] ${
-                            active
-                              ? 'text-white/80'
-                              : item.alert
-                                ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                                : 'text-slate-400'
-                          }`}
-                        >
-                          {item.count}
-                        </span>
-                      )}
+      {/* Content Layout: full-width when unified sidebar controls navigation, or two-pane standalone */}
+      <div
+        className={
+          hideSidebar
+            ? 'min-w-0 space-y-6'
+            : 'grid grid-cols-1 xl:grid-cols-[248px_minmax(0,1fr)] gap-6 items-start'
+        }
+      >
+        {!hideSidebar && (
+          <aside className="hidden xl:flex flex-col sticky top-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 gap-3">
+            <nav className="space-y-1" aria-label="Admin sections">
+              {adminNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setTab(item.id);
+                      setError(null);
+                      setCmsNotice(null);
+                      setCmsError(null);
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-lg text-left transition-colors flex items-start gap-2.5 ${
+                      active
+                        ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0 mt-0.5 opacity-90" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold truncate">{item.label}</span>
+                        {item.count && (
+                          <span
+                            className={`font-mono tabular-nums text-[11px] ${
+                              active
+                                ? 'text-white/80'
+                                : item.alert
+                                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            {item.count}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`text-[11px] truncate mt-0.5 ${
+                          active ? 'text-white/75' : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {item.meta}
+                      </div>
                     </div>
-                    <div
-                      className={`text-[11px] truncate mt-0.5 ${
-                        active ? 'text-white/75' : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {item.meta}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </nav>
+                  </button>
+                );
+              })}
+            </nav>
 
-          <dl className="pt-3 border-t border-slate-200 dark:border-slate-800 px-2 space-y-2 text-[11px]">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-slate-500 dark:text-slate-400">Database</dt>
-              <dd className="font-mono text-slate-800 dark:text-slate-200">
-                {overview.runtime.database?.connected ? 'D1 Live' : 'Fallback'}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-slate-500 dark:text-slate-400">Uptime</dt>
-              <dd className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                {formattedUptime}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-slate-500 dark:text-slate-400">Routes</dt>
-              <dd className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                {overview.routes.length}
-              </dd>
-            </div>
-          </dl>
-        </aside>
+            <dl className="pt-3 border-t border-slate-200 dark:border-slate-800 px-2 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-slate-400">Database</dt>
+                <dd className="font-mono text-slate-800 dark:text-slate-200">
+                  {overview.runtime.database?.connected ? 'D1 Live' : 'Fallback'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-slate-400">Uptime</dt>
+                <dd className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                  {formattedUptime}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-slate-500 dark:text-slate-400">Routes</dt>
+                <dd className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                  {overview.routes.length}
+                </dd>
+              </div>
+            </dl>
+          </aside>
+        )}
 
         <div className="min-w-0 space-y-6">
           {tab === 'overview' && (

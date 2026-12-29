@@ -4,10 +4,13 @@ import {
   Bell,
   BookOpen,
   CalendarClock,
+  CloudUpload,
+  Database,
   Globe,
   History,
   Keyboard,
   Layers,
+  LayoutGrid,
   Link2,
   LogOut,
   Menu,
@@ -16,15 +19,18 @@ import {
   Play,
   Search,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   UserCog,
+  Users,
   X,
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
 import { ArchitectureView } from './components/ArchitectureView';
 import { AuthModal, type AuthModalTab } from './components/AuthModal';
-import { BackendAdminView } from './components/BackendAdminView';
+import { BackendAdminView, type AdminConsoleMeta } from './components/BackendAdminView';
+import type { AdminSectionTab } from './components/admin/AdminOverviewSection';
 import { BrandLogo } from './components/BrandLogo';
 import { ConnectionsView } from './components/ConnectionsView';
 import { ActivityLogsView, PostHistoryView } from './components/HistoryAndLogsView';
@@ -51,7 +57,7 @@ import {
   type UserProfile,
 } from './types';
 
-type WorkspacePlatform = 'blog' | 'smm';
+type WorkspacePlatform = 'admin' | 'smm' | 'blog';
 
 type SectionId =
   | 'studio'
@@ -73,6 +79,18 @@ const BLOG_NAV_ITEMS: {
   { id: 'history', label: 'Post History', icon: History },
   { id: 'connections', label: 'Connections', icon: Link2 },
   { id: 'logs', label: 'Activity Logs', icon: Activity },
+];
+
+const ADMIN_SECTION_TABS: {
+  id: AdminSectionTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutGrid },
+  { id: 'members', label: 'Members', icon: Users },
+  { id: 'cms', label: 'Site & Niches', icon: SlidersHorizontal },
+  { id: 'system', label: 'Data & System', icon: Database },
+  { id: 'deploy', label: 'Deployment', icon: CloudUpload },
 ];
 
 const ADMIN_NAV_ITEMS: {
@@ -394,10 +412,29 @@ function loadPersistedSmmTab(): SmmTabId {
   }
 }
 
-function loadPersistedPlatform(initialSection: SectionId): WorkspacePlatform {
+function loadPersistedAdminTab(): AdminSectionTab {
+  try {
+    const raw = window.localStorage.getItem(ADMIN_TAB_STORAGE_KEY);
+    if (raw && ['overview', 'members', 'cms', 'system', 'deploy'].includes(raw)) {
+      return raw as AdminSectionTab;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'overview';
+}
+
+function loadPersistedPlatform(
+  initialSection: SectionId,
+  isAdmin: boolean
+): WorkspacePlatform {
+  if ((initialSection === 'admin' || initialSection === 'architecture') && isAdmin) {
+    return 'admin';
+  }
   if (initialSection === 'smm') return 'smm';
   try {
     const raw = window.localStorage.getItem(PLATFORM_STORAGE_KEY);
+    if (raw === 'admin' && isAdmin) return 'admin';
     if (raw === 'smm' || raw === 'blog') return raw;
   } catch {
     // Ignore storage errors
@@ -407,6 +444,9 @@ function loadPersistedPlatform(initialSection: SectionId): WorkspacePlatform {
 
 export default function App() {
   const [initialSession] = useState<PersistedSession | null>(() => loadPersistedSession());
+  const initialIsAdmin = Boolean(
+    initialSession && initialSession.user.role === 'admin' && initialSession.adminToken
+  );
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(getInitialSiteConfig);
   const [token, setToken] = useState<string | null>(() => initialSession?.token ?? null);
   const [user, setUser] = useState<UserProfile | null>(() => initialSession?.user ?? null);
@@ -422,13 +462,15 @@ export default function App() {
 
   const [section, setSection] = useState<SectionId>(() => loadPersistedSection(initialSession));
   const [platform, setPlatform] = useState<WorkspacePlatform>(() =>
-    loadPersistedPlatform(loadPersistedSection(initialSession))
+    loadPersistedPlatform(loadPersistedSection(initialSession), initialIsAdmin)
   );
   const [lastBlogSection, setLastBlogSection] = useState<SectionId>(() => {
     const s = loadPersistedSection(initialSession);
     return s === 'smm' || s === 'admin' || s === 'architecture' ? 'studio' : s;
   });
   const [smmTab, setSmmTab] = useState<SmmTabId>(() => loadPersistedSmmTab());
+  const [adminTab, setAdminTab] = useState<AdminSectionTab>(() => loadPersistedAdminTab());
+  const [adminMeta, setAdminMeta] = useState<AdminConsoleMeta | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
@@ -858,6 +900,7 @@ export default function App() {
     setPlatform('blog');
     setLastBlogSection('studio');
     setSection('studio');
+    setAdminMeta(null);
   }, []);
 
   useEffect(() => {
@@ -935,7 +978,9 @@ export default function App() {
   function handleAuthenticated(newToken: string, newUser: UserProfile, newAdminToken?: string) {
     const nextAdminToken = newAdminToken ?? null;
     const expiresAt = Date.now() + SESSION_DURATION_MS;
-    const nextSection: SectionId = nextAdminToken && newUser.role === 'admin' ? 'admin' : 'studio';
+    const isNextAdmin = Boolean(nextAdminToken && newUser.role === 'admin');
+    const nextPlatform: WorkspacePlatform = isNextAdmin ? 'admin' : 'blog';
+    const nextSection: SectionId = isNextAdmin ? 'admin' : 'studio';
 
     savePersistedSession({
       token: newToken,
@@ -945,6 +990,7 @@ export default function App() {
     });
     try {
       window.localStorage.setItem(SECTION_STORAGE_KEY, nextSection);
+      window.localStorage.setItem(PLATFORM_STORAGE_KEY, nextPlatform);
     } catch {
       // Ignore storage errors
     }
@@ -954,7 +1000,7 @@ export default function App() {
     setUser(newUser);
     setAdminToken(nextAdminToken);
     setSessionExpiresAt(expiresAt);
-    setPlatform('blog');
+    setPlatform(nextPlatform);
     setLastBlogSection('studio');
     setSection(nextSection);
   }
@@ -1050,6 +1096,9 @@ export default function App() {
   }
 
   const isAdminSession = user.role === 'admin' && Boolean(adminToken);
+  const activePlatform: WorkspacePlatform =
+    platform === 'admin' && !isAdminSession ? 'blog' : platform;
+
   const visibleNavItems = isAdminSession
     ? NAV_ITEMS
     : NAV_ITEMS.filter((i) => i.id !== 'admin' && i.id !== 'architecture');
@@ -1064,8 +1113,11 @@ export default function App() {
   const initials = (user.displayName || user.email).slice(0, 2).toUpperCase();
 
   const handleSwitchPlatform = (next: WorkspacePlatform) => {
+    if (next === 'admin' && !isAdminSession) return;
     setPlatform(next);
-    if (next === 'smm') {
+    if (next === 'admin') {
+      setSection(section === 'architecture' ? 'architecture' : 'admin');
+    } else if (next === 'smm') {
       setSection('smm');
     } else {
       setSection(
@@ -1077,343 +1129,106 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const topSections: {
+    id: WorkspacePlatform;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }[] = [
+    ...(isAdminSession
+      ? [{ id: 'admin' as const, label: 'PostPulse Admin', icon: Shield }]
+      : []),
+    {
+      id: 'smm' as const,
+      label: 'SMM Platform',
+      icon: Layers,
+      badge: inboxUnreadCount > 0 ? inboxUnreadCount : undefined,
+    },
+    { id: 'blog' as const, label: 'Auto-Post & Blog', icon: Newspaper },
+  ];
+
+  const activeBreadcrumbParent =
+    activePlatform === 'admin'
+      ? 'PostPulse Admin'
+      : activePlatform === 'smm'
+        ? 'SMM Platform'
+        : 'Auto-Post & Blog';
+
+  const activeBreadcrumbChild =
+    activePlatform === 'admin'
+      ? section === 'architecture'
+        ? 'Architecture'
+        : (ADMIN_SECTION_TABS.find((t) => t.id === adminTab)?.label ?? 'Overview')
+      : activePlatform === 'smm'
+        ? (SMM_TABS.find((t) => t.id === smmTab)?.label ?? 'Dashboard')
+        : currentNav.label;
+
   return (
     <ToastProvider>
-    <div className="min-h-screen bg-[#F6F8FB] text-slate-900 flex overflow-x-hidden">
-      {/* Mobile Sidebar Backdrop */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 bg-slate-900/40 z-30 lg:hidden"
-          onClick={() => setMobileMenuOpen(false)}
-        />
-      )}
-
-      {/* Workspace Sidebar */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 max-w-[85vw] bg-white border-r border-slate-200 flex flex-col justify-between overflow-y-auto transition-transform duration-200 lg:static lg:translate-x-0 shrink-0 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        <div>
-          <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <BrandLogo iconUrl={siteConfig.siteIconDataUrl} className="w-9 h-9" />
-              <span className="text-xl leading-none font-bold tracking-tight text-slate-900 font-display truncate">
-                {siteConfig.appName}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 shrink-0"
-              aria-label="Close menu"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          {/* Dual Platform Switcher */}
-          <div className="px-4 pt-4">
-            <div className="px-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Select Platform
-            </div>
-            <div className="grid grid-cols-1 gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleSwitchPlatform('blog')}
-                className={`w-full px-3 py-2.5 rounded-lg border text-left transition-colors flex items-center gap-2.5 ${
-                  platform === 'blog' && section !== 'admin' && section !== 'architecture'
-                    ? 'bg-slate-900 border-slate-900 text-white'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Newspaper className="w-4 h-4 shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold truncate leading-tight">
-                    Blog &amp; Auto-Post
-                  </div>
-                  <div
-                    className={`text-[10px] truncate leading-tight mt-0.5 ${
-                      platform === 'blog' && section !== 'admin' && section !== 'architecture'
-                        ? 'text-slate-300'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    AI Research &amp; Auto Blog
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSwitchPlatform('smm')}
-                className={`w-full px-3 py-2.5 rounded-lg border text-left transition-colors flex items-center gap-2.5 ${
-                  platform === 'smm' && section === 'smm'
-                    ? 'bg-blue-600 border-blue-600 text-white'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Layers className="w-4 h-4 shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold truncate leading-tight">
-                    SMM Platform
-                  </div>
-                  <div
-                    className={`text-[10px] truncate leading-tight mt-0.5 ${
-                      platform === 'smm' && section === 'smm'
-                        ? 'text-blue-100'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    Social, Posts &amp; Inbox
-                  </div>
-                </div>
-                {inboxUnreadCount > 0 && (
-                  <span
-                    className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums shrink-0 ${
-                      platform === 'smm' && section === 'smm'
-                        ? 'bg-white text-blue-600'
-                        : 'bg-blue-600 text-white'
-                    }`}
-                  >
-                    {inboxUnreadCount}
-                  </span>
-                )}
-              </button>
-            </div>
-          </div>
-
-          <nav className="p-4 space-y-5">
-            {platform === 'smm' ? (
-              <div className="space-y-1">
-                <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  SMM Platform Menu
-                </div>
-                {SMM_TABS.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = section === 'smm' && smmTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setPlatform('smm');
-                        setSection('smm');
-                        setSmmTab(item.id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-3 whitespace-nowrap ${
-                        isActive
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span className="flex-1 text-left">{item.label}</span>
-                      {item.id === 'inbox' && inboxUnreadCount > 0 && (
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums ${
-                            isActive ? 'bg-white text-blue-600' : 'bg-blue-600 text-white'
-                          }`}
-                        >
-                          {inboxUnreadCount}
-                        </span>
-                      )}
-                      {item.id === 'notifications' && notificationUnreadCount > 0 && (
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums ${
-                            isActive ? 'bg-white text-blue-600' : 'bg-rose-600 text-white'
-                          }`}
-                        >
-                          {notificationUnreadCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="space-y-1">
-                <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Blog &amp; Auto-Post Menu
-                </div>
-                {BLOG_NAV_ITEMS.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = section === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setPlatform('blog');
-                        setLastBlogSection(item.id);
-                        setSection(item.id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-3 whitespace-nowrap ${
-                        isActive
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span className="flex-1 text-left">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {isAdminSession && (
-              <div className="space-y-1 pt-2 border-t border-slate-100">
-                <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Administration
-                </div>
-                {ADMIN_NAV_ITEMS.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = section === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setSection(item.id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-3 whitespace-nowrap ${
-                        isActive
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </nav>
-
-          {/* Compact Context Summary */}
-          <div className="mx-4 mt-2 p-4 border border-slate-200 rounded-xl space-y-2.5 text-xs bg-slate-50/70">
-            {platform === 'smm' ? (
-              <>
-                <div className="font-semibold text-slate-900">SMM Summary</div>
-                <div className="flex items-center justify-between gap-2 text-slate-600">
-                  <span>Unread Messages</span>
-                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
-                    {inboxUnreadCount}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-slate-600">
-                  <span>SMM Modules</span>
-                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
-                    {SMM_TABS.length}
-                  </span>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="font-semibold text-slate-900">Auto-Blog Summary</div>
-                <div className="flex items-center justify-between gap-2 text-slate-600">
-                  <span>Ready Platforms</span>
-                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
-                    {readyPlatformsCount} / {ALL_PLATFORMS.length}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-slate-600">
-                  <span>Active Daily Rules</span>
-                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
-                    {activeSchedulesCount}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-slate-600">
-                  <span>Saved Drafts &amp; Posts</span>
-                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
-                    {posts.length}
-                  </span>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="p-4 border-t border-slate-200 space-y-3 mt-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0 font-mono">
-              {initials}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-medium text-slate-900 truncate">
-                {isAdminSession ? `${user.displayName} (Admin)` : user.displayName}
-              </div>
-              <div className="text-xs text-slate-500 truncate">{user.email}</div>
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setAccountModalOpen(true);
-                setMobileMenuOpen(false);
-              }}
-              className="w-full px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              <UserCog className="w-3.5 h-3.5" />
-              <span>Account Settings</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="w-full px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-6 shrink-0">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+    <div className="min-h-screen bg-[#F6F8FB] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-hidden">
+      {/* Unified Top Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-4 lg:gap-8">
+          {/* Zone 1: Brand */}
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -ml-1.5 text-slate-600 hover:text-slate-900 shrink-0"
-              aria-label="Open navigation"
+              className="lg:hidden p-2 -ml-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shrink-0"
+              aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-xs sm:text-sm text-slate-500 truncate min-w-0">
-              <span className="hidden sm:inline">
-                {section === 'admin' || section === 'architecture'
-                  ? 'Administration'
-                  : platform === 'smm'
-                    ? 'SMM Platform'
-                    : 'Blog & Auto-Post'}
-              </span>
-              <span className="hidden sm:inline mx-2 text-slate-300">/</span>
-              <span className="font-semibold text-slate-900">
-                {section === 'smm'
-                  ? SMM_TABS.find((t) => t.id === smmTab)?.label
-                  : currentNav.label}
+            <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+              <BrandLogo iconUrl={siteConfig.siteIconDataUrl} className="w-8 h-8" />
+              <span className="text-lg leading-none font-bold tracking-tight text-slate-900 dark:text-white font-display whitespace-nowrap">
+                {siteConfig.appName}
               </span>
             </div>
           </div>
 
+          {/* Zone 2: Top Section Switcher (3 tabs for Admin, 2 tabs for regular users) */}
+          <nav
+            aria-label="Primary workspace sections"
+            className="hidden lg:flex items-center gap-1 h-full"
+          >
+            {topSections.map((tabItem) => {
+              const Icon = tabItem.icon;
+              const isActive = activePlatform === tabItem.id;
+              return (
+                <button
+                  key={tabItem.id}
+                  type="button"
+                  onClick={() => handleSwitchPlatform(tabItem.id)}
+                  className={`relative h-full px-4 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                    isActive
+                      ? 'border-blue-600 text-slate-900 dark:text-white'
+                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{tabItem.label}</span>
+                  {typeof tabItem.badge === 'number' && tabItem.badge > 0 && (
+                    <span className="font-mono tabular-nums text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                      ({tabItem.badge})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Quick Utilities */}
           <div className="no-print flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
               title="Quick Search (Ctrl+K)"
             >
               <Search className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Search</span>
-              <kbd className="hidden md:inline rounded border border-slate-200 bg-white px-1 text-[10px]">
+              <span className="hidden xl:inline">Search</span>
+              <kbd className="hidden xl:inline rounded border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-1 text-[10px]">
                 ⌘K
               </kbd>
             </button>
@@ -1424,13 +1239,13 @@ export default function App() {
                 setSection('smm');
                 setSmmTab('notifications');
               }}
-              className="relative rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+              className="relative rounded-lg border border-slate-200 dark:border-slate-700 p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
               title="Notifications"
               aria-label="Open notifications"
             >
               <Bell className="w-4 h-4" />
               {notificationUnreadCount > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white tabular-nums">
                   {notificationUnreadCount > 99 ? '99+' : notificationUnreadCount}
                 </span>
               )}
@@ -1438,7 +1253,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setLanguage((prev) => (prev === 'en' ? 'bn' : 'en'))}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
               title="Toggle language (EN / BN)"
             >
               <Globe className="w-3.5 h-3.5" />
@@ -1447,7 +1262,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-              className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
               title="Toggle dark/light theme"
               aria-label="Toggle theme"
             >
@@ -1456,36 +1271,368 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShortcutsOpen(true)}
-              className="hidden md:inline-flex rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+              className="hidden md:inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
               title="Keyboard Shortcuts (?)"
               aria-label="Keyboard shortcuts"
             >
               <Keyboard className="w-4 h-4" />
             </button>
-            {platform === 'blog' && cronNotice && (
-              <span className="hidden xl:inline text-xs text-slate-600 max-w-xs truncate">{cronNotice}</span>
-            )}
-            {platform === 'blog' && section !== 'admin' && section !== 'architecture' && (
+            {activePlatform === 'blog' && (
               <button
                 type="button"
                 disabled={cronBusy}
                 onClick={handleRunDueCron}
-                className="px-3 sm:px-4 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="px-3 sm:px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{cronBusy ? 'Checking...' : 'Check Due Cron'}</span>
+                <span className="hidden sm:inline">{cronBusy ? 'Checking...' : 'Check Cron'}</span>
               </button>
             )}
           </div>
-        </header>
+        </div>
 
-        {cronNotice && (
-          <div className="md:hidden px-4 py-2 bg-slate-100 border-b border-slate-200 text-xs text-slate-700 break-words">
-            {cronNotice}
-          </div>
+        {/* Mobile Top Section Switcher */}
+        <nav
+          aria-label="Primary workspace sections mobile"
+          className="flex lg:hidden items-center gap-1 px-3 border-t border-slate-100 dark:border-slate-800 overflow-x-auto h-11"
+        >
+          {topSections.map((tabItem) => {
+            const Icon = tabItem.icon;
+            const isActive = activePlatform === tabItem.id;
+            return (
+              <button
+                key={tabItem.id}
+                type="button"
+                onClick={() => handleSwitchPlatform(tabItem.id)}
+                className={`h-full px-3 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                  isActive
+                    ? 'border-blue-600 text-slate-900 dark:text-white'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tabItem.label}</span>
+                {typeof tabItem.badge === 'number' && tabItem.badge > 0 && (
+                  <span className="font-mono tabular-nums text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                    ({tabItem.badge})
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {/* Body: Contextual Left Sidebar + Main Content Area */}
+      <div className="flex-1 min-h-0 flex relative">
+        {/* Mobile Sidebar Backdrop */}
+        {mobileMenuOpen && (
+          <div
+            className="fixed inset-0 bg-slate-900/40 z-30 lg:hidden"
+            onClick={() => setMobileMenuOpen(false)}
+          />
         )}
 
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+        {/* Contextual Left Sidebar */}
+        <aside
+          className={`fixed inset-y-0 left-0 z-40 w-64 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between overflow-y-auto transition-transform duration-200 lg:sticky lg:top-16 lg:h-[calc(100vh-4rem)] lg:translate-x-0 shrink-0 ${
+            mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          <div>
+            <div className="lg:hidden h-14 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <BrandLogo iconUrl={siteConfig.siteIconDataUrl} className="w-7 h-7" />
+                <span className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  {siteConfig.appName}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
+                aria-label="Close menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <nav className="p-4 space-y-1">
+              {activePlatform === 'admin' && isAdminSession && (
+                <>
+                  <div className="px-3 pb-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Admin Menu
+                  </div>
+                  {ADMIN_SECTION_TABS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = section === 'admin' && adminTab === item.id;
+                    const count =
+                      item.id === 'members' && adminMeta
+                        ? String(adminMeta.totalUsers)
+                        : item.id === 'system' && adminMeta
+                          ? String(adminMeta.postsCount)
+                          : undefined;
+                    const hasPendingAlert =
+                      item.id === 'members' && Boolean(adminMeta && adminMeta.pendingUsers > 0);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setPlatform('admin');
+                          setSection('admin');
+                          setAdminTab(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                          isActive
+                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left truncate">{item.label}</span>
+                        {count !== undefined && (
+                          <span
+                            className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                              isActive
+                                ? 'text-white/80'
+                                : hasPendingAlert
+                                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlatform('admin');
+                        setSection('architecture');
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                        section === 'architecture'
+                          ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <BookOpen className="w-4 h-4 shrink-0" />
+                      <span className="flex-1 text-left truncate">Architecture</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {activePlatform === 'smm' && (
+                <>
+                  <div className="px-3 pb-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    SMM Menu
+                  </div>
+                  {SMM_TABS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = section === 'smm' && smmTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setPlatform('smm');
+                          setSection('smm');
+                          setSmmTab(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                          isActive
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left truncate">{item.label}</span>
+                        {item.id === 'inbox' && inboxUnreadCount > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums shrink-0 ${
+                              isActive ? 'bg-white text-blue-600' : 'bg-blue-600 text-white'
+                            }`}
+                          >
+                            {inboxUnreadCount}
+                          </span>
+                        )}
+                        {item.id === 'notifications' && notificationUnreadCount > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums shrink-0 ${
+                              isActive ? 'bg-white text-blue-600' : 'bg-rose-600 text-white'
+                            }`}
+                          >
+                            {notificationUnreadCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+
+              {activePlatform === 'blog' && (
+                <>
+                  <div className="px-3 pb-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Auto-Post Menu
+                  </div>
+                  {BLOG_NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = section === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setPlatform('blog');
+                          setLastBlogSection(item.id);
+                          setSection(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full px-3 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap ${
+                          isActive
+                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+            </nav>
+
+            {/* Compact Context Summary */}
+            <div className="mx-4 mt-1 p-3.5 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2 text-xs bg-slate-50/70 dark:bg-slate-800/40">
+              {activePlatform === 'admin' && isAdminSession ? (
+                <>
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">Admin Summary</div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>Database</span>
+                    <span className="font-mono text-slate-900 dark:text-slate-100 shrink-0">
+                      {adminMeta ? (adminMeta.dbConnected ? 'D1 Live' : 'Fallback') : '—'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>Pending Users</span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
+                      {adminMeta ? adminMeta.pendingUsers : '—'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>AI Key Slots</span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
+                      {adminMeta ? adminMeta.geminiSlots : '—'}
+                    </span>
+                  </div>
+                </>
+              ) : activePlatform === 'smm' ? (
+                <>
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">SMM Summary</div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>Unread Messages</span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
+                      {inboxUnreadCount}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>SMM Modules</span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
+                      {SMM_TABS.length}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">Auto-Post Summary</div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>Ready Platforms</span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
+                      {readyPlatformsCount} / {ALL_PLATFORMS.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>Active Daily Rules</span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
+                      {activeSchedulesCount}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
+                    <span>Saved Posts</span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
+                      {posts.length}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 mt-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-semibold flex items-center justify-center shrink-0 font-mono">
+                {initials}
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                  {isAdminSession ? `${user.displayName} (Admin)` : user.displayName}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</div>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountModalOpen(true);
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <UserCog className="w-3.5 h-3.5" />
+                <span>Account Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Content Area */}
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-5">
+          {/* Breadcrumb & Context Notice */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span>{activeBreadcrumbParent}</span>
+              <span aria-hidden="true">/</span>
+              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {activeBreadcrumbChild}
+              </span>
+            </div>
+            {activePlatform === 'blog' && cronNotice && (
+              <span className="text-xs text-slate-600 dark:text-slate-300 break-words">
+                {cronNotice}
+              </span>
+            )}
+          </div>
+
           {workspaceError && (
             <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex items-center justify-between gap-3">
               <span className="break-words">{workspaceError}</span>
@@ -1498,31 +1645,32 @@ export default function App() {
               </button>
             </div>
           )}
+
           {section === 'studio' && (
             <>
               {/* 4-Column Workspace KPI Strip */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px">
-                <div className="bg-white p-4 sm:p-5 min-w-0">
-                  <div className="text-xs font-medium text-slate-500">Published Dispatches</div>
-                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px">
+                <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Published Dispatches</div>
+                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
                     {publishedCount}
                   </div>
                 </div>
-                <div className="bg-white p-4 sm:p-5 min-w-0">
-                  <div className="text-xs font-medium text-slate-500">Active 24h Rules</div>
-                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+                <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Active 24h Rules</div>
+                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
                     {activeSchedulesCount}
                   </div>
                 </div>
-                <div className="bg-white p-4 sm:p-5 min-w-0">
-                  <div className="text-xs font-medium text-slate-500">Ready Platforms</div>
-                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+                <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Ready Platforms</div>
+                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
                     {readyPlatformsCount} / {ALL_PLATFORMS.length}
                   </div>
                 </div>
-                <div className="bg-white p-4 sm:p-5 min-w-0">
-                  <div className="text-xs font-medium text-slate-500">Grounded Web Citations</div>
-                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+                <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Grounded Web Citations</div>
+                  <div className="mt-1.5 text-2xl font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
                     {totalSourcesCount}
                   </div>
                 </div>
@@ -1579,6 +1727,7 @@ export default function App() {
               posts={posts}
               onSelectPost={(post) => {
                 setActivePost(post);
+                setPlatform('blog');
                 setSection('studio');
               }}
               onRefresh={() => refreshAll(token)}
@@ -1602,6 +1751,10 @@ export default function App() {
           {section === 'admin' && isAdminSession && (
             <BackendAdminView
               initialAdminToken={adminToken}
+              activeTab={adminTab}
+              hideSidebar
+              onTabChange={setAdminTab}
+              onMetaChange={setAdminMeta}
               onSiteConfigUpdated={setSiteConfig}
               onOpenWorkspace={handleOpenAdminWorkspace}
             />
@@ -1622,6 +1775,29 @@ export default function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         items={[
+          ...(isAdminSession
+            ? [
+                ...ADMIN_SECTION_TABS.map<CommandPaletteItem>((a) => ({
+                  id: `admin-${a.id}`,
+                  label: a.label,
+                  section: 'PostPulse Admin',
+                  onSelect: () => {
+                    setPlatform('admin');
+                    setSection('admin');
+                    setAdminTab(a.id);
+                  },
+                })),
+                {
+                  id: 'admin-architecture',
+                  label: 'Architecture',
+                  section: 'PostPulse Admin',
+                  onSelect: () => {
+                    setPlatform('admin');
+                    setSection('architecture');
+                  },
+                },
+              ]
+            : []),
           ...SMM_TABS.map<CommandPaletteItem>((t) => ({
             id: `smm-${t.id}`,
             label: t.label,
@@ -1636,7 +1812,7 @@ export default function App() {
           ...BLOG_NAV_ITEMS.map<CommandPaletteItem>((b) => ({
             id: `blog-${b.id}`,
             label: b.label,
-            section: 'Blog & Auto-Post',
+            section: 'Auto-Post & Blog',
             onSelect: () => {
               setPlatform('blog');
               setLastBlogSection(b.id);
