@@ -7681,6 +7681,15 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
       if ('response' in auth) return auth.response;
       const body = await readJsonBody(request);
       const userId = auth.user.id;
+      if (typeof body.websiteUrl === 'string' && body.websiteUrl.trim()) {
+        const rawSite = body.websiteUrl.trim();
+        const normalizedSite = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawSite)
+          ? rawSite
+          : `https://${rawSite}`;
+        if (!validatePublicWebUrl(normalizedSite)) {
+          return jsonResponse({ error: 'Enter a valid http:// or https:// website URL.' }, 400);
+        }
+      }
       let saved: ChatAgentConfig | null = null;
       await saveDb((draft) => {
         draft.chatAgentConfigs ??= [];
@@ -7697,7 +7706,8 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
           if (!t) {
             websiteUrl = '';
           } else {
-            const valid = validatePublicWebUrl(t);
+            const normalizedSite = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(t) ? t : `https://${t}`;
+            const valid = validatePublicWebUrl(normalizedSite);
             websiteUrl = valid ? valid.toString() : existing.websiteUrl;
           }
         }
@@ -8048,8 +8058,10 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
             };
             draft.inboxMessages ??= [];
             draft.inboxMessages.push(record);
-            target.unreadCount = 0;
-            if (deliveryStatus === 'sent') target.lastDirection = 'outbound';
+            if (deliveryStatus === 'sent') {
+              target.unreadCount = 0;
+              target.lastDirection = 'outbound';
+            }
             target.lastMessageText = turnResult.replyText.slice(0, 240);
             target.lastMessageAt = nowIso;
             target.updatedAt = nowIso;

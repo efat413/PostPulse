@@ -224,9 +224,14 @@ export async function crawlWebsiteForProducts(
     throw err;
   }
 
+  let normalizedUrl = rawUrl.trim();
+  if (normalizedUrl && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalizedUrl)) {
+    normalizedUrl = `https://${normalizedUrl}`;
+  }
+
   let isFacebookUrl = false;
   try {
-    const parsedHost = new URL(rawUrl.trim()).hostname.toLowerCase();
+    const parsedHost = new URL(normalizedUrl).hostname.toLowerCase();
     isFacebookUrl =
       parsedHost === 'facebook.com' ||
       parsedHost.endsWith('.facebook.com') ||
@@ -237,7 +242,7 @@ export async function crawlWebsiteForProducts(
     // Handled by safeFetchPageHtml below
   }
 
-  const { html, finalUrl } = await safeFetchPageHtml(rawUrl);
+  const { html, finalUrl } = await safeFetchPageHtml(normalizedUrl);
   const meta = extractMetaTags(html, finalUrl);
   const jsonLd = extractJsonLdProducts(html);
   const candidateImages = extractCandidateImages(html, finalUrl);
@@ -966,9 +971,7 @@ export async function runChatAgentTurn(
         matchedProduct,
         imageAttachment,
         orderCapture,
-        missingOrderFields: Array.isArray(parsed.missingOrderFields) && parsed.missingOrderFields.length > 0
-          ? parsed.missingOrderFields.map((x) => String(x).trim()).filter(Boolean)
-          : missing,
+        missingOrderFields: isConfirmed ? [] : missing,
         intent: cleanStr(parsed.intent, 60) || 'general',
       };
     } catch (err) {
@@ -1075,7 +1078,7 @@ export function maybeCreateOrderFromCapture(
     userId,
     customerId: customer.id,
     conversationId: conversation?.id ?? null,
-    orderCode: `ORD-${Date.now().toString().slice(-6)}`,
+    orderCode: `ORD-${Date.now().toString().slice(-5)}${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
     itemsSummary,
     productUrl: matchedProduct?.productUrl ?? null,
     amount: orderCapture.estimatedTotal ?? 0,
@@ -1174,7 +1177,7 @@ export async function runAutoReplyForConversation(
       if (!freshConv) return;
 
       let orderId: string | null = null;
-      if (config.autoConfirmOrders && result.orderCapture.isOrderConfirmed) {
+      if (!freshConv.aiAgentPaused && config.autoConfirmOrders && result.orderCapture.isOrderConfirmed) {
         const created = maybeCreateOrderFromCapture(draft, {
           userId,
           conversation: freshConv,
@@ -1209,8 +1212,10 @@ export async function runAutoReplyForConversation(
       draft.inboxMessages.push(outMsg);
       freshConv.lastMessageText = result.replyText.slice(0, 240);
       freshConv.lastMessageAt = nowIso;
-      freshConv.lastDirection = 'outbound';
-      freshConv.unreadCount = 0;
+      if (sent.ok) {
+        freshConv.lastDirection = 'outbound';
+        freshConv.unreadCount = 0;
+      }
       freshConv.updatedAt = nowIso;
     });
   } catch (err) {

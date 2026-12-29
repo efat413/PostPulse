@@ -227,10 +227,10 @@ export function SmmPlatformView({
             <ActiveIcon className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-lg font-semibold text-slate-900 font-display truncate">
+            <h1 className="text-lg font-semibold text-slate-900 font-display leading-tight">
               {activeMeta.label}
             </h1>
-            <p className="text-xs text-slate-500 truncate">{activeMeta.description}</p>
+            <p className="text-xs text-slate-500 leading-relaxed sm:truncate">{activeMeta.description}</p>
           </div>
         </div>
       </div>

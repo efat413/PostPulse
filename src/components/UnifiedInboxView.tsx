@@ -1539,7 +1539,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
 
             {/* Center + Right: Thread & Details */}
             <div
-              className={`lg:col-span-8 flex flex-col max-h-[680px] ${
+              className={`lg:col-span-8 flex flex-col min-w-0 max-h-[680px] ${
                 mobileThreadOpen ? 'flex' : 'hidden lg:flex'
               }`}
             >
@@ -1596,7 +1596,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0 flex-wrap">
+                    <div className="flex items-center gap-1 max-w-full flex-wrap">
                       <select
                         value={activeConversation.status}
                         disabled={convActionBusy}
@@ -1747,7 +1747,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                       <button
                         type="button"
                         onClick={() => setDetailsOpen((prev) => !prev)}
-                        className={`px-2 py-1 text-xs font-medium rounded-lg border ${
+                        className={`hidden md:inline-flex items-center px-2 py-1 text-xs font-medium rounded-lg border ${
                           detailsOpen
                             ? 'bg-slate-900 text-white border-slate-900'
                             : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -1858,7 +1858,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                                       }`}
                                     >
                                       {isOut && msg.sentByAiAgent && (
-                                        <span className="inline-flex items-center gap-0.5 font-sans font-semibold px-1 py-0.2 rounded bg-white/20 text-white">
+                                        <span className="inline-flex items-center gap-0.5 font-sans font-semibold px-1 py-0.5 leading-none rounded bg-white/20 text-white">
                                           <Bot className="w-2.5 h-2.5" />
                                           AI Agent
                                         </span>
@@ -2053,7 +2053,7 @@ export function UnifiedInboxView({ token, onUnreadCountChange }: UnifiedInboxVie
                         onSubmit={(e) => void handleSendReply(e)}
                         className="p-2.5 bg-white border-t border-slate-200 space-y-2"
                       >
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                           <button
                             type="button"
                             onClick={() => {
