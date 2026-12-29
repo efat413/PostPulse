@@ -539,3 +539,475 @@ export const PLATFORM_META: Record<
     ],
   },
 };
+
+export type InboxPlatform = 'whatsapp' | 'facebook' | 'instagram' | 'telegram' | 'tiktok';
+export type InboxSupportedPlatform = Exclude<InboxPlatform, 'tiktok'>;
+export type InboxConversationStatus = 'open' | 'resolved';
+export type InboxMessageDirection = 'inbound' | 'outbound';
+export type InboxDeliveryStatus = 'received' | 'sent' | 'failed';
+
+export interface MessagingChannelSummary {
+  id: string;
+  platform: InboxSupportedPlatform;
+  label: string;
+  externalId: string;
+  maskedHint: string;
+  hasVerifyToken: boolean;
+  enabled: boolean;
+  decryptionAvailable: boolean;
+  updatedAt: string;
+}
+
+export interface InboxConversation {
+  id: string;
+  channelId: string;
+  channelLabel?: string;
+  platform: InboxSupportedPlatform;
+  externalUserId: string;
+  senderName: string;
+  senderHandle?: string;
+  status: InboxConversationStatus;
+  unreadCount: number;
+  lastMessageText: string;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InboxMessage {
+  id: string;
+  conversationId: string;
+  channelId: string;
+  platform: InboxSupportedPlatform;
+  direction: InboxMessageDirection;
+  externalMessageId?: string;
+  text: string;
+  deliveryStatus: InboxDeliveryStatus;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface InboxOverview {
+  channels: MessagingChannelSummary[];
+  conversations: InboxConversation[];
+  totalUnread: number;
+  openCount: number;
+  metaWebhookUrl: string;
+  telegramWebhookBaseUrl: string;
+  metaAppSecretConfigured: boolean;
+  metaVerifyTokenEnvConfigured: boolean;
+}
+
+export interface InboxChannelPingResult {
+  ok: boolean;
+  platform: InboxSupportedPlatform;
+  httpStatus?: number;
+  latencyMs: number;
+  remoteIdentity?: string;
+  message: string;
+  checkedAt: string;
+}
+
+export const INBOX_PLATFORMS: InboxSupportedPlatform[] = [
+  'whatsapp',
+  'facebook',
+  'instagram',
+  'telegram',
+];
+
+export const INBOX_PLATFORM_META: Record<
+  InboxPlatform,
+  {
+    name: string;
+    shortName: string;
+    badge: string;
+    apiLabel: string;
+    description: string;
+    supported: boolean;
+    externalIdLabel?: string;
+    externalIdPlaceholder?: string;
+    credentialFields: { key: string; label: string; placeholder: string; secret?: boolean }[];
+  }
+> = {
+  whatsapp: {
+    name: 'WhatsApp Business',
+    shortName: 'WhatsApp',
+    badge: 'WA',
+    apiLabel: 'Cloud API v21 · Webhook',
+    description: 'Receive and reply to customer WhatsApp messages via Meta Cloud API.',
+    supported: true,
+    externalIdLabel: 'Phone Number ID',
+    externalIdPlaceholder: 'e.g. 109482736451234',
+    credentialFields: [
+      { key: 'phoneNumberId', label: 'Phone Number ID', placeholder: 'e.g. 109482736451234' },
+      { key: 'accessToken', label: 'Permanent Access Token', placeholder: 'EAA...', secret: true },
+      { key: 'verifyToken', label: 'Webhook Verify Token (optional)', placeholder: 'Custom secret phrase', secret: true },
+    ],
+  },
+  facebook: {
+    name: 'Facebook Messenger',
+    shortName: 'Facebook',
+    badge: 'FB',
+    apiLabel: 'Graph API v21 · Page Messaging',
+    description: 'Read and reply to Facebook Page inbox messages directly inside this dashboard.',
+    supported: true,
+    externalIdLabel: 'Facebook Page ID',
+    externalIdPlaceholder: 'e.g. 104928174920',
+    credentialFields: [
+      { key: 'pageId', label: 'Page ID', placeholder: 'e.g. 104928174920' },
+      { key: 'pageAccessToken', label: 'Page Access Token', placeholder: 'EAA...', secret: true },
+      { key: 'verifyToken', label: 'Webhook Verify Token (optional)', placeholder: 'Custom secret phrase', secret: true },
+    ],
+  },
+  instagram: {
+    name: 'Instagram Direct',
+    shortName: 'Instagram',
+    badge: 'IG',
+    apiLabel: 'Instagram Messaging API v21',
+    description: 'Handle Business/Creator Instagram DMs with full two-way replies.',
+    supported: true,
+    externalIdLabel: 'Instagram Account ID',
+    externalIdPlaceholder: 'e.g. 17841405793187218',
+    credentialFields: [
+      { key: 'igUserId', label: 'Instagram Account ID', placeholder: 'e.g. 17841405793187218' },
+      { key: 'accessToken', label: 'Meta Graph Access Token', placeholder: 'EAA...', secret: true },
+      { key: 'verifyToken', label: 'Webhook Verify Token (optional)', placeholder: 'Custom secret phrase', secret: true },
+    ],
+  },
+  telegram: {
+    name: 'Telegram Bot',
+    shortName: 'Telegram',
+    badge: 'TG',
+    apiLabel: 'Bot API · Webhook or Sync',
+    description: 'Connect any Telegram bot to read incoming DMs and reply instantly (works with or without webhook).',
+    supported: true,
+    externalIdLabel: 'Bot Username (optional)',
+    externalIdPlaceholder: '@mybusinessbot',
+    credentialFields: [
+      { key: 'botUsername', label: 'Bot @username (optional)', placeholder: '@mybusinessbot' },
+      { key: 'botToken', label: 'Bot Token', placeholder: '123456:ABC-DEF...', secret: true },
+      { key: 'verifyToken', label: 'Webhook Secret Token (optional)', placeholder: 'Custom secret token', secret: true },
+    ],
+  },
+  tiktok: {
+    name: 'TikTok Business DM',
+    shortName: 'TikTok',
+    badge: 'TT',
+    apiLabel: 'Partner Approval Required',
+    description: 'TikTok restricts its official Direct Message API to approved partners and selected regions.',
+    supported: false,
+    credentialFields: [],
+  },
+};
+
+export type CustomPostMediaType = 'none' | 'image' | 'video';
+export type CustomPostStatus = 'draft' | 'scheduled' | 'published' | 'partial' | 'failed';
+
+export interface CustomPostTargetResult {
+  connectionId: string;
+  platform: PlatformId;
+  accountLabel: string;
+  status: 'success' | 'failed' | 'skipped' | 'rate_limited';
+  remoteId?: string;
+  remoteUrl?: string;
+  message: string;
+  publishedAt: string;
+}
+
+export interface CustomPostRecord {
+  id: string;
+  userId: string;
+  title?: string;
+  caption: string;
+  platformCaptions?: Partial<Record<PlatformId, string>>;
+  mediaType: CustomPostMediaType;
+  mediaUrl?: string;
+  linkUrl?: string;
+  targetConnectionIds: string[];
+  status: CustomPostStatus;
+  scheduledAt: string | null;
+  timezone?: string;
+  publishedAt: string | null;
+  results: CustomPostTargetResult[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// --- SMM Platform: Part 01 (Social Dashboard) & Part 02 (Social Account Management) ---
+export type SmmPlatformId =
+  | 'facebook'
+  | 'instagram'
+  | 'tiktok'
+  | 'youtube'
+  | 'whatsapp'
+  | 'linkedin'
+  | 'pinterest'
+  | 'x';
+
+export type SmmDashboardRange = 'daily' | 'weekly' | 'monthly';
+
+export type SmmAccountHealthStatus =
+  | 'healthy'
+  | 'expiring'
+  | 'error'
+  | 'disconnected'
+  | 'unverified';
+
+export type SmmTokenStatus =
+  | 'valid'
+  | 'expiring_soon'
+  | 'expired'
+  | 'invalid'
+  | 'unknown';
+
+export type SmmPermissionStatus = 'granted' | 'partial' | 'missing' | 'unknown';
+
+export interface SmmAccountProfile {
+  displayName: string | null;
+  username: string | null;
+  externalId: string;
+  avatarUrl: string | null;
+  profileUrl: string | null;
+  category?: string | null;
+}
+
+export interface SmmAccountSettings {
+  defaultTimezone: string;
+  autoSyncEnabled: boolean;
+  notifyOnTokenExpiry: boolean;
+  defaultVisibility: 'public' | 'unlisted' | 'private';
+  notes: string;
+}
+
+export interface SmmAccountMetrics {
+  followers: number | null;
+  reach: number | null;
+  impressions: number | null;
+  engagement: number | null;
+  mediaCount: number | null;
+  commentsSynced: boolean;
+  insightsAvailable: boolean;
+  metricsNote: string | null;
+}
+
+export interface SmmSocialAccountSummary {
+  id: string;
+  platform: SmmPlatformId;
+  label: string;
+  externalId: string;
+  maskedHint: string;
+  hasCredentials: boolean;
+  decryptionAvailable: boolean;
+  enabled: boolean;
+  isActive: boolean;
+  healthStatus: SmmAccountHealthStatus;
+  tokenStatus: SmmTokenStatus;
+  tokenExpiresAt: string | null;
+  permissionStatus: SmmPermissionStatus;
+  permissions: string[];
+  profile: SmmAccountProfile;
+  metrics: SmmAccountMetrics;
+  settings: SmmAccountSettings;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SmmCommentRecord {
+  id: string;
+  accountId: string;
+  platform: SmmPlatformId;
+  postExternalId: string;
+  postTitle: string | null;
+  externalCommentId: string;
+  authorName: string;
+  text: string;
+  replied: boolean;
+  replyCount: number;
+  commentedAt: string;
+  syncedAt: string;
+}
+
+export interface SmmPlatformStat {
+  platform: SmmPlatformId;
+  connectedAccounts: number;
+  healthyAccounts: number;
+  followers: number | null;
+  messages: number;
+  unreadMessages: number;
+  comments: number | null;
+  unrepliedComments: number | null;
+  scheduledPosts: number;
+  publishedPosts: number;
+  failedPosts: number;
+  reach: number | null;
+  impressions: number | null;
+  engagement: number | null;
+}
+
+export interface SmmDashboardOverview {
+  range: SmmDashboardRange;
+  selectedAccountId: string | null;
+  generatedAt: string;
+  summary: {
+    totalConnectedAccounts: number;
+    totalFollowers: number | null;
+    totalMessages: number;
+    unreadMessages: number;
+    unrepliedMessages: number;
+    totalComments: number | null;
+    unrepliedComments: number | null;
+    scheduledPosts: number;
+    publishedPosts: number;
+    failedPosts: number;
+    totalReach: number | null;
+    totalImpressions: number | null;
+    totalEngagement: number | null;
+  };
+  platformStats: SmmPlatformStat[];
+  accounts: SmmSocialAccountSummary[];
+  tokenAlerts: Array<{
+    accountId: string;
+    platform: SmmPlatformId;
+    label: string;
+    tokenStatus: SmmTokenStatus;
+    tokenExpiresAt: string | null;
+    message: string;
+  }>;
+  recentActivities: ActivityLog[];
+  recentMessages: InboxConversation[];
+  recentComments: SmmCommentRecord[];
+  upcomingScheduledPosts: CustomPostRecord[];
+  commentsAvailable: boolean;
+}
+
+export interface SmmPlatformCredentialField {
+  key: string;
+  label: string;
+  placeholder: string;
+  secret?: boolean;
+  required?: boolean;
+  helper?: string;
+}
+
+export const SMM_PLATFORMS: SmmPlatformId[] = [
+  'facebook',
+  'instagram',
+  'tiktok',
+  'youtube',
+  'whatsapp',
+  'linkedin',
+  'pinterest',
+  'x',
+];
+
+export const SMM_PLATFORM_META: Record<
+  SmmPlatformId,
+  {
+    name: string;
+    shortName: string;
+    badge: string;
+    apiLabel: string;
+    description: string;
+    officialAuthNote: string;
+    credentialFields: SmmPlatformCredentialField[];
+  }
+> = {
+  facebook: {
+    name: 'Facebook Page',
+    shortName: 'Facebook',
+    badge: 'FB',
+    apiLabel: 'Meta Graph API v21 · Official Page Token',
+    description: 'Connect an authorized Facebook Page (never a personal profile) for insights, posts, and comments.',
+    officialAuthNote: 'Requires a Page Access Token with pages_show_list, pages_read_engagement, and pages_manage_posts permissions.',
+    credentialFields: [
+      { key: 'pageId', label: 'Facebook Page ID', placeholder: 'e.g. 104928174920', required: true },
+      { key: 'pageAccessToken', label: 'Page Access Token (OAuth)', placeholder: 'EAA...', secret: true, required: true },
+    ],
+  },
+  instagram: {
+    name: 'Instagram Account',
+    shortName: 'Instagram',
+    badge: 'IG',
+    apiLabel: 'Instagram Graph API v21 · Business/Creator',
+    description: 'Connect an Instagram Professional account linked to a Meta Page for real profile, insights, and media comments.',
+    officialAuthNote: 'Requires instagram_basic and instagram_manage_insights (plus instagram_manage_comments for comments).',
+    credentialFields: [
+      { key: 'igUserId', label: 'Instagram Account ID', placeholder: 'e.g. 17841405793187218', required: true },
+      { key: 'accessToken', label: 'Meta Graph Access Token (OAuth)', placeholder: 'EAA...', secret: true, required: true },
+    ],
+  },
+  tiktok: {
+    name: 'TikTok Account',
+    shortName: 'TikTok',
+    badge: 'TT',
+    apiLabel: 'TikTok Open API v2 · OAuth 2.0',
+    description: 'Connect an authorized TikTok account to sync real profile details, follower count, and video counts.',
+    officialAuthNote: 'Requires an official TikTok OAuth 2.0 User Access Token with user.info.basic and user.info.stats scopes.',
+    credentialFields: [
+      { key: 'openId', label: 'Open ID (optional — auto-detected)', placeholder: 'Auto-filled on verify' },
+      { key: 'accessToken', label: 'TikTok OAuth 2.0 Access Token', placeholder: 'act....', secret: true, required: true },
+    ],
+  },
+  youtube: {
+    name: 'YouTube Channel',
+    shortName: 'YouTube',
+    badge: 'YT',
+    apiLabel: 'YouTube Data API v3 · OAuth 2.0',
+    description: 'Connect a YouTube channel via Google OAuth to sync subscriber counts, video stats, and channel comments.',
+    officialAuthNote: 'Requires an OAuth 2.0 token with youtube.readonly (or youtube.force-ssl for comment management).',
+    credentialFields: [
+      { key: 'channelId', label: 'Channel ID (optional if mine=true)', placeholder: 'e.g. UCxxxxxxxxxxxx' },
+      { key: 'accessToken', label: 'Google OAuth 2.0 Access Token', placeholder: 'ya29.a0...', secret: true, required: true },
+    ],
+  },
+  whatsapp: {
+    name: 'WhatsApp Business',
+    shortName: 'WhatsApp',
+    badge: 'WA',
+    apiLabel: 'Meta WhatsApp Cloud API v21',
+    description: 'Connect a WhatsApp Business Phone Number ID to monitor verified business status and quality rating.',
+    officialAuthNote: 'Requires a System User Permanent Token with whatsapp_business_management permission.',
+    credentialFields: [
+      { key: 'phoneNumberId', label: 'Phone Number ID', placeholder: 'e.g. 109482736451234', required: true },
+      { key: 'accessToken', label: 'System User Access Token (OAuth)', placeholder: 'EAA...', secret: true, required: true },
+    ],
+  },
+  linkedin: {
+    name: 'LinkedIn',
+    shortName: 'LinkedIn',
+    badge: 'IN',
+    apiLabel: 'LinkedIn REST API · OAuth 2.0',
+    description: 'Connect an authorized LinkedIn Member Profile or Organization Page with official OAuth token.',
+    officialAuthNote: 'Requires openid/profile scope for personal profile or r_organization_social for Organization URNs.',
+    credentialFields: [
+      { key: 'authorUrn', label: 'Author or Organization URN (optional)', placeholder: 'urn:li:organization:123456' },
+      { key: 'accessToken', label: 'LinkedIn OAuth 2.0 Access Token', placeholder: 'AQV...', secret: true, required: true },
+    ],
+  },
+  pinterest: {
+    name: 'Pinterest',
+    shortName: 'Pinterest',
+    badge: 'PI',
+    apiLabel: 'Pinterest API v5 · OAuth 2.0',
+    description: 'Connect a Pinterest Business account to sync real follower, board, pin, and monthly view metrics.',
+    officialAuthNote: 'Requires a Pinterest API v5 OAuth token with user_accounts:read scope.',
+    credentialFields: [
+      { key: 'username', label: 'Username (optional — auto-detected)', placeholder: '@yourbrand' },
+      { key: 'accessToken', label: 'Pinterest OAuth 2.0 Access Token', placeholder: 'pina_...', secret: true, required: true },
+    ],
+  },
+  x: {
+    name: 'X (Twitter)',
+    shortName: 'X',
+    badge: 'X',
+    apiLabel: 'X API v2 · OAuth 2.0',
+    description: 'Connect an authorized X account via OAuth 2.0 User Context token for real follower and post counts.',
+    officialAuthNote: 'Requires users.read and tweet.read scopes on your X Developer App token.',
+    credentialFields: [
+      { key: 'handle', label: 'Handle (optional — auto-detected)', placeholder: '@yourhandle' },
+      { key: 'accessToken', label: 'X OAuth 2.0 User Access Token', placeholder: 'Bearer user token...', secret: true, required: true },
+    ],
+  },
+};

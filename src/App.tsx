@@ -4,9 +4,11 @@ import {
   BookOpen,
   CalendarClock,
   History,
+  Layers,
   Link2,
   LogOut,
   Menu,
+  Newspaper,
   Play,
   Shield,
   Sparkles,
@@ -23,6 +25,7 @@ import { ActivityLogsView, PostHistoryView } from './components/HistoryAndLogsVi
 import { LandingView } from './components/LandingView';
 import { ResearchStudio } from './components/ResearchStudio';
 import { SchedulesView } from './components/SchedulesView';
+import { SMM_TABS, SmmPlatformView, type SmmTabId } from './components/SmmPlatformView';
 import { api, ApiError } from './lib/api';
 import {
   ALL_PLATFORMS,
@@ -36,8 +39,11 @@ import {
   type UserProfile,
 } from './types';
 
+type WorkspacePlatform = 'blog' | 'smm';
+
 type SectionId =
   | 'studio'
+  | 'smm'
   | 'schedules'
   | 'history'
   | 'connections'
@@ -45,14 +51,31 @@ type SectionId =
   | 'architecture'
   | 'admin';
 
-const NAV_ITEMS: { id: SectionId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const BLOG_NAV_ITEMS: {
+  id: Exclude<SectionId, 'smm' | 'admin' | 'architecture'>;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
   { id: 'studio', label: 'Research & Studio', icon: Sparkles },
   { id: 'schedules', label: 'Automation Rules', icon: CalendarClock },
   { id: 'history', label: 'Post History', icon: History },
   { id: 'connections', label: 'Connections', icon: Link2 },
   { id: 'logs', label: 'Activity Logs', icon: Activity },
-  { id: 'architecture', label: 'Architecture', icon: BookOpen },
+];
+
+const ADMIN_NAV_ITEMS: {
+  id: 'admin' | 'architecture';
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
   { id: 'admin', label: 'Admin Console', icon: Shield },
+  { id: 'architecture', label: 'Architecture', icon: BookOpen },
+];
+
+const NAV_ITEMS: { id: SectionId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  ...BLOG_NAV_ITEMS,
+  { id: 'smm', label: 'SMM Platform', icon: Layers },
+  ...ADMIN_NAV_ITEMS,
 ];
 
 const INITIAL_SITE_CONFIG: SiteConfig = {
@@ -247,6 +270,8 @@ function getInitialSiteConfig(): SiteConfig {
 const SESSION_DURATION_MS = 30 * 60 * 1000;
 const SESSION_STORAGE_KEY = 'postpulse_auth_session_v1';
 const SECTION_STORAGE_KEY = 'postpulse_active_section_v1';
+const PLATFORM_STORAGE_KEY = 'postpulse_active_platform_v1';
+const SMM_TAB_STORAGE_KEY = 'postpulse_smm_tab_v1';
 const ADMIN_TAB_STORAGE_KEY = 'postpulse_admin_tab_v1';
 const ADMIN_SUBVIEW_STORAGE_KEY = 'postpulse_admin_subview_v1';
 
@@ -298,6 +323,8 @@ function clearPersistedSession(): void {
   try {
     window.localStorage.removeItem(SESSION_STORAGE_KEY);
     window.localStorage.removeItem(SECTION_STORAGE_KEY);
+    window.localStorage.removeItem(PLATFORM_STORAGE_KEY);
+    window.localStorage.removeItem(SMM_TAB_STORAGE_KEY);
     window.localStorage.removeItem(ADMIN_TAB_STORAGE_KEY);
     window.localStorage.removeItem(ADMIN_SUBVIEW_STORAGE_KEY);
   } catch {
@@ -310,15 +337,47 @@ function loadPersistedSection(session: PersistedSession | null): SectionId {
   const isAdmin = session.user.role === 'admin' && Boolean(session.adminToken);
   const fallback: SectionId = isAdmin ? 'admin' : 'studio';
   try {
-    const raw = window.localStorage.getItem(SECTION_STORAGE_KEY) as SectionId | null;
+    const raw = window.localStorage.getItem(SECTION_STORAGE_KEY);
     if (!raw) return fallback;
+    if (raw === 'custom-posts' || raw === 'inbox') return 'smm';
     const validIds = NAV_ITEMS.map((item) => item.id);
-    if (!validIds.includes(raw)) return fallback;
+    if (!validIds.includes(raw as SectionId)) return fallback;
     if ((raw === 'admin' || raw === 'architecture') && !isAdmin) return 'studio';
-    return raw;
+    return raw as SectionId;
   } catch {
     return fallback;
   }
+}
+
+function loadPersistedSmmTab(): SmmTabId {
+  try {
+    const rawSection = window.localStorage.getItem(SECTION_STORAGE_KEY);
+    if (rawSection === 'inbox') return 'inbox';
+    if (rawSection === 'custom-posts') return 'custom-posts';
+    const rawTab = window.localStorage.getItem(SMM_TAB_STORAGE_KEY);
+    if (
+      rawTab === 'dashboard' ||
+      rawTab === 'accounts' ||
+      rawTab === 'inbox' ||
+      rawTab === 'custom-posts'
+    ) {
+      return rawTab;
+    }
+    return 'dashboard';
+  } catch {
+    return 'dashboard';
+  }
+}
+
+function loadPersistedPlatform(initialSection: SectionId): WorkspacePlatform {
+  if (initialSection === 'smm') return 'smm';
+  try {
+    const raw = window.localStorage.getItem(PLATFORM_STORAGE_KEY);
+    if (raw === 'smm' || raw === 'blog') return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'blog';
 }
 
 export default function App() {
@@ -337,6 +396,14 @@ export default function App() {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   const [section, setSection] = useState<SectionId>(() => loadPersistedSection(initialSession));
+  const [platform, setPlatform] = useState<WorkspacePlatform>(() =>
+    loadPersistedPlatform(loadPersistedSection(initialSession))
+  );
+  const [lastBlogSection, setLastBlogSection] = useState<SectionId>(() => {
+    const s = loadPersistedSection(initialSession);
+    return s === 'smm' || s === 'admin' || s === 'architecture' ? 'studio' : s;
+  });
+  const [smmTab, setSmmTab] = useState<SmmTabId>(() => loadPersistedSmmTab());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
@@ -344,6 +411,7 @@ export default function App() {
   const [schedules, setSchedules] = useState<AutomationSchedule[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [userGeminiKey, setUserGeminiKey] = useState<UserGeminiKeyStatus | null>(null);
+  const [inboxUnreadCount, setInboxUnreadCount] = useState(0);
   const [activePost, setActivePost] = useState<PostRecord | null>(null);
   const [cronBusy, setCronBusy] = useState(false);
   const [cronNotice, setCronNotice] = useState<string | null>(null);
@@ -610,13 +678,14 @@ export default function App() {
   }, [siteConfig.siteIconDataUrl, siteConfig.updatedAt]);
 
   const refreshAll = useCallback(async (activeToken: string) => {
-    const [connRes, postRes, schedRes, logRes, cfgRes, geminiKeyRes] = await Promise.all([
+    const [connRes, postRes, schedRes, logRes, cfgRes, geminiKeyRes, inboxRes] = await Promise.all([
       api.getConnections(activeToken),
       api.getPosts(activeToken),
       api.getSchedules(activeToken),
       api.getLogs(activeToken),
       api.getSiteConfig().catch(() => null),
       api.getUserGeminiKey(activeToken).catch(() => null),
+      api.getInboxOverview(activeToken).catch(() => null),
     ]);
     setConnections(connRes.connections);
     setPosts(postRes.posts);
@@ -627,6 +696,9 @@ export default function App() {
     }
     if (geminiKeyRes) {
       setUserGeminiKey(geminiKeyRes);
+    }
+    if (inboxRes) {
+      setInboxUnreadCount(inboxRes.totalUnread);
     }
     setWorkspaceError(null);
     setActivePost((prev) => {
@@ -646,9 +718,12 @@ export default function App() {
     setSchedules([]);
     setLogs([]);
     setUserGeminiKey(null);
+    setInboxUnreadCount(0);
     setActivePost(null);
     setWorkspaceError(null);
     setCronNotice(null);
+    setPlatform('blog');
+    setLastBlogSection('studio');
     setSection('studio');
   }, []);
 
@@ -660,6 +735,24 @@ export default function App() {
       // Ignore storage errors
     }
   }, [token, section]);
+
+  useEffect(() => {
+    if (!token) return;
+    try {
+      window.localStorage.setItem(PLATFORM_STORAGE_KEY, platform);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [token, platform]);
+
+  useEffect(() => {
+    if (!token) return;
+    try {
+      window.localStorage.setItem(SMM_TAB_STORAGE_KEY, smmTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [token, smmTab]);
 
   useEffect(() => {
     if (!token || !sessionExpiresAt) return;
@@ -728,6 +821,8 @@ export default function App() {
     setUser(newUser);
     setAdminToken(nextAdminToken);
     setSessionExpiresAt(expiresAt);
+    setPlatform('blog');
+    setLastBlogSection('studio');
     setSection(nextSection);
   }
 
@@ -754,6 +849,8 @@ export default function App() {
     setToken(userToken);
     setUser(adminUser);
     setSessionExpiresAt(expiresAt);
+    setPlatform('blog');
+    setLastBlogSection('studio');
     setSection('studio');
   }
 
@@ -821,10 +918,7 @@ export default function App() {
 
   const isAdminSession = user.role === 'admin' && Boolean(adminToken);
   const visibleNavItems = isAdminSession
-    ? [
-        NAV_ITEMS.find((i) => i.id === 'admin')!,
-        ...NAV_ITEMS.filter((i) => i.id !== 'admin'),
-      ]
+    ? NAV_ITEMS
     : NAV_ITEMS.filter((i) => i.id !== 'admin' && i.id !== 'architecture');
 
   const currentNav = visibleNavItems.find((n) => n.id === section) ?? visibleNavItems[0];
@@ -835,6 +929,20 @@ export default function App() {
   const publishedCount = posts.filter((p) => p.status === 'published' || p.status === 'partial').length;
   const totalSourcesCount = posts.reduce((acc, p) => acc + (p.sources?.length ?? 0), 0);
   const initials = (user.displayName || user.email).slice(0, 2).toUpperCase();
+
+  const handleSwitchPlatform = (next: WorkspacePlatform) => {
+    setPlatform(next);
+    if (next === 'smm') {
+      setSection('smm');
+    } else {
+      setSection(
+        lastBlogSection === 'smm' || lastBlogSection === 'admin' || lastBlogSection === 'architecture'
+          ? 'studio'
+          : lastBlogSection
+      );
+    }
+    setMobileMenuOpen(false);
+  };
 
   return (
     <div className="min-h-screen bg-[#F6F8FB] text-slate-900 flex overflow-x-hidden">
@@ -870,72 +978,155 @@ export default function App() {
             </button>
           </div>
 
-          <nav className="p-4 space-y-5">
-            {isAdminSession ? (
-              <>
-                <div className="space-y-1">
-                  <div className="px-3.5 pb-1 text-xs font-medium text-slate-400">
-                    Administration
+          {/* Dual Platform Switcher */}
+          <div className="px-4 pt-4">
+            <div className="px-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Select Platform
+            </div>
+            <div className="grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSwitchPlatform('blog')}
+                className={`w-full px-3 py-2.5 rounded-lg border text-left transition-colors flex items-center gap-2.5 ${
+                  platform === 'blog' && section !== 'admin' && section !== 'architecture'
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Newspaper className="w-4 h-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold truncate leading-tight">
+                    Blog &amp; Auto-Post
                   </div>
-                  {visibleNavItems
-                    .filter((item) => item.id === 'admin')
-                    .map((item) => {
-                      const Icon = item.icon;
-                      const isActive = section === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setSection(item.id);
-                            setMobileMenuOpen(false);
-                          }}
-                          className={`w-full px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-3 whitespace-nowrap ${
-                            isActive
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4 shrink-0" />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
+                  <div
+                    className={`text-[10px] truncate leading-tight mt-0.5 ${
+                      platform === 'blog' && section !== 'admin' && section !== 'architecture'
+                        ? 'text-slate-300'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    AI Research &amp; Auto Blog
+                  </div>
                 </div>
+              </button>
 
-                <div className="space-y-1">
-                  <div className="px-3.5 pb-1 text-xs font-medium text-slate-400">
-                    Publishing Studio
+              <button
+                type="button"
+                onClick={() => handleSwitchPlatform('smm')}
+                className={`w-full px-3 py-2.5 rounded-lg border text-left transition-colors flex items-center gap-2.5 ${
+                  platform === 'smm' && section === 'smm'
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Layers className="w-4 h-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold truncate leading-tight">
+                    SMM Platform
                   </div>
-                  {visibleNavItems
-                    .filter((item) => item.id !== 'admin')
-                    .map((item) => {
-                      const Icon = item.icon;
-                      const isActive = section === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setSection(item.id);
-                            setMobileMenuOpen(false);
-                          }}
-                          className={`w-full px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-3 whitespace-nowrap ${
-                            isActive
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  <div
+                    className={`text-[10px] truncate leading-tight mt-0.5 ${
+                      platform === 'smm' && section === 'smm'
+                        ? 'text-blue-100'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Social, Posts &amp; Inbox
+                  </div>
+                </div>
+                {inboxUnreadCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums shrink-0 ${
+                      platform === 'smm' && section === 'smm'
+                        ? 'bg-white text-blue-600'
+                        : 'bg-blue-600 text-white'
+                    }`}
+                  >
+                    {inboxUnreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <nav className="p-4 space-y-5">
+            {platform === 'smm' ? (
+              <div className="space-y-1">
+                <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  SMM Platform Menu
+                </div>
+                {SMM_TABS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = section === 'smm' && smmTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setPlatform('smm');
+                        setSection('smm');
+                        setSmmTab(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-3 whitespace-nowrap ${
+                        isActive
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="flex-1 text-left">{item.label}</span>
+                      {item.id === 'inbox' && inboxUnreadCount > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] leading-none font-semibold rounded font-mono tabular-nums ${
+                            isActive ? 'bg-white text-blue-600' : 'bg-blue-600 text-white'
                           }`}
                         >
-                          <Icon className="w-4 h-4 shrink-0" />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
-                </div>
-              </>
+                          {inboxUnreadCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             ) : (
               <div className="space-y-1">
-                {visibleNavItems.map((item) => {
+                <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Blog &amp; Auto-Post Menu
+                </div>
+                {BLOG_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setPlatform('blog');
+                        setLastBlogSection(item.id);
+                        setSection(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors flex items-center gap-3 whitespace-nowrap ${
+                        isActive
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="flex-1 text-left">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {isAdminSession && (
+              <div className="space-y-1 pt-2 border-t border-slate-100">
+                <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Administration
+                </div>
+                {ADMIN_NAV_ITEMS.map((item) => {
                   const Icon = item.icon;
                   const isActive = section === item.id;
                   return (
@@ -961,23 +1152,47 @@ export default function App() {
             )}
           </nav>
 
-          {/* Compact Workspace Summary */}
-          <div className="mx-4 mt-4 p-4 border border-slate-200 rounded-xl space-y-2.5 text-xs bg-slate-50/70">
-            <div className="font-semibold text-slate-900">Workspace Summary</div>
-            <div className="flex items-center justify-between gap-2 text-slate-600">
-              <span>Ready Platforms</span>
-              <span className="font-mono tabular-nums text-slate-900 shrink-0">
-                {readyPlatformsCount} / {ALL_PLATFORMS.length}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2 text-slate-600">
-              <span>Active Daily Rules</span>
-              <span className="font-mono tabular-nums text-slate-900 shrink-0">{activeSchedulesCount}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2 text-slate-600">
-              <span>Saved Drafts &amp; Posts</span>
-              <span className="font-mono tabular-nums text-slate-900 shrink-0">{posts.length}</span>
-            </div>
+          {/* Compact Context Summary */}
+          <div className="mx-4 mt-2 p-4 border border-slate-200 rounded-xl space-y-2.5 text-xs bg-slate-50/70">
+            {platform === 'smm' ? (
+              <>
+                <div className="font-semibold text-slate-900">SMM Summary</div>
+                <div className="flex items-center justify-between gap-2 text-slate-600">
+                  <span>Unread Messages</span>
+                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
+                    {inboxUnreadCount}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-slate-600">
+                  <span>SMM Modules</span>
+                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
+                    {SMM_TABS.length}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-semibold text-slate-900">Auto-Blog Summary</div>
+                <div className="flex items-center justify-between gap-2 text-slate-600">
+                  <span>Ready Platforms</span>
+                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
+                    {readyPlatformsCount} / {ALL_PLATFORMS.length}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-slate-600">
+                  <span>Active Daily Rules</span>
+                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
+                    {activeSchedulesCount}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-slate-600">
+                  <span>Saved Drafts &amp; Posts</span>
+                  <span className="font-mono tabular-nums text-slate-900 shrink-0">
+                    {posts.length}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -1030,25 +1245,37 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="text-xs sm:text-sm text-slate-500 truncate min-w-0">
-              <span className="hidden sm:inline">{isAdminSession ? 'Admin & Workspace' : 'Workspace'}</span>
+              <span className="hidden sm:inline">
+                {section === 'admin' || section === 'architecture'
+                  ? 'Administration'
+                  : platform === 'smm'
+                    ? 'SMM Platform'
+                    : 'Blog & Auto-Post'}
+              </span>
               <span className="hidden sm:inline mx-2 text-slate-300">/</span>
-              <span className="font-semibold text-slate-900">{currentNav.label}</span>
+              <span className="font-semibold text-slate-900">
+                {section === 'smm'
+                  ? SMM_TABS.find((t) => t.id === smmTab)?.label
+                  : currentNav.label}
+              </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            {cronNotice && (
+            {platform === 'blog' && cronNotice && (
               <span className="hidden md:inline text-xs text-slate-600 max-w-xs truncate">{cronNotice}</span>
             )}
-            <button
-              type="button"
-              disabled={cronBusy}
-              onClick={handleRunDueCron}
-              className="px-3 sm:px-4 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>{cronBusy ? 'Checking...' : 'Check Due Cron'}</span>
-            </button>
+            {platform === 'blog' && section !== 'admin' && section !== 'architecture' && (
+              <button
+                type="button"
+                disabled={cronBusy}
+                onClick={handleRunDueCron}
+                className="px-3 sm:px-4 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{cronBusy ? 'Checking...' : 'Check Due Cron'}</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -1112,6 +1339,22 @@ export default function App() {
                 onRefreshData={() => refreshAll(token)}
               />
             </>
+          )}
+
+          {section === 'smm' && (
+            <SmmPlatformView
+              token={token}
+              connections={connections}
+              activeTab={smmTab}
+              inboxUnreadCount={inboxUnreadCount}
+              onTabChange={setSmmTab}
+              onUnreadCountChange={setInboxUnreadCount}
+              onGoToConnections={() => {
+                setPlatform('blog');
+                setLastBlogSection('connections');
+                setSection('connections');
+              }}
+            />
           )}
 
           {section === 'schedules' && (

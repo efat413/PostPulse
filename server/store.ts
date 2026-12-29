@@ -2,9 +2,21 @@ import {
   PREDEFINED_NICHES,
   type ActivityLog,
   type AutomationSchedule,
+  type CustomPostRecord,
+  type InboxConversation,
+  type InboxMessage,
+  type InboxSupportedPlatform,
   type PlatformId,
   type PostRecord,
   type SiteConfig,
+  type SmmAccountHealthStatus,
+  type SmmAccountMetrics,
+  type SmmAccountProfile,
+  type SmmAccountSettings,
+  type SmmCommentRecord,
+  type SmmPermissionStatus,
+  type SmmPlatformId,
+  type SmmTokenStatus,
   type UserApprovalStatus,
 } from '../src/types.ts';
 import type { EncryptedPayload } from './crypto.ts';
@@ -71,6 +83,55 @@ export interface StoredPasswordReset {
   createdAt: string;
 }
 
+export interface StoredMessagingChannel {
+  id: string;
+  userId: string;
+  platform: InboxSupportedPlatform;
+  label: string;
+  externalId: string;
+  encryptedCredentials: EncryptedPayload;
+  maskedHint: string;
+  verifyTokenHash: string | null;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface StoredInboxConversation extends InboxConversation {
+  userId: string;
+}
+
+export interface StoredInboxMessage extends InboxMessage {
+  userId: string;
+}
+
+export interface StoredSmmAccount {
+  id: string;
+  userId: string;
+  platform: SmmPlatformId;
+  label: string;
+  externalId: string;
+  encryptedCredentials: EncryptedPayload;
+  maskedHint: string;
+  enabled: boolean;
+  isActive: boolean;
+  healthStatus: SmmAccountHealthStatus;
+  tokenStatus: SmmTokenStatus;
+  tokenExpiresAt: string | null;
+  permissionStatus: SmmPermissionStatus;
+  permissions: string[];
+  profile: SmmAccountProfile;
+  metrics: SmmAccountMetrics;
+  settings: SmmAccountSettings;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredSmmComment extends SmmCommentRecord {
+  userId: string;
+}
+
 export interface DatabaseSchema {
   users: StoredUser[];
   connections: StoredConnection[];
@@ -79,6 +140,12 @@ export interface DatabaseSchema {
   posts: PostRecord[];
   schedules: AutomationSchedule[];
   logs: ActivityLog[];
+  messagingChannels: StoredMessagingChannel[];
+  inboxConversations: StoredInboxConversation[];
+  inboxMessages: StoredInboxMessage[];
+  customPosts: CustomPostRecord[];
+  smmAccounts: StoredSmmAccount[];
+  smmComments: StoredSmmComment[];
   adminCredential: AdminCredential | null;
   siteConfig: SiteConfig;
 }
@@ -260,6 +327,12 @@ function getMemoryDb(): DatabaseSchema {
       posts: [],
       schedules: [],
       logs: [],
+      messagingChannels: [],
+      inboxConversations: [],
+      inboxMessages: [],
+      customPosts: [],
+      smmAccounts: [],
+      smmComments: [],
       adminCredential: null,
       siteConfig: createDefaultSiteConfig(),
     };
@@ -444,55 +517,100 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
   requireD1ConfiguredOrThrow();
   await ensureD1Schema();
 
-  const [usersRes, adminRes, connRes, userKeysRes, postsRes, schedRes, logsRes, cfgRes, resetsRes] =
-    (await d1QueryMulti([
-      {
-        sql: 'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC',
-        params: [],
-      },
-      {
-        sql: "SELECT id, email, password_hash, claimed_at FROM admin_credentials WHERE id = 'primary' LIMIT 1",
-        params: [],
-      },
-      {
-        sql: 'SELECT id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at FROM connections ORDER BY platform ASC, priority ASC',
-        params: [],
-      },
-      {
-        sql: 'SELECT user_id, encrypted_key_json, masked_hint, updated_at FROM user_gemini_keys',
-        params: [],
-      },
-      {
-        sql: 'SELECT id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at FROM posts ORDER BY created_at DESC LIMIT 300',
-        params: [],
-      },
-      {
-        sql: 'SELECT id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, trusted_sources_only, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC',
-        params: [],
-      },
-      {
-        sql: 'SELECT id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at FROM logs ORDER BY created_at DESC LIMIT 500',
-        params: [],
-      },
-      {
-        sql: "SELECT id, config_json, updated_at FROM site_config WHERE id = 'default' LIMIT 1",
-        params: [],
-      },
-      {
-        sql: 'SELECT id, user_id, email, code_hash, token_hash, expires_at, attempts, used_at, created_at FROM password_resets ORDER BY created_at DESC LIMIT 200',
-        params: [],
-      },
-    ])) as unknown as [
-      { results: Array<{ id: string; email: string; display_name: string; password_hash: string | null; role: string; approval_status: string; is_guest: number; created_at: string }> },
-      { results: Array<{ id: string; email: string; password_hash: string; claimed_at: string }> },
-      { results: Array<{ id: string; user_id: string; platform: string; account_label: string; priority: number; enabled: number; encrypted_credentials_json: string; masked_hint: string; metadata_json: string; updated_at: string }> },
-      { results: Array<{ user_id: string; encrypted_key_json: string; masked_hint: string; updated_at: string }> },
-      { results: Array<{ id: string; user_id: string; topic: string; niche: string; custom_instruction: string | null; status: string; source_mode: string; schedule_id: string | null; sources_json: string; content_json: string; publish_results_json: string; created_at: string; updated_at: string }> },
-      { results: Array<{ id: string; user_id: string; name: string; niche: string; custom_keywords: string; rss_feed_url: string | null; custom_instruction: string | null; posts_per_day: number; target_platforms_json: string; all_connected_platforms: number; publish_blog_first: number; append_utm_tracking: number; auto_attach_free_image: number; trusted_sources_only: number | null; smart_link_url: string | null; smart_link_text: string | null; timezone: string | null; active_start_hour: number | null; active_end_hour: number | null; active: number; last_run_at: string | null; next_run_at: string; recent_topics_json: string; total_runs: number; created_at: string }> },
-      { results: Array<{ id: string; user_id: string; type: string; platform: string; post_id: string | null; schedule_id: string | null; status: string; message: string; http_status: number | null; rate_limit_remaining: number | null; rate_limit_reset_at: string | null; created_at: string }> },
-      { results: Array<{ id: string; config_json: string; updated_at: string }> },
-      { results: Array<{ id: string; user_id: string; email: string; code_hash: string; token_hash: string; expires_at: string; attempts: number; used_at: string | null; created_at: string }> },
-    ];
+  const [
+    usersRes,
+    adminRes,
+    connRes,
+    userKeysRes,
+    postsRes,
+    schedRes,
+    logsRes,
+    cfgRes,
+    resetsRes,
+    channelsRes,
+    convsRes,
+    msgsRes,
+    customPostsRes,
+    smmAccountsRes,
+    smmCommentsRes,
+  ] = (await d1QueryMulti([
+    {
+      sql: 'SELECT id, email, display_name, password_hash, role, approval_status, is_guest, created_at FROM users ORDER BY created_at DESC',
+      params: [],
+    },
+    {
+      sql: "SELECT id, email, password_hash, claimed_at FROM admin_credentials WHERE id = 'primary' LIMIT 1",
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, platform, account_label, priority, enabled, encrypted_credentials_json, masked_hint, metadata_json, updated_at FROM connections ORDER BY platform ASC, priority ASC',
+      params: [],
+    },
+    {
+      sql: 'SELECT user_id, encrypted_key_json, masked_hint, updated_at FROM user_gemini_keys',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, topic, niche, custom_instruction, status, source_mode, schedule_id, sources_json, content_json, publish_results_json, created_at, updated_at FROM posts ORDER BY created_at DESC LIMIT 300',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, name, niche, custom_keywords, rss_feed_url, custom_instruction, posts_per_day, target_platforms_json, all_connected_platforms, publish_blog_first, append_utm_tracking, auto_attach_free_image, trusted_sources_only, smart_link_url, smart_link_text, timezone, active_start_hour, active_end_hour, active, last_run_at, next_run_at, recent_topics_json, total_runs, created_at FROM schedules ORDER BY created_at DESC',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, type, platform, post_id, schedule_id, status, message, http_status, rate_limit_remaining, rate_limit_reset_at, created_at FROM logs ORDER BY created_at DESC LIMIT 500',
+      params: [],
+    },
+    {
+      sql: "SELECT id, config_json, updated_at FROM site_config WHERE id = 'default' LIMIT 1",
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, email, code_hash, token_hash, expires_at, attempts, used_at, created_at FROM password_resets ORDER BY created_at DESC LIMIT 200',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, platform, label, external_id, encrypted_credentials_json, masked_hint, verify_token_hash, enabled, updated_at FROM messaging_channels ORDER BY updated_at DESC',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, channel_id, platform, external_user_id, sender_name, sender_handle, status, unread_count, last_message_text, last_message_at, created_at, updated_at FROM inbox_conversations ORDER BY last_message_at DESC LIMIT 500',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, conversation_id, channel_id, platform, direction, external_message_id, text, delivery_status, error_message, created_at FROM inbox_messages ORDER BY created_at ASC LIMIT 2000',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, title, caption, platform_captions_json, media_type, media_url, link_url, target_connection_ids_json, status, scheduled_at, timezone, published_at, results_json, created_at, updated_at FROM custom_posts ORDER BY created_at DESC LIMIT 300',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, platform, label, external_id, encrypted_credentials_json, masked_hint, enabled, is_active, health_status, token_status, token_expires_at, permission_status, permissions_json, profile_json, metrics_json, settings_json, last_synced_at, last_error, created_at, updated_at FROM smm_accounts ORDER BY platform ASC, created_at DESC',
+      params: [],
+    },
+    {
+      sql: 'SELECT id, user_id, account_id, platform, post_external_id, post_title, external_comment_id, author_name, text, replied, reply_count, commented_at, synced_at FROM smm_comments ORDER BY commented_at DESC LIMIT 500',
+      params: [],
+    },
+  ])) as unknown as [
+    { results: Array<{ id: string; email: string; display_name: string; password_hash: string | null; role: string; approval_status: string; is_guest: number; created_at: string }> },
+    { results: Array<{ id: string; email: string; password_hash: string; claimed_at: string }> },
+    { results: Array<{ id: string; user_id: string; platform: string; account_label: string; priority: number; enabled: number; encrypted_credentials_json: string; masked_hint: string; metadata_json: string; updated_at: string }> },
+    { results: Array<{ user_id: string; encrypted_key_json: string; masked_hint: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; topic: string; niche: string; custom_instruction: string | null; status: string; source_mode: string; schedule_id: string | null; sources_json: string; content_json: string; publish_results_json: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; name: string; niche: string; custom_keywords: string; rss_feed_url: string | null; custom_instruction: string | null; posts_per_day: number; target_platforms_json: string; all_connected_platforms: number; publish_blog_first: number; append_utm_tracking: number; auto_attach_free_image: number; trusted_sources_only: number | null; smart_link_url: string | null; smart_link_text: string | null; timezone: string | null; active_start_hour: number | null; active_end_hour: number | null; active: number; last_run_at: string | null; next_run_at: string; recent_topics_json: string; total_runs: number; created_at: string }> },
+    { results: Array<{ id: string; user_id: string; type: string; platform: string; post_id: string | null; schedule_id: string | null; status: string; message: string; http_status: number | null; rate_limit_remaining: number | null; rate_limit_reset_at: string | null; created_at: string }> },
+    { results: Array<{ id: string; config_json: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; email: string; code_hash: string; token_hash: string; expires_at: string; attempts: number; used_at: string | null; created_at: string }> },
+    { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; verify_token_hash: string | null; enabled: number; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; channel_id: string; platform: string; external_user_id: string; sender_name: string; sender_handle: string | null; status: string; unread_count: number; last_message_text: string; last_message_at: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; conversation_id: string; channel_id: string; platform: string; direction: string; external_message_id: string | null; text: string; delivery_status: string; error_message: string | null; created_at: string }> },
+    { results: Array<{ id: string; user_id: string; title: string | null; caption: string; platform_captions_json: string | null; media_type: string; media_url: string | null; link_url: string | null; target_connection_ids_json: string; status: string; scheduled_at: string | null; timezone: string | null; published_at: string | null; results_json: string; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; platform: string; label: string; external_id: string; encrypted_credentials_json: string; masked_hint: string; enabled: number; is_active: number; health_status: string; token_status: string; token_expires_at: string | null; permission_status: string; permissions_json: string; profile_json: string; metrics_json: string; settings_json: string; last_synced_at: string | null; last_error: string | null; created_at: string; updated_at: string }> },
+    { results: Array<{ id: string; user_id: string; account_id: string; platform: string; post_external_id: string; post_title: string | null; external_comment_id: string; author_name: string; text: string; replied: number; reply_count: number; commented_at: string; synced_at: string }> },
+  ];
 
   const users: StoredUser[] = usersRes.results.map((r) => ({
     id: r.id,
@@ -647,6 +765,164 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     createdAt: r.created_at,
   }));
 
+  const messagingChannels: StoredMessagingChannel[] = channelsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    platform: r.platform as InboxSupportedPlatform,
+    label: r.label,
+    externalId: r.external_id,
+    encryptedCredentials: safeParseJson<EncryptedPayload>(r.encrypted_credentials_json, {
+      iv: '',
+      tag: '',
+      ciphertext: '',
+    }),
+    maskedHint: r.masked_hint,
+    verifyTokenHash: r.verify_token_hash ?? null,
+    enabled: Boolean(r.enabled),
+    updatedAt: r.updated_at,
+  }));
+
+  const inboxConversations: StoredInboxConversation[] = convsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    channelId: r.channel_id,
+    platform: r.platform as InboxSupportedPlatform,
+    externalUserId: r.external_user_id,
+    senderName: r.sender_name,
+    senderHandle: r.sender_handle ?? undefined,
+    status: r.status === 'resolved' ? 'resolved' : 'open',
+    unreadCount: Number(r.unread_count) || 0,
+    lastMessageText: r.last_message_text,
+    lastMessageAt: r.last_message_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const inboxMessages: StoredInboxMessage[] = msgsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    conversationId: r.conversation_id,
+    channelId: r.channel_id,
+    platform: r.platform as InboxSupportedPlatform,
+    direction: r.direction === 'outbound' ? 'outbound' : 'inbound',
+    externalMessageId: r.external_message_id ?? undefined,
+    text: r.text,
+    deliveryStatus:
+      r.delivery_status === 'sent' || r.delivery_status === 'failed'
+        ? r.delivery_status
+        : 'received',
+    errorMessage: r.error_message ?? undefined,
+    createdAt: r.created_at,
+  }));
+
+  const customPosts: CustomPostRecord[] = customPostsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    title: r.title ?? undefined,
+    caption: r.caption,
+    platformCaptions: safeParseJson(r.platform_captions_json, {}),
+    mediaType:
+      r.media_type === 'image' || r.media_type === 'video' ? r.media_type : 'none',
+    mediaUrl: r.media_url ?? undefined,
+    linkUrl: r.link_url ?? undefined,
+    targetConnectionIds: safeParseJson<string[]>(r.target_connection_ids_json, []),
+    status:
+      r.status === 'scheduled' ||
+      r.status === 'published' ||
+      r.status === 'partial' ||
+      r.status === 'failed'
+        ? r.status
+        : 'draft',
+    scheduledAt: r.scheduled_at ?? null,
+    timezone: r.timezone ?? undefined,
+    publishedAt: r.published_at ?? null,
+    results: safeParseJson(r.results_json, []),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const smmAccounts: StoredSmmAccount[] = smmAccountsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    platform: r.platform as SmmPlatformId,
+    label: r.label,
+    externalId: r.external_id,
+    encryptedCredentials: safeParseJson<EncryptedPayload>(r.encrypted_credentials_json, {
+      iv: '',
+      tag: '',
+      ciphertext: '',
+    }),
+    maskedHint: r.masked_hint,
+    enabled: Boolean(r.enabled),
+    isActive: Boolean(r.is_active),
+    healthStatus:
+      r.health_status === 'healthy' ||
+      r.health_status === 'expiring' ||
+      r.health_status === 'error' ||
+      r.health_status === 'disconnected'
+        ? r.health_status
+        : 'unverified',
+    tokenStatus:
+      r.token_status === 'valid' ||
+      r.token_status === 'expiring_soon' ||
+      r.token_status === 'expired' ||
+      r.token_status === 'invalid'
+        ? r.token_status
+        : 'unknown',
+    tokenExpiresAt: r.token_expires_at ?? null,
+    permissionStatus:
+      r.permission_status === 'granted' ||
+      r.permission_status === 'partial' ||
+      r.permission_status === 'missing'
+        ? r.permission_status
+        : 'unknown',
+    permissions: safeParseJson<string[]>(r.permissions_json, []),
+    profile: safeParseJson<SmmAccountProfile>(r.profile_json, {
+      displayName: r.label,
+      username: null,
+      externalId: r.external_id,
+      avatarUrl: null,
+      profileUrl: null,
+    }),
+    metrics: safeParseJson<SmmAccountMetrics>(r.metrics_json, {
+      followers: null,
+      reach: null,
+      impressions: null,
+      engagement: null,
+      mediaCount: null,
+      commentsSynced: false,
+      insightsAvailable: false,
+      metricsNote: null,
+    }),
+    settings: safeParseJson<SmmAccountSettings>(r.settings_json, {
+      defaultTimezone: 'UTC',
+      autoSyncEnabled: true,
+      notifyOnTokenExpiry: true,
+      defaultVisibility: 'public',
+      notes: '',
+    }),
+    lastSyncedAt: r.last_synced_at ?? null,
+    lastError: r.last_error ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const smmComments: StoredSmmComment[] = smmCommentsRes.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    accountId: r.account_id,
+    platform: r.platform as SmmPlatformId,
+    postExternalId: r.post_external_id,
+    postTitle: r.post_title ?? null,
+    externalCommentId: r.external_comment_id,
+    authorName: r.author_name,
+    text: r.text,
+    replied: Boolean(r.replied),
+    replyCount: Number(r.reply_count) || 0,
+    commentedAt: r.commented_at,
+    syncedAt: r.synced_at,
+  }));
+
   const hydrated: DatabaseSchema = {
     users,
     connections,
@@ -655,6 +931,12 @@ async function hydrateFromCloudflareD1(): Promise<DatabaseSchema> {
     posts,
     schedules,
     logs,
+    messagingChannels,
+    inboxConversations,
+    inboxMessages,
+    customPosts,
+    smmAccounts,
+    smmComments,
     adminCredential,
     siteConfig,
   };
@@ -737,6 +1019,16 @@ function buildRowMaps(db: DatabaseSchema) {
     posts: new Map(db.posts.map((p) => [p.id, JSON.stringify(p)])),
     schedules: new Map(db.schedules.map((s) => [s.id, JSON.stringify(s)])),
     logs: new Map(db.logs.map((l) => [l.id, JSON.stringify(l)])),
+    messagingChannels: new Map(
+      (db.messagingChannels ?? []).map((c) => [c.id, JSON.stringify(c)])
+    ),
+    inboxConversations: new Map(
+      (db.inboxConversations ?? []).map((c) => [c.id, JSON.stringify(c)])
+    ),
+    inboxMessages: new Map((db.inboxMessages ?? []).map((m) => [m.id, JSON.stringify(m)])),
+    customPosts: new Map((db.customPosts ?? []).map((p) => [p.id, JSON.stringify(p)])),
+    smmAccounts: new Map((db.smmAccounts ?? []).map((a) => [a.id, JSON.stringify(a)])),
+    smmComments: new Map((db.smmComments ?? []).map((c) => [c.id, JSON.stringify(c)])),
     adminCredential: db.adminCredential ? JSON.stringify(db.adminCredential) : null,
     siteConfig: JSON.stringify(db.siteConfig),
   };
@@ -1006,6 +1298,226 @@ async function persistDiffToD1(
         ],
       });
     }
+  }
+
+  // Messaging channels diff
+  const afterChannels = new Map((db.messagingChannels ?? []).map((c) => [c.id, c]));
+  const deletedChannelIds: string[] = [];
+  for (const [id] of before.messagingChannels) {
+    if (!afterChannels.has(id)) {
+      deletedChannelIds.push(id);
+    }
+  }
+  pushBulkDeleteStatements(statements, 'messaging_channels', 'id', deletedChannelIds);
+  for (const c of db.messagingChannels ?? []) {
+    if (before.messagingChannels.get(c.id) !== JSON.stringify(c)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO messaging_channels (id, user_id, platform, label, external_id, encrypted_credentials_json, masked_hint, verify_token_hash, enabled, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          c.id,
+          c.userId,
+          c.platform,
+          c.label,
+          c.externalId,
+          JSON.stringify(c.encryptedCredentials),
+          c.maskedHint,
+          c.verifyTokenHash ?? null,
+          c.enabled ? 1 : 0,
+          c.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // Inbox conversations diff
+  const afterConvs = new Map((db.inboxConversations ?? []).map((c) => [c.id, c]));
+  const deletedConvIds: string[] = [];
+  for (const [id] of before.inboxConversations) {
+    if (!afterConvs.has(id)) {
+      deletedConvIds.push(id);
+    }
+  }
+  pushBulkDeleteStatements(statements, 'inbox_conversations', 'id', deletedConvIds);
+  for (const c of db.inboxConversations ?? []) {
+    if (before.inboxConversations.get(c.id) !== JSON.stringify(c)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO inbox_conversations (id, user_id, channel_id, platform, external_user_id, sender_name, sender_handle, status, unread_count, last_message_text, last_message_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          c.id,
+          c.userId,
+          c.channelId,
+          c.platform,
+          c.externalUserId,
+          c.senderName,
+          c.senderHandle ?? null,
+          c.status,
+          c.unreadCount,
+          c.lastMessageText,
+          c.lastMessageAt,
+          c.createdAt,
+          c.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // Inbox messages diff
+  const afterMsgs = new Map((db.inboxMessages ?? []).map((m) => [m.id, m]));
+  const deletedMsgIds: string[] = [];
+  for (const [id] of before.inboxMessages) {
+    if (!afterMsgs.has(id)) {
+      deletedMsgIds.push(id);
+    }
+  }
+  pushBulkDeleteStatements(statements, 'inbox_messages', 'id', deletedMsgIds);
+  const changedMsgs = (db.inboxMessages ?? []).filter(
+    (m) => before.inboxMessages.get(m.id) !== JSON.stringify(m)
+  );
+  const msgChunkSize = 8;
+  for (let i = 0; i < changedMsgs.length; i += msgChunkSize) {
+    const chunk = changedMsgs.slice(i, i + msgChunkSize);
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const params: Array<string | number | null> = [];
+    for (const m of chunk) {
+      params.push(
+        m.id,
+        m.userId,
+        m.conversationId,
+        m.channelId,
+        m.platform,
+        m.direction,
+        m.externalMessageId ?? null,
+        m.text,
+        m.deliveryStatus,
+        m.errorMessage ?? null,
+        m.createdAt
+      );
+    }
+    statements.push({
+      sql: `INSERT OR REPLACE INTO inbox_messages (id, user_id, conversation_id, channel_id, platform, direction, external_message_id, text, delivery_status, error_message, created_at)
+       VALUES ${valuesSql}`,
+      params,
+    });
+  }
+
+  // Custom posts diff
+  const afterCustomPosts = new Map((db.customPosts ?? []).map((p) => [p.id, p]));
+  const deletedCustomPostIds: string[] = [];
+  for (const [id] of before.customPosts) {
+    if (!afterCustomPosts.has(id)) {
+      deletedCustomPostIds.push(id);
+    }
+  }
+  pushBulkDeleteStatements(statements, 'custom_posts', 'id', deletedCustomPostIds);
+  for (const p of db.customPosts ?? []) {
+    if (before.customPosts.get(p.id) !== JSON.stringify(p)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO custom_posts (id, user_id, title, caption, platform_captions_json, media_type, media_url, link_url, target_connection_ids_json, status, scheduled_at, timezone, published_at, results_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          p.id,
+          p.userId,
+          p.title ?? null,
+          p.caption,
+          JSON.stringify(p.platformCaptions ?? {}),
+          p.mediaType,
+          p.mediaUrl ?? null,
+          p.linkUrl ?? null,
+          JSON.stringify(p.targetConnectionIds ?? []),
+          p.status,
+          p.scheduledAt ?? null,
+          p.timezone ?? null,
+          p.publishedAt ?? null,
+          JSON.stringify(p.results ?? []),
+          p.createdAt,
+          p.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // SMM accounts diff
+  const afterSmmAccounts = new Map((db.smmAccounts ?? []).map((a) => [a.id, a]));
+  const deletedSmmAccountIds: string[] = [];
+  for (const [id] of before.smmAccounts) {
+    if (!afterSmmAccounts.has(id)) {
+      deletedSmmAccountIds.push(id);
+    }
+  }
+  pushBulkDeleteStatements(statements, 'smm_accounts', 'id', deletedSmmAccountIds);
+  for (const a of db.smmAccounts ?? []) {
+    if (before.smmAccounts.get(a.id) !== JSON.stringify(a)) {
+      statements.push({
+        sql: `INSERT OR REPLACE INTO smm_accounts (id, user_id, platform, label, external_id, encrypted_credentials_json, masked_hint, enabled, is_active, health_status, token_status, token_expires_at, permission_status, permissions_json, profile_json, metrics_json, settings_json, last_synced_at, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          a.id,
+          a.userId,
+          a.platform,
+          a.label,
+          a.externalId,
+          JSON.stringify(a.encryptedCredentials),
+          a.maskedHint,
+          a.enabled ? 1 : 0,
+          a.isActive ? 1 : 0,
+          a.healthStatus,
+          a.tokenStatus,
+          a.tokenExpiresAt ?? null,
+          a.permissionStatus,
+          JSON.stringify(a.permissions ?? []),
+          JSON.stringify(a.profile),
+          JSON.stringify(a.metrics),
+          JSON.stringify(a.settings),
+          a.lastSyncedAt ?? null,
+          a.lastError ?? null,
+          a.createdAt,
+          a.updatedAt,
+        ],
+      });
+    }
+  }
+
+  // SMM comments diff
+  const afterSmmComments = new Map((db.smmComments ?? []).map((c) => [c.id, c]));
+  const deletedSmmCommentIds: string[] = [];
+  for (const [id] of before.smmComments) {
+    if (!afterSmmComments.has(id)) {
+      deletedSmmCommentIds.push(id);
+    }
+  }
+  pushBulkDeleteStatements(statements, 'smm_comments', 'id', deletedSmmCommentIds);
+  const changedComments = (db.smmComments ?? []).filter(
+    (c) => before.smmComments.get(c.id) !== JSON.stringify(c)
+  );
+  const commentChunkSize = 7;
+  for (let i = 0; i < changedComments.length; i += commentChunkSize) {
+    const chunk = changedComments.slice(i, i + commentChunkSize);
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const params: Array<string | number | null> = [];
+    for (const c of chunk) {
+      params.push(
+        c.id,
+        c.userId,
+        c.accountId,
+        c.platform,
+        c.postExternalId,
+        c.postTitle ?? null,
+        c.externalCommentId,
+        c.authorName,
+        c.text,
+        c.replied ? 1 : 0,
+        c.replyCount,
+        c.commentedAt,
+        c.syncedAt
+      );
+    }
+    statements.push({
+      sql: `INSERT OR REPLACE INTO smm_comments (id, user_id, account_id, platform, post_external_id, post_title, external_comment_id, author_name, text, replied, reply_count, commented_at, synced_at)
+       VALUES ${valuesSql}`,
+      params,
+    });
   }
 
   // Site config diff

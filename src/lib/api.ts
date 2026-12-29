@@ -4,14 +4,28 @@ import type {
   AutomationSchedule,
   ConnectionPingResult,
   ConnectionSummary,
+  CustomPostMediaType,
+  CustomPostRecord,
   FreeImageCandidate,
   GeneratedContentBundle,
+  InboxChannelPingResult,
+  InboxConversation,
+  InboxConversationStatus,
+  InboxMessage,
+  InboxOverview,
+  InboxSupportedPlatform,
+  MessagingChannelSummary,
   PlatformId,
   PlatformPublishResult,
   PostRecord,
   RemoteDeletePlatformResult,
   ScheduleRunProgress,
   SiteConfig,
+  SmmAccountSettings,
+  SmmDashboardOverview,
+  SmmDashboardRange,
+  SmmPlatformId,
+  SmmSocialAccountSummary,
   SystemKeyPingItem,
   UserApprovalStatus,
   UserGeminiKeyPingResult,
@@ -453,6 +467,262 @@ export const api = {
     }>(`/api/admin/posts/${postId}${qs}`, {
       method: 'DELETE',
       token: adminToken,
+    });
+  },
+  getInboxOverview(token: string) {
+    return requestJson<InboxOverview>('/api/inbox/overview', { token });
+  },
+  createInboxChannel(
+    token: string,
+    payload: {
+      platform: InboxSupportedPlatform;
+      label: string;
+      credentials: Record<string, string>;
+    }
+  ) {
+    return requestJson<{ channel: MessagingChannelSummary }>('/api/inbox/channels', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  toggleInboxChannel(token: string, id: string, enabled: boolean) {
+    return requestJson<{ ok: boolean; enabled: boolean }>(`/api/inbox/channels/${id}/toggle`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify({ enabled }),
+    });
+  },
+  deleteInboxChannel(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/inbox/channels/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  pingInboxChannel(token: string, id: string) {
+    return requestJson<{ result: InboxChannelPingResult }>(`/api/inbox/channels/${id}/ping`, {
+      method: 'POST',
+      token,
+    });
+  },
+  syncTelegramInbox(token: string, id: string) {
+    return requestJson<{ ok: boolean; fetched: number; added: number }>(
+      `/api/inbox/channels/${id}/telegram-sync`,
+      { method: 'POST', token }
+    );
+  },
+  setTelegramInboxWebhook(
+    token: string,
+    id: string,
+    payload?: { webhookUrl?: string; secretToken?: string }
+  ) {
+    return requestJson<{ ok: boolean; message: string; webhookUrl: string }>(
+      `/api/inbox/channels/${id}/telegram-webhook`,
+      {
+        method: 'POST',
+        token,
+        body: JSON.stringify(payload ?? {}),
+      }
+    );
+  },
+  getInboxMessages(token: string, conversationId: string) {
+    return requestJson<{ messages: InboxMessage[] }>(
+      `/api/inbox/conversations/${conversationId}/messages`,
+      { token }
+    );
+  },
+  replyInboxConversation(token: string, conversationId: string, text: string) {
+    return requestJson<{ ok: boolean; message: InboxMessage }>(
+      `/api/inbox/conversations/${conversationId}/reply`,
+      {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ text }),
+      }
+    );
+  },
+  updateInboxConversation(
+    token: string,
+    conversationId: string,
+    payload: { status?: InboxConversationStatus; unreadCount?: number }
+  ) {
+    return requestJson<{ conversation: InboxConversation }>(
+      `/api/inbox/conversations/${conversationId}`,
+      {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  deleteInboxConversation(token: string, conversationId: string) {
+    return requestJson<{ ok: boolean }>(`/api/inbox/conversations/${conversationId}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  simulateInboxTestMessage(
+    token: string,
+    payload: { platform: InboxSupportedPlatform; senderName: string; text: string }
+  ) {
+    return requestJson<{ ok: boolean; conversationId: string }>('/api/inbox/test-message', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  getCustomPosts(token: string) {
+    return requestJson<{ customPosts: CustomPostRecord[] }>('/api/custom-posts', { token });
+  },
+  createCustomPost(
+    token: string,
+    payload: {
+      title?: string;
+      caption: string;
+      platformCaptions?: Partial<Record<PlatformId, string>>;
+      mediaType: CustomPostMediaType;
+      mediaUrl?: string;
+      linkUrl?: string;
+      targetConnectionIds: string[];
+      mode: 'draft' | 'schedule' | 'publish_now';
+      scheduledAt?: string | null;
+      timezone?: string;
+    }
+  ) {
+    return requestJson<{ customPost: CustomPostRecord }>('/api/custom-posts', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCustomPost(
+    token: string,
+    id: string,
+    payload: {
+      title?: string;
+      caption?: string;
+      platformCaptions?: Partial<Record<PlatformId, string>>;
+      mediaType?: CustomPostMediaType;
+      mediaUrl?: string;
+      linkUrl?: string;
+      targetConnectionIds?: string[];
+      scheduledAt?: string | null;
+      timezone?: string;
+      status?: 'draft' | 'scheduled';
+    }
+  ) {
+    return requestJson<{ customPost: CustomPostRecord }>(`/api/custom-posts/${id}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  publishCustomPostNow(token: string, id: string) {
+    return requestJson<{ customPost: CustomPostRecord }>(`/api/custom-posts/${id}/publish`, {
+      method: 'POST',
+      token,
+    });
+  },
+  deleteCustomPost(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/custom-posts/${id}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  getSmmDashboard(
+    token: string,
+    range: SmmDashboardRange = 'weekly',
+    accountId?: string | null
+  ) {
+    const params = new URLSearchParams({ range });
+    if (accountId) params.set('accountId', accountId);
+    return requestJson<SmmDashboardOverview>(`/api/smm/dashboard?${params.toString()}`, { token });
+  },
+  getSmmAccounts(token: string) {
+    return requestJson<{ accounts: SmmSocialAccountSummary[] }>('/api/smm/accounts', { token });
+  },
+  connectSmmAccount(
+    token: string,
+    payload: {
+      platform: SmmPlatformId;
+      label: string;
+      credentials: Record<string, string>;
+      tokenExpiresAt?: string | null;
+      settings?: Partial<SmmAccountSettings>;
+    }
+  ) {
+    return requestJson<{
+      account: SmmSocialAccountSummary;
+      verified: boolean;
+      verifyMessage: string;
+    }>('/api/smm/accounts', {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  importExistingSmmAccounts(token: string) {
+    return requestJson<{
+      imported: number;
+      skipped: number;
+      accounts: SmmSocialAccountSummary[];
+    }>('/api/smm/accounts/import-existing', { method: 'POST', token });
+  },
+  syncSmmAccount(token: string, id: string) {
+    return requestJson<{
+      account: SmmSocialAccountSummary;
+      ok: boolean;
+      message: string;
+    }>(`/api/smm/accounts/${id}/sync`, { method: 'POST', token });
+  },
+  syncAllSmmAccounts(token: string) {
+    return requestJson<{
+      total: number;
+      succeeded: number;
+      failed: number;
+      accounts: SmmSocialAccountSummary[];
+    }>('/api/smm/accounts/sync-all', { method: 'POST', token });
+  },
+  reconnectSmmAccount(
+    token: string,
+    id: string,
+    payload: {
+      label?: string;
+      credentials: Record<string, string>;
+      tokenExpiresAt?: string | null;
+    }
+  ) {
+    return requestJson<{
+      account: SmmSocialAccountSummary;
+      ok: boolean;
+      message: string;
+    }>(`/api/smm/accounts/${id}/reconnect`, {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSmmAccount(
+    token: string,
+    id: string,
+    payload: {
+      label?: string;
+      enabled?: boolean;
+      isActive?: boolean;
+      tokenExpiresAt?: string | null;
+      settings?: Partial<SmmAccountSettings>;
+    }
+  ) {
+    return requestJson<{ account: SmmSocialAccountSummary }>(`/api/smm/accounts/${id}`, {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteSmmAccount(token: string, id: string) {
+    return requestJson<{ ok: boolean }>(`/api/smm/accounts/${id}`, {
+      method: 'DELETE',
+      token,
     });
   },
 };

@@ -9,6 +9,7 @@ import {
   type PostStatus,
   type ScheduleRunProgress,
 } from '../src/types.ts';
+import { runDueCustomPosts } from './customPosts.ts';
 import { decryptCredentials } from './crypto.ts';
 import { isCloudflareWorkerRuntime } from './env.ts';
 import { researchAndGenerateBundle } from './gemini.ts';
@@ -591,6 +592,9 @@ export function startSchedulerCron(): void {
   const timer = setInterval(() => {
     void runDueSchedules().catch((err) => {
       console.error('Scheduler cron tick failed:', err);
+    });
+    void runDueCustomPosts().catch((err) => {
+      console.error('Custom posts cron tick failed:', err);
     });
   }, 60_000);
   timer.unref();

@@ -493,6 +493,109 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets (email, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS messaging_channels (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    label TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    encrypted_credentials_json TEXT NOT NULL,
+    masked_hint TEXT NOT NULL,
+    verify_token_hash TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_messaging_channels_user ON messaging_channels (user_id, platform)`,
+  `CREATE INDEX IF NOT EXISTS idx_messaging_channels_ext ON messaging_channels (platform, external_id)`,
+  `CREATE TABLE IF NOT EXISTS inbox_conversations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    external_user_id TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    sender_handle TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    unread_count INTEGER NOT NULL DEFAULT 0,
+    last_message_text TEXT NOT NULL,
+    last_message_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_inbox_conv_user_last ON inbox_conversations (user_id, last_message_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS inbox_messages (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    external_message_id TEXT,
+    text TEXT NOT NULL,
+    delivery_status TEXT NOT NULL,
+    error_message TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_inbox_msg_conv_created ON inbox_messages (conversation_id, created_at ASC)`,
+  `CREATE TABLE IF NOT EXISTS custom_posts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT,
+    caption TEXT NOT NULL,
+    platform_captions_json TEXT,
+    media_type TEXT NOT NULL DEFAULT 'none',
+    media_url TEXT,
+    link_url TEXT,
+    target_connection_ids_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    scheduled_at TEXT,
+    timezone TEXT,
+    published_at TEXT,
+    results_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_custom_posts_user_sched ON custom_posts (user_id, status, scheduled_at)`,
+  `CREATE TABLE IF NOT EXISTS smm_accounts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    label TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    encrypted_credentials_json TEXT NOT NULL,
+    masked_hint TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    health_status TEXT NOT NULL DEFAULT 'unverified',
+    token_status TEXT NOT NULL DEFAULT 'unknown',
+    token_expires_at TEXT,
+    permission_status TEXT NOT NULL DEFAULT 'unknown',
+    permissions_json TEXT NOT NULL,
+    profile_json TEXT NOT NULL,
+    metrics_json TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    last_synced_at TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_smm_accounts_user_plat ON smm_accounts (user_id, platform)`,
+  `CREATE TABLE IF NOT EXISTS smm_comments (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    post_external_id TEXT NOT NULL,
+    post_title TEXT,
+    external_comment_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    replied INTEGER NOT NULL DEFAULT 0,
+    reply_count INTEGER NOT NULL DEFAULT 0,
+    commented_at TEXT NOT NULL,
+    synced_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_smm_comments_user_time ON smm_comments (user_id, commented_at DESC)`,
 ];
 
 export async function ensureD1Schema(): Promise<void> {
@@ -508,7 +611,7 @@ export async function ensureD1Schema(): Promise<void> {
       {
         sql: `SELECT name FROM sqlite_master
          WHERE type = 'table'
-           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets')`,
+           AND name IN ('users', 'admin_credentials', 'connections', 'posts', 'schedules', 'logs', 'site_config', 'user_gemini_keys', 'password_resets', 'messaging_channels', 'inbox_conversations', 'inbox_messages', 'custom_posts', 'smm_accounts', 'smm_comments')`,
         params: [],
       },
       {
@@ -516,7 +619,7 @@ export async function ensureD1Schema(): Promise<void> {
         params: [],
       },
     ]);
-    if (existingTables.results.length >= 9) {
+    if (existingTables.results.length >= 15) {
       tablesAlreadyExist = true;
     }
     if (scheduleCols.results.length > 0) {

@@ -5,12 +5,19 @@ import {
   type ActivityLog,
   type ConnectionPingResult,
   type ConnectionSummary,
+  type CustomPostRecord,
+  type InboxConversationStatus,
+  type InboxOverview,
+  type InboxSupportedPlatform,
+  type MessagingChannelSummary,
   type PlatformId,
   type PlatformPublishResult,
   type PostRecord,
   type PostStatus,
   type RemoteDeletePlatformResult,
   type SiteConfig,
+  type SmmDashboardRange,
+  type SmmSocialAccountSummary,
   type SystemKeyPingItem,
   type UserApprovalStatus,
   type UserProfile,
@@ -45,6 +52,10 @@ import {
   maskSecret,
   verifyPassword,
 } from './crypto.ts';
+import {
+  dispatchCustomPost,
+  validateCustomPostInput,
+} from './customPosts.ts';
 import { d1Query, isD1Configured } from './d1.ts';
 import { isPasswordResetEmailConfigured, sendMemberPasswordResetEmail } from './email.ts';
 import { getEnv } from './env.ts';
@@ -61,6 +72,31 @@ import {
   type SiteIconVariant,
 } from './icon.ts';
 import { searchCopyrightFreeImages } from './images.ts';
+import {
+  extractMetaInboundMessages,
+  extractTelegramInboundMessage,
+  fetchTelegramUpdatesForChannel,
+  hashVerifyToken,
+  isSupportedInboxPlatform,
+  matchesHashConstantTime,
+  pingMessagingChannel,
+  registerTelegramWebhook,
+  sendChannelReply,
+  upsertInboundMessageInDb,
+  validateInboxChannelInput,
+  verifyMetaWebhookSignature,
+} from './inbox.ts';
+import {
+  applySyncOutcomeToDb,
+  buildNewCredentialsPayload,
+  buildSmmDashboardOverview,
+  importExistingConnectionsIntoSmm,
+  normalizeSmmSettings,
+  syncSmmAccountWithOfficialApi,
+  toSmmAccountSummary,
+  validateSmmAccountInput,
+} from './smm.ts';
+import type { StoredSmmAccount } from './store.ts';
 import {
   buildBlogLinkedSocialContent,
   deletePublishedPostFromPlatforms,
@@ -3917,6 +3953,1097 @@ export async function handleAppRequest(request: Request): Promise<Response | nul
         ],
         siteConfig: db.siteConfig,
       });
+    }
+
+    // --- Unified Messaging Inbox: Public Webhooks (Verified) ---
+    if (method === 'GET' && pathname === '/api/webhooks/meta') {
+      const mode = url.searchParams.get('hub.mode');
+      const challenge = url.searchParams.get('hub.challenge') ?? '';
+      const verifyToken = url.searchParams.get('hub.verify_token') ?? '';
+      if (mode !== 'subscribe' || !verifyToken) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const envVerify = getEnv('META_WEBHOOK_VERIFY_TOKEN')?.trim() || '';
+      let matched = Boolean(envVerify) && matchesHashConstantTime(verifyToken, hashVerifyToken(envVerify));
+      if (!matched) {
+        const db = await refreshDbFromD1();
+        matched = (db.messagingChannels ?? []).some(
+          (ch) =>
+            ch.platform !== 'telegram' &&
+            Boolean(ch.verifyTokenHash) &&
+            matchesHashConstantTime(verifyToken, ch.verifyTokenHash)
+        );
+      }
+      if (!matched) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      return new Response(challenge, {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/webhooks/meta') {
+      const rawBody = await request.text();
+      const sigCheck = verifyMetaWebhookSignature(
+        rawBody,
+        request.headers.get('x-hub-signature-256')
+      );
+      if (!sigCheck.ok) {
+        return jsonResponse({ error: 'Invalid webhook signature.' }, 401);
+      }
+
+      let payload: unknown = null;
+      try {
+        payload = rawBody.trim() ? JSON.parse(rawBody) : {};
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON payload.' }, 400);
+      }
+
+      const incoming = extractMetaInboundMessages(payload);
+      if (incoming.length === 0) {
+        return jsonResponse({ ok: true, received: 0, stored: 0 });
+      }
+
+      let stored = 0;
+      await saveDb((draft) => {
+        for (const msg of incoming) {
+          const matchingChannels = (draft.messagingChannels ?? []).filter(
+            (ch) =>
+              ch.enabled &&
+              ch.platform === msg.platform &&
+              ch.externalId === msg.channelExternalId
+          );
+          for (const ch of matchingChannels) {
+            const res = upsertInboundMessageInDb(draft, ch, msg);
+            if (res.inserted) stored += 1;
+          }
+        }
+      });
+
+      return jsonResponse({ ok: true, received: incoming.length, stored });
+    }
+
+    const tgWebhookMatch = /^\/api\/webhooks\/telegram\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'POST' && tgWebhookMatch) {
+      const channelId = tgWebhookMatch[1];
+      const db = await refreshDbFromD1();
+      const channel = (db.messagingChannels ?? []).find(
+        (ch) => ch.id === channelId && ch.platform === 'telegram' && ch.enabled
+      );
+      if (!channel) {
+        return jsonResponse({ error: 'Channel not found.' }, 404);
+      }
+      if (channel.verifyTokenHash) {
+        const headerToken = request.headers.get('x-telegram-bot-api-secret-token') ?? '';
+        if (!matchesHashConstantTime(headerToken, channel.verifyTokenHash)) {
+          return jsonResponse({ error: 'Invalid webhook secret token.' }, 401);
+        }
+      }
+
+      const update = await readJsonBody(request);
+      const incoming = extractTelegramInboundMessage(update);
+      if (!incoming) {
+        return jsonResponse({ ok: true, stored: 0 });
+      }
+
+      let stored = 0;
+      await saveDb((draft) => {
+        const fresh = (draft.messagingChannels ?? []).find((ch) => ch.id === channelId);
+        if (!fresh || !fresh.enabled) return;
+        const res = upsertInboundMessageInDb(draft, fresh, incoming);
+        if (res.inserted) stored += 1;
+      });
+      return jsonResponse({ ok: true, stored });
+    }
+
+    // --- Unified Messaging Inbox: Authenticated Control Dashboard Routes ---
+    if (method === 'GET' && pathname === '/api/inbox/overview') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const userId = auth.user.id;
+      const db = await refreshDbFromD1();
+      const { origin } = resolveSiteOriginFromRequest(request, db.siteConfig);
+
+      const userChannels = (db.messagingChannels ?? [])
+        .filter((c) => c.userId === userId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const channelLabelMap = new Map(userChannels.map((c) => [c.id, c.label]));
+
+      const channels: MessagingChannelSummary[] = userChannels.map((c) => ({
+        id: c.id,
+        platform: c.platform,
+        label: c.label,
+        externalId: c.externalId,
+        maskedHint: c.maskedHint,
+        hasVerifyToken: Boolean(c.verifyTokenHash),
+        enabled: c.enabled,
+        decryptionAvailable: decryptCredentials(c.encryptedCredentials) !== null,
+        updatedAt: c.updatedAt,
+      }));
+
+      const conversations = (db.inboxConversations ?? [])
+        .filter((c) => c.userId === userId)
+        .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt))
+        .map((c) => ({
+          id: c.id,
+          channelId: c.channelId,
+          channelLabel: channelLabelMap.get(c.channelId),
+          platform: c.platform,
+          externalUserId: c.externalUserId,
+          senderName: c.senderName,
+          senderHandle: c.senderHandle,
+          status: c.status,
+          unreadCount: c.unreadCount,
+          lastMessageText: c.lastMessageText,
+          lastMessageAt: c.lastMessageAt,
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt,
+        }));
+
+      const overview: InboxOverview = {
+        channels,
+        conversations,
+        totalUnread: conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+        openCount: conversations.filter((c) => c.status === 'open').length,
+        metaWebhookUrl: `${origin}/api/webhooks/meta`,
+        telegramWebhookBaseUrl: `${origin}/api/webhooks/telegram/`,
+        metaAppSecretConfigured: Boolean(getEnv('META_APP_SECRET')?.trim()),
+        metaVerifyTokenEnvConfigured: Boolean(getEnv('META_WEBHOOK_VERIFY_TOKEN')?.trim()),
+      };
+      return jsonResponse(overview);
+    }
+
+    if (method === 'POST' && pathname === '/api/inbox/channels') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      if (!isSupportedInboxPlatform(body.platform)) {
+        return jsonResponse(
+          { error: 'Unsupported messaging platform. Choose WhatsApp, Facebook, Instagram, or Telegram.' },
+          400
+        );
+      }
+      const platform: InboxSupportedPlatform = body.platform;
+      const validation = validateInboxChannelInput(platform, body.credentials);
+      if (validation.ok === false) {
+        return jsonResponse({ error: validation.error }, 400);
+      }
+
+      const userId = auth.user.id;
+      const label =
+        typeof body.label === 'string' && body.label.trim()
+          ? body.label.trim().slice(0, 80)
+          : `${platform.charAt(0).toUpperCase() + platform.slice(1)} Inbox`;
+      const nowIso = new Date().toISOString();
+      const channelId = `mch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const encryptedCredentials = encryptCredentials(validation.sanitizedCreds);
+      const verifyTokenHash = validation.verifyToken
+        ? hashVerifyToken(validation.verifyToken)
+        : null;
+
+      await saveDb((draft) => {
+        draft.messagingChannels ??= [];
+        draft.messagingChannels.unshift({
+          id: channelId,
+          userId,
+          platform,
+          label,
+          externalId: validation.externalId,
+          encryptedCredentials,
+          maskedHint: validation.maskedHint,
+          verifyTokenHash,
+          enabled: true,
+          updatedAt: nowIso,
+        });
+        appendLog(draft, {
+          userId,
+          type: 'connection',
+          platform: platform === 'whatsapp' ? 'system' : platform,
+          status: 'success',
+          message: `Connected messaging inbox channel "${label}" (${platform}).`,
+        });
+      });
+
+      const summary: MessagingChannelSummary = {
+        id: channelId,
+        platform,
+        label,
+        externalId: validation.externalId,
+        maskedHint: validation.maskedHint,
+        hasVerifyToken: Boolean(verifyTokenHash),
+        enabled: true,
+        decryptionAvailable: true,
+        updatedAt: nowIso,
+      };
+      return jsonResponse({ channel: summary }, 201);
+    }
+
+    const inboxChannelToggleMatch = /^\/api\/inbox\/channels\/([a-zA-Z0-9_-]{3,80})\/toggle$/.exec(
+      pathname
+    );
+    if (method === 'PATCH' && inboxChannelToggleMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const channelId = inboxChannelToggleMatch[1];
+      const body = await readJsonBody(request);
+      const enabled = Boolean(body.enabled);
+      let found = false;
+
+      await saveDb((draft) => {
+        const target = (draft.messagingChannels ?? []).find(
+          (c) => c.id === channelId && c.userId === auth.user.id
+        );
+        if (target) {
+          target.enabled = enabled;
+          target.updatedAt = new Date().toISOString();
+          found = true;
+        }
+      });
+
+      if (!found) {
+        return jsonResponse({ error: 'Messaging channel not found.' }, 404);
+      }
+      return jsonResponse({ ok: true, enabled });
+    }
+
+    const inboxChannelPingMatch = /^\/api\/inbox\/channels\/([a-zA-Z0-9_-]{3,80})\/ping$/.exec(
+      pathname
+    );
+    if (method === 'POST' && inboxChannelPingMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const channelId = inboxChannelPingMatch[1];
+      const db = await refreshDbFromD1();
+      const channel = (db.messagingChannels ?? []).find(
+        (c) => c.id === channelId && c.userId === auth.user.id
+      );
+      if (!channel) {
+        return jsonResponse({ error: 'Messaging channel not found.' }, 404);
+      }
+      const result = await pingMessagingChannel(channel);
+      return jsonResponse({ result });
+    }
+
+    const inboxChannelTgSyncMatch =
+      /^\/api\/inbox\/channels\/([a-zA-Z0-9_-]{3,80})\/telegram-sync$/.exec(pathname);
+    if (method === 'POST' && inboxChannelTgSyncMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const channelId = inboxChannelTgSyncMatch[1];
+      const db = await refreshDbFromD1();
+      const channel = (db.messagingChannels ?? []).find(
+        (c) => c.id === channelId && c.userId === auth.user.id && c.platform === 'telegram'
+      );
+      if (!channel) {
+        return jsonResponse({ error: 'Telegram messaging channel not found.' }, 404);
+      }
+      const fetched = await fetchTelegramUpdatesForChannel(channel);
+      if (!fetched.ok) {
+        return jsonResponse({ error: fetched.error || 'Unable to sync Telegram updates.' }, 400);
+      }
+      let added = 0;
+      await saveDb((draft) => {
+        const fresh = (draft.messagingChannels ?? []).find(
+          (c) => c.id === channelId && c.userId === auth.user.id
+        );
+        if (!fresh) return;
+        for (const msg of fetched.messages) {
+          const outcome = upsertInboundMessageInDb(draft, fresh, msg);
+          if (outcome.inserted) added += 1;
+        }
+      });
+      return jsonResponse({ ok: true, fetched: fetched.messages.length, added });
+    }
+
+    const inboxChannelTgWebhookMatch =
+      /^\/api\/inbox\/channels\/([a-zA-Z0-9_-]{3,80})\/telegram-webhook$/.exec(pathname);
+    if (method === 'POST' && inboxChannelTgWebhookMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const channelId = inboxChannelTgWebhookMatch[1];
+      const body = await readJsonBody(request).catch((): Record<string, unknown> => ({}));
+      const db = await refreshDbFromD1();
+      const channel = (db.messagingChannels ?? []).find(
+        (c) => c.id === channelId && c.userId === auth.user.id && c.platform === 'telegram'
+      );
+      if (!channel) {
+        return jsonResponse({ error: 'Telegram messaging channel not found.' }, 404);
+      }
+      const { origin } = resolveSiteOriginFromRequest(request, db.siteConfig);
+      const customWebhookUrl =
+        typeof body.webhookUrl === 'string' && body.webhookUrl.trim()
+          ? body.webhookUrl.trim()
+          : `${origin}/api/webhooks/telegram/${channel.id}`;
+      const secretToken =
+        typeof body.secretToken === 'string' && body.secretToken.trim().length >= 6
+          ? body.secretToken.trim().slice(0, 128)
+          : null;
+
+      const reg = await registerTelegramWebhook({
+        channel,
+        webhookUrl: customWebhookUrl,
+        secretToken,
+      });
+      if (!reg.ok) {
+        return jsonResponse({ error: reg.message }, 400);
+      }
+      if (secretToken) {
+        await saveDb((draft) => {
+          const target = (draft.messagingChannels ?? []).find(
+            (c) => c.id === channelId && c.userId === auth.user.id
+          );
+          if (target) {
+            target.verifyTokenHash = hashVerifyToken(secretToken);
+            target.updatedAt = new Date().toISOString();
+          }
+        });
+      }
+      return jsonResponse({ ok: true, message: reg.message, webhookUrl: customWebhookUrl });
+    }
+
+    const inboxChannelDeleteMatch = /^\/api\/inbox\/channels\/([a-zA-Z0-9_-]{3,80})$/.exec(
+      pathname
+    );
+    if (method === 'DELETE' && inboxChannelDeleteMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const channelId = inboxChannelDeleteMatch[1];
+      let found = false;
+      await saveDb((draft) => {
+        const beforeLen = (draft.messagingChannels ?? []).length;
+        draft.messagingChannels = (draft.messagingChannels ?? []).filter(
+          (c) => !(c.id === channelId && c.userId === auth.user.id)
+        );
+        found = draft.messagingChannels.length < beforeLen;
+      });
+      if (!found) {
+        return jsonResponse({ error: 'Messaging channel not found.' }, 404);
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    const inboxConvMessagesMatch =
+      /^\/api\/inbox\/conversations\/([a-zA-Z0-9_-]{3,80})\/messages$/.exec(pathname);
+    if (method === 'GET' && inboxConvMessagesMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const convId = inboxConvMessagesMatch[1];
+      const db = await refreshDbFromD1();
+      const conv = (db.inboxConversations ?? []).find(
+        (c) => c.id === convId && c.userId === auth.user.id
+      );
+      if (!conv) {
+        return jsonResponse({ error: 'Conversation not found.' }, 404);
+      }
+      const messages = (db.inboxMessages ?? [])
+        .filter((m) => m.conversationId === convId && m.userId === auth.user.id)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .map(({ userId: _uid, ...rest }) => rest);
+      return jsonResponse({ messages });
+    }
+
+    const inboxConvReplyMatch =
+      /^\/api\/inbox\/conversations\/([a-zA-Z0-9_-]{3,80})\/reply$/.exec(pathname);
+    if (method === 'POST' && inboxConvReplyMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const convId = inboxConvReplyMatch[1];
+      const body = await readJsonBody(request);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text || text.length > 4000) {
+        return jsonResponse({ error: 'Reply message must be between 1 and 4000 characters.' }, 400);
+      }
+
+      const db = await refreshDbFromD1();
+      const conv = (db.inboxConversations ?? []).find(
+        (c) => c.id === convId && c.userId === auth.user.id
+      );
+      if (!conv) {
+        return jsonResponse({ error: 'Conversation not found.' }, 404);
+      }
+      const channel = (db.messagingChannels ?? []).find(
+        (c) => c.id === conv.channelId && c.userId === auth.user.id
+      );
+
+      let deliveryStatus: 'sent' | 'failed' = 'failed';
+      let errorMessage: string | undefined;
+      let externalMessageId: string | undefined;
+
+      if (!channel) {
+        errorMessage = 'Connected channel was removed. Reconnect this channel to deliver replies.';
+      } else if (!channel.enabled) {
+        errorMessage = 'This channel is currently paused. Enable it in Channels & Webhooks first.';
+      } else {
+        const sent = await sendChannelReply({
+          channel,
+          recipientExternalId: conv.externalUserId,
+          text,
+        });
+        if (sent.ok) {
+          deliveryStatus = 'sent';
+          externalMessageId = sent.externalMessageId;
+        } else {
+          deliveryStatus = 'failed';
+          errorMessage = sent.error || 'Failed to deliver message.';
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      await saveDb((draft) => {
+        draft.inboxMessages ??= [];
+        draft.inboxMessages.push({
+          id: msgId,
+          userId: auth.user.id,
+          conversationId: convId,
+          channelId: conv.channelId,
+          platform: conv.platform,
+          direction: 'outbound',
+          externalMessageId,
+          text,
+          deliveryStatus,
+          errorMessage,
+          createdAt: nowIso,
+        });
+        const target = (draft.inboxConversations ?? []).find(
+          (c) => c.id === convId && c.userId === auth.user.id
+        );
+        if (target) {
+          target.unreadCount = 0;
+          target.lastMessageText = text.slice(0, 240);
+          target.lastMessageAt = nowIso;
+          target.updatedAt = nowIso;
+        }
+      });
+
+      return jsonResponse({
+        ok: deliveryStatus === 'sent',
+        message: {
+          id: msgId,
+          conversationId: convId,
+          channelId: conv.channelId,
+          platform: conv.platform,
+          direction: 'outbound',
+          externalMessageId,
+          text,
+          deliveryStatus,
+          errorMessage,
+          createdAt: nowIso,
+        },
+      });
+    }
+
+    const inboxConvMatch = /^\/api\/inbox\/conversations\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && inboxConvMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const convId = inboxConvMatch[1];
+      const body = await readJsonBody(request);
+      let updated: Record<string, unknown> | null = null;
+
+      await saveDb((draft) => {
+        const target = (draft.inboxConversations ?? []).find(
+          (c) => c.id === convId && c.userId === auth.user.id
+        );
+        if (!target) return;
+        if (body.status === 'open' || body.status === 'resolved') {
+          target.status = body.status as InboxConversationStatus;
+        }
+        if (typeof body.unreadCount === 'number' && Number.isFinite(body.unreadCount)) {
+          target.unreadCount = Math.max(0, Math.min(999, Math.round(body.unreadCount)));
+        }
+        target.updatedAt = new Date().toISOString();
+        const { userId: _uid, ...rest } = target;
+        updated = rest;
+      });
+
+      if (!updated) {
+        return jsonResponse({ error: 'Conversation not found.' }, 404);
+      }
+      return jsonResponse({ conversation: updated });
+    }
+
+    if (method === 'DELETE' && inboxConvMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const convId = inboxConvMatch[1];
+      let found = false;
+
+      await saveDb((draft) => {
+        const beforeLen = (draft.inboxConversations ?? []).length;
+        draft.inboxConversations = (draft.inboxConversations ?? []).filter(
+          (c) => !(c.id === convId && c.userId === auth.user.id)
+        );
+        found = draft.inboxConversations.length < beforeLen;
+        if (found) {
+          draft.inboxMessages = (draft.inboxMessages ?? []).filter(
+            (m) => !(m.conversationId === convId && m.userId === auth.user.id)
+          );
+        }
+      });
+
+      if (!found) {
+        return jsonResponse({ error: 'Conversation not found.' }, 404);
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/inbox/test-message') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const platform: InboxSupportedPlatform = isSupportedInboxPlatform(body.platform)
+        ? body.platform
+        : 'whatsapp';
+      const senderName =
+        typeof body.senderName === 'string' && body.senderName.trim()
+          ? body.senderName.trim().slice(0, 80)
+          : 'Sample Customer';
+      const text =
+        typeof body.text === 'string' && body.text.trim()
+          ? body.text.trim().slice(0, 1000)
+          : 'Hello! I saw your post and want to know more details.';
+      const nowIso = new Date().toISOString();
+
+      let createdConvId = '';
+      await saveDb((draft) => {
+        draft.messagingChannels ??= [];
+        const existingChannel = draft.messagingChannels.find(
+          (c) => c.userId === auth.user.id && c.platform === platform
+        );
+        const channelRef = existingChannel ?? {
+          id: `demo_${auth.user.id}_${platform}`,
+          userId: auth.user.id,
+          platform,
+          label: `${platform.charAt(0).toUpperCase() + platform.slice(1)} Preview`,
+          externalId: 'preview',
+          encryptedCredentials: { iv: '', tag: '', ciphertext: '' },
+          maskedHint: 'Preview only',
+          verifyTokenHash: null,
+          enabled: false,
+          updatedAt: nowIso,
+        };
+        const outcome = upsertInboundMessageInDb(draft, channelRef, {
+          platform,
+          externalUserId: `test_${senderName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18) || 'user'}`,
+          senderName,
+          senderHandle:
+            platform === 'telegram'
+              ? '@sample_customer'
+              : platform === 'instagram'
+                ? '@sample.ig'
+                : platform === 'whatsapp'
+                  ? '+8801700000000'
+                  : undefined,
+          text,
+          timestampIso: nowIso,
+        });
+        createdConvId = outcome.conversation.id;
+      });
+
+      return jsonResponse({ ok: true, conversationId: createdConvId }, 201);
+    }
+
+    // --- Custom Posts (Manual / Scheduled with Specific Page & Account Selection) ---
+    if (method === 'GET' && pathname === '/api/custom-posts') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const posts = (db.customPosts ?? [])
+        .filter((p) => p.userId === auth.user.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return jsonResponse({ customPosts: posts });
+    }
+
+    if (method === 'POST' && pathname === '/api/custom-posts') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const validation = validateCustomPostInput(body);
+      if (validation.ok === false) {
+        return jsonResponse({ error: validation.error }, 400);
+      }
+
+      const mode =
+        body.mode === 'publish_now'
+          ? 'publish_now'
+          : body.mode === 'schedule'
+            ? 'schedule'
+            : 'draft';
+
+      if (mode === 'schedule' && !validation.scheduledAt) {
+        return jsonResponse(
+          { error: 'Choose a date and time to schedule this custom post.' },
+          400
+        );
+      }
+
+      const db = await refreshDbFromD1();
+      const ownedConnIds = new Set(
+        db.connections.filter((c) => c.userId === auth.user.id).map((c) => c.id)
+      );
+      const validTargets = validation.targetConnectionIds.filter((id) => ownedConnIds.has(id));
+      if (validTargets.length === 0) {
+        return jsonResponse(
+          { error: 'None of the selected Pages/accounts belong to your workspace.' },
+          400
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const postId = `cpost_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const record: CustomPostRecord = {
+        id: postId,
+        userId: auth.user.id,
+        title: validation.title,
+        caption: validation.caption,
+        platformCaptions: validation.platformCaptions,
+        mediaType: validation.mediaType,
+        mediaUrl: validation.mediaUrl,
+        linkUrl: validation.linkUrl,
+        targetConnectionIds: validTargets,
+        status: mode === 'schedule' ? 'scheduled' : 'draft',
+        scheduledAt: mode === 'schedule' ? validation.scheduledAt : null,
+        timezone: validation.timezone,
+        publishedAt: null,
+        results: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      await saveDb((draft) => {
+        draft.customPosts ??= [];
+        draft.customPosts.unshift(record);
+      });
+
+      if (mode === 'publish_now') {
+        const published = await dispatchCustomPost(postId);
+        return jsonResponse({ customPost: published ?? record }, 201);
+      }
+
+      return jsonResponse({ customPost: record }, 201);
+    }
+
+    const customPostPublishMatch =
+      /^\/api\/custom-posts\/([a-zA-Z0-9_-]{3,80})\/publish$/.exec(pathname);
+    if (method === 'POST' && customPostPublishMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const postId = customPostPublishMatch[1];
+      const db = await refreshDbFromD1();
+      const existing = (db.customPosts ?? []).find(
+        (p) => p.id === postId && p.userId === auth.user.id
+      );
+      if (!existing) {
+        return jsonResponse({ error: 'Custom post not found.' }, 404);
+      }
+      const published = await dispatchCustomPost(postId);
+      if (!published) {
+        return jsonResponse({ error: 'This custom post is already being published.' }, 409);
+      }
+      return jsonResponse({ customPost: published });
+    }
+
+    const customPostItemMatch = /^\/api\/custom-posts\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && customPostItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const postId = customPostItemMatch[1];
+      const body = await readJsonBody(request);
+      const db = await refreshDbFromD1();
+      const existing = (db.customPosts ?? []).find(
+        (p) => p.id === postId && p.userId === auth.user.id
+      );
+      if (!existing) {
+        return jsonResponse({ error: 'Custom post not found.' }, 404);
+      }
+
+      const merged = {
+        title: body.title !== undefined ? body.title : existing.title,
+        caption: body.caption !== undefined ? body.caption : existing.caption,
+        platformCaptions:
+          body.platformCaptions !== undefined
+            ? body.platformCaptions
+            : existing.platformCaptions,
+        mediaType: body.mediaType !== undefined ? body.mediaType : existing.mediaType,
+        mediaUrl: body.mediaUrl !== undefined ? body.mediaUrl : existing.mediaUrl,
+        linkUrl: body.linkUrl !== undefined ? body.linkUrl : existing.linkUrl,
+        targetConnectionIds:
+          body.targetConnectionIds !== undefined
+            ? body.targetConnectionIds
+            : existing.targetConnectionIds,
+        scheduledAt:
+          body.scheduledAt !== undefined ? body.scheduledAt : existing.scheduledAt,
+        timezone: body.timezone !== undefined ? body.timezone : existing.timezone,
+      };
+      const validation = validateCustomPostInput(merged);
+      if (validation.ok === false) {
+        return jsonResponse({ error: validation.error }, 400);
+      }
+
+      const ownedConnIds = new Set(
+        db.connections.filter((c) => c.userId === auth.user.id).map((c) => c.id)
+      );
+      const validTargets = validation.targetConnectionIds.filter((id) => ownedConnIds.has(id));
+      if (validTargets.length === 0) {
+        return jsonResponse({ error: 'Select at least one valid connected Page/account.' }, 400);
+      }
+
+      let updated: CustomPostRecord | null = null;
+      await saveDb((draft) => {
+        const target = (draft.customPosts ?? []).find(
+          (p) => p.id === postId && p.userId === auth.user.id
+        );
+        if (!target) return;
+        target.title = validation.title;
+        target.caption = validation.caption;
+        target.platformCaptions = validation.platformCaptions;
+        target.mediaType = validation.mediaType;
+        target.mediaUrl = validation.mediaUrl;
+        target.linkUrl = validation.linkUrl;
+        target.targetConnectionIds = validTargets;
+        target.scheduledAt = validation.scheduledAt;
+        target.timezone = validation.timezone;
+        if (body.status === 'draft' || body.status === 'scheduled') {
+          target.status = body.status;
+          if (body.status === 'draft') target.scheduledAt = null;
+        } else if (validation.scheduledAt && target.status === 'draft') {
+          target.status = 'scheduled';
+        }
+        target.updatedAt = new Date().toISOString();
+        updated = structuredClone(target);
+      });
+
+      return jsonResponse({ customPost: updated });
+    }
+
+    if (method === 'DELETE' && customPostItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const postId = customPostItemMatch[1];
+      let found = false;
+      await saveDb((draft) => {
+        const beforeLen = (draft.customPosts ?? []).length;
+        draft.customPosts = (draft.customPosts ?? []).filter(
+          (p) => !(p.id === postId && p.userId === auth.user.id)
+        );
+        found = draft.customPosts.length < beforeLen;
+      });
+      if (!found) {
+        return jsonResponse({ error: 'Custom post not found.' }, 404);
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    // --- SMM Platform: Part 01 (Social Dashboard) & Part 02 (Social Account Management) ---
+    if (method === 'GET' && pathname === '/api/smm/dashboard') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const rawRange = url.searchParams.get('range');
+      const range: SmmDashboardRange =
+        rawRange === 'daily' || rawRange === 'weekly' || rawRange === 'monthly'
+          ? rawRange
+          : 'weekly';
+      const accountId = url.searchParams.get('accountId')?.trim() || null;
+      const db = await refreshDbFromD1();
+      const overview = buildSmmDashboardOverview(db, auth.user.id, range, accountId);
+      return jsonResponse(overview);
+    }
+
+    if (method === 'GET' && pathname === '/api/smm/accounts') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const accounts = (db.smmAccounts ?? [])
+        .filter((a) => a.userId === auth.user.id)
+        .map(toSmmAccountSummary);
+      return jsonResponse({ accounts });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/accounts/import-existing') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      let stats = { imported: 0, skipped: 0 };
+      await saveDb((draft) => {
+        stats = importExistingConnectionsIntoSmm(draft, auth.user.id);
+      });
+      const db = await refreshDbFromD1();
+      const accounts = (db.smmAccounts ?? [])
+        .filter((a) => a.userId === auth.user.id)
+        .map(toSmmAccountSummary);
+      return jsonResponse({ ...stats, accounts });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/accounts/sync-all') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const db = await refreshDbFromD1();
+      const userAccounts = (db.smmAccounts ?? []).filter(
+        (a) => a.userId === auth.user.id && a.enabled
+      );
+      let succeeded = 0;
+      let failed = 0;
+      for (const acc of userAccounts) {
+        const outcome = await syncSmmAccountWithOfficialApi(acc);
+        if (outcome.ok) succeeded += 1;
+        else failed += 1;
+        await saveDb((draft) => {
+          applySyncOutcomeToDb(draft, acc.id, outcome);
+        });
+      }
+      const latestDb = await refreshDbFromD1();
+      const accounts = (latestDb.smmAccounts ?? [])
+        .filter((a) => a.userId === auth.user.id)
+        .map(toSmmAccountSummary);
+      return jsonResponse({
+        total: userAccounts.length,
+        succeeded,
+        failed,
+        accounts,
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/smm/accounts') {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const body = await readJsonBody(request);
+      const validation = validateSmmAccountInput(body, { requireCredentials: true });
+      if (validation.ok === false) {
+        return jsonResponse({ error: validation.error }, 400);
+      }
+
+      const nowIso = new Date().toISOString();
+      const accountId = `smma_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const encryptedCredentials = buildNewCredentialsPayload(validation.credentials);
+
+      const newAccount: StoredSmmAccount = {
+        id: accountId,
+        userId: auth.user.id,
+        platform: validation.platform,
+        label: validation.label,
+        externalId: validation.externalId || accountId,
+        encryptedCredentials,
+        maskedHint: validation.maskedHint,
+        enabled: true,
+        isActive: false,
+        healthStatus: 'unverified',
+        tokenStatus: 'unknown',
+        tokenExpiresAt: validation.tokenExpiresAt,
+        permissionStatus: 'unknown',
+        permissions: [],
+        profile: {
+          displayName: validation.label,
+          username: null,
+          externalId: validation.externalId || accountId,
+          avatarUrl: null,
+          profileUrl: null,
+        },
+        metrics: {
+          followers: null,
+          reach: null,
+          impressions: null,
+          engagement: null,
+          mediaCount: null,
+          commentsSynced: false,
+          insightsAvailable: false,
+          metricsNote: null,
+        },
+        settings: validation.settings,
+        lastSyncedAt: null,
+        lastError: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      // Verify immediately against the official platform API before accepting as healthy
+      const syncOutcome = await syncSmmAccountWithOfficialApi(newAccount);
+      let savedSummary: SmmSocialAccountSummary | null = null;
+      await saveDb((draft) => {
+        draft.smmAccounts ??= [];
+        const hasActive = draft.smmAccounts.some((a) => a.userId === auth.user.id && a.isActive);
+        newAccount.isActive = !hasActive;
+        draft.smmAccounts.unshift(newAccount);
+        const applied = applySyncOutcomeToDb(draft, accountId, syncOutcome);
+        savedSummary = toSmmAccountSummary(applied ?? newAccount);
+      });
+
+      return jsonResponse(
+        {
+          account: savedSummary,
+          verified: syncOutcome.ok,
+          verifyMessage: syncOutcome.ok
+            ? 'Connected and verified via official API.'
+            : syncOutcome.error || 'Saved, but official API verification failed.',
+        },
+        201
+      );
+    }
+
+    const smmSyncMatch = /^\/api\/smm\/accounts\/([a-zA-Z0-9_-]{3,80})\/sync$/.exec(pathname);
+    if (method === 'POST' && smmSyncMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const accountId = smmSyncMatch[1];
+      const db = await refreshDbFromD1();
+      const target = (db.smmAccounts ?? []).find(
+        (a) => a.id === accountId && a.userId === auth.user.id
+      );
+      if (!target) {
+        return jsonResponse({ error: 'Social account not found.' }, 404);
+      }
+      const outcome = await syncSmmAccountWithOfficialApi(target);
+      let updated: SmmSocialAccountSummary | null = null;
+      await saveDb((draft) => {
+        const applied = applySyncOutcomeToDb(draft, target.id, outcome);
+        if (applied) updated = toSmmAccountSummary(applied);
+      });
+      return jsonResponse({
+        account: updated,
+        ok: outcome.ok,
+        message: outcome.ok
+          ? 'Synced latest real data from official API.'
+          : outcome.error || 'Official API sync failed.',
+      });
+    }
+
+    const smmReconnectMatch =
+      /^\/api\/smm\/accounts\/([a-zA-Z0-9_-]{3,80})\/reconnect$/.exec(pathname);
+    if (method === 'POST' && smmReconnectMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const accountId = smmReconnectMatch[1];
+      const body = await readJsonBody(request);
+      const db = await refreshDbFromD1();
+      const existing = (db.smmAccounts ?? []).find(
+        (a) => a.id === accountId && a.userId === auth.user.id
+      );
+      if (!existing) {
+        return jsonResponse({ error: 'Social account not found.' }, 404);
+      }
+
+      const validation = validateSmmAccountInput(
+        {
+          platform: existing.platform,
+          label: typeof body.label === 'string' && body.label.trim() ? body.label : existing.label,
+          credentials: body.credentials,
+          tokenExpiresAt:
+            body.tokenExpiresAt !== undefined ? body.tokenExpiresAt : existing.tokenExpiresAt,
+          settings: existing.settings,
+        },
+        { requireCredentials: true }
+      );
+      if (validation.ok === false) {
+        return jsonResponse({ error: validation.error }, 400);
+      }
+
+      const encryptedCredentials = buildNewCredentialsPayload(validation.credentials);
+      const candidate: StoredSmmAccount = {
+        ...existing,
+        encryptedCredentials,
+        maskedHint: validation.maskedHint,
+        externalId: validation.externalId || existing.externalId,
+        tokenExpiresAt: validation.tokenExpiresAt,
+        enabled: true,
+        lastError: null,
+        updatedAt: new Date().toISOString(),
+      };
+      const outcome = await syncSmmAccountWithOfficialApi(candidate);
+      let updated: SmmSocialAccountSummary | null = null;
+      await saveDb((draft) => {
+        const target = (draft.smmAccounts ?? []).find(
+          (a) => a.id === accountId && a.userId === auth.user.id
+        );
+        if (!target) return;
+        target.encryptedCredentials = encryptedCredentials;
+        target.maskedHint = validation.maskedHint;
+        target.externalId = validation.externalId || target.externalId;
+        target.tokenExpiresAt = validation.tokenExpiresAt;
+        target.enabled = true;
+        const applied = applySyncOutcomeToDb(draft, target.id, outcome);
+        if (applied) updated = toSmmAccountSummary(applied);
+      });
+
+      return jsonResponse({
+        account: updated,
+        ok: outcome.ok,
+        message: outcome.ok
+          ? 'Reconnected and verified via official API.'
+          : outcome.error || 'Token updated, but verification failed.',
+      });
+    }
+
+    const smmAccountItemMatch = /^\/api\/smm\/accounts\/([a-zA-Z0-9_-]{3,80})$/.exec(pathname);
+    if (method === 'PATCH' && smmAccountItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const accountId = smmAccountItemMatch[1];
+      const body = await readJsonBody(request);
+      let updated: SmmSocialAccountSummary | null = null;
+      let notFound = false;
+
+      await saveDb((draft) => {
+        const target = (draft.smmAccounts ?? []).find(
+          (a) => a.id === accountId && a.userId === auth.user.id
+        );
+        if (!target) {
+          notFound = true;
+          return;
+        }
+        if (typeof body.label === 'string' && body.label.trim()) {
+          target.label = body.label.trim().slice(0, 80);
+        }
+        if (typeof body.enabled === 'boolean') {
+          target.enabled = body.enabled;
+        }
+        if (body.isActive === true) {
+          for (const acc of draft.smmAccounts ?? []) {
+            if (acc.userId === auth.user.id) {
+              acc.isActive = acc.id === target.id;
+            }
+          }
+        }
+        if (body.tokenExpiresAt === null) {
+          target.tokenExpiresAt = null;
+        } else if (typeof body.tokenExpiresAt === 'string' && body.tokenExpiresAt.trim()) {
+          const parsed = new Date(body.tokenExpiresAt.trim());
+          if (!Number.isNaN(parsed.getTime())) {
+            target.tokenExpiresAt = parsed.toISOString();
+          }
+        }
+        if (body.settings && typeof body.settings === 'object') {
+          target.settings = normalizeSmmSettings(body.settings, target.settings);
+        }
+        target.updatedAt = new Date().toISOString();
+        updated = toSmmAccountSummary(target);
+      });
+
+      if (notFound) {
+        return jsonResponse({ error: 'Social account not found.' }, 404);
+      }
+      return jsonResponse({ account: updated });
+    }
+
+    if (method === 'DELETE' && smmAccountItemMatch) {
+      const auth = await requireUserFromRequest(request);
+      if ('response' in auth) return auth.response;
+      const accountId = smmAccountItemMatch[1];
+      let removed = false;
+      await saveDb((draft) => {
+        const before = (draft.smmAccounts ?? []).length;
+        draft.smmAccounts = (draft.smmAccounts ?? []).filter(
+          (a) => !(a.id === accountId && a.userId === auth.user.id)
+        );
+        draft.smmComments = (draft.smmComments ?? []).filter(
+          (c) => !(c.accountId === accountId && c.userId === auth.user.id)
+        );
+        removed = draft.smmAccounts.length < before;
+      });
+      if (!removed) {
+        return jsonResponse({ error: 'Social account not found.' }, 404);
+      }
+      return jsonResponse({ ok: true });
     }
 
     return jsonResponse({ error: 'API endpoint not found.' }, 404);
